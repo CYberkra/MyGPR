@@ -123,6 +123,29 @@ def test_arrow_key_notifies_user_selection_without_programmatic_activation(works
     assert selected == ['A']
 
 
+def test_tab_click_preserves_previous_view_state_and_settles_fullscreen(workspace, qapp, monkeypatch):
+    monkeypatch.setattr('ui.widgets.bscan_fullscreen.animations_enabled', lambda: False)
+    workspace.set_sources(sources('A', 'B'))
+    workspace.open_source('A')
+    workspace.open_source('B')
+    workspace.open_source('A')
+    view = workspace.primary_view()
+    view.enter_fullscreen()
+    assert view.is_fullscreen()
+    qapp.processEvents()
+    view._plot.vb.setRange(xRange=(2, 4), yRange=(1, 6), padding=0)
+    bar = workspace.tab_bar()
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton,
+                     pos=bar.tabRect(workspace.tab_keys().index('B')).center())
+    assert not view.is_fullscreen()
+    assert workspace.active_key() == 'B'
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton,
+                     pos=bar.tabRect(workspace.tab_keys().index('A')).center())
+    qapp.processEvents()
+    assert workspace.active_key() == 'A'
+    np.testing.assert_allclose(view._plot.vb.viewRange(), [[2.0, 4.0], [1.0, 6.0]])
+
+
 def test_close_button_preserves_native_close_signal_and_source_after_reorder(workspace):
     workspace.set_sources(sources('raw', 'A', 'B'))
     for key in ('raw', 'A', 'B'):
