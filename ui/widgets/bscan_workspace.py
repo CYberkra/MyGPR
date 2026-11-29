@@ -12,26 +12,24 @@ import json
 from uuid import uuid4
 
 from PyQt6.QtCore import (
-    QEasingCurve, QEvent, QMimeData, QPoint, QPropertyAnimation, QRect, QRectF, Qt, pyqtSignal,
+    QEvent, QMimeData, QPoint, QRect, QRectF, Qt, pyqtSignal,
 )
 from PyQt6.QtGui import QDrag, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QSplitter, QTabBar, QVBoxLayout, QWidget,
+    QApplication, QSplitter, QTabBar, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     FluentIcon as FIF, RoundMenu, Theme, ToolButton,
-    TransparentPushButton, TransparentToolButton, isDarkTheme,
+    isDarkTheme,
 )
 
-from ui import constants, motion
 from ui.design_tokens import color, rgba
 from ui.widgets.bscan_view import BScanView
-from ui.widgets.bscan_preview_status import _PreviewStatus
+from ui.widgets.bscan_view_group import _ViewGroup
 from ui.widgets.context_menus import make_menu, show_menu
 from ui.widgets.object_context_menu import object_action
 from ui.widgets.bscan_link import compatible
 from ui.widgets.bscan_workspace_link import BScanWorkspaceLink
-from ui.widgets.bscan_source_tabs import _SourceTabBar
 
 
 _MIME = 'application/x-mygpr-bscan-tab'
@@ -47,114 +45,6 @@ def _apply_view_state(view: BScanView, state: dict, *, viewport=False) -> None:
     view.restore_display_state(state, viewport=viewport)
 
 
-class _ViewGroup(QWidget):
-    def __init__(self, workspace, group_id):
-        super().__init__(workspace)
-        self.workspace, self.group_id = workspace, group_id
-        self.setObjectName('bscanWorkspaceGroup')
-        self.setMinimumSize(140, 150)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.pinned: set[str] = set()
-        self.states: dict[str, dict] = {}
-        self.instances: dict[str, str] = {}
-        self.rendered_key = ''
-        self.rendered_bundle = None
-        self.tabs = _SourceTabBar(self)
-        self.more = ToolButton(FIF.MORE, self)
-        self.more.setFixedSize(28, 28)
-        self.more.setToolTip('视图组操作')
-        self.more.setAccessibleName('视图组操作')
-        self.display_settings = TransparentToolButton(FIF.SETTING, self)
-        self.display_settings.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self.display_settings.setToolTip('当前视图显示设置')
-        self.display_settings.setAccessibleName('当前视图显示设置')
-        self.fit_view = TransparentToolButton(FIF.FIT_PAGE, self)
-        self.fit_view.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self.fit_view.setToolTip('适应全图')
-        self.fit_view.setAccessibleName('适应全图')
-        header = QHBoxLayout()
-        header.setContentsMargins(2, 0, 2, 0)
-        header.setSpacing(2)
-        header.addWidget(self.tabs, 1)
-        self.marker_menu = TransparentPushButton('标记 ▾', self)
-        self.marker_menu.setFixedHeight(constants.TOOL_BTN_SIZE[1])
-        self.marker_menu.clicked.connect(lambda: workspace.marker_tools.menu(self.view, self.marker_menu.mapToGlobal(QPoint(0, self.marker_menu.height()))))
-        header.addWidget(self.marker_menu)
-        header.addWidget(self.display_settings)
-        header.addWidget(self.fit_view)
-        header.addWidget(self.more)
-        self.view = BScanView(self)
-        self.view.set_title_visible(False)
-        self.display_settings.clicked.connect(lambda: self.view.show_display_menu(
-            self.display_settings.mapToGlobal(self.display_settings.rect().bottomLeft())))
-        self.fit_view.clicked.connect(lambda: self.view.fit_all())
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(1, 1, 1, 1)
-        layout.setSpacing(0)
-        layout.addLayout(header)
-        layout.addWidget(self.view, 1)
-        self.status = _PreviewStatus(self)
-        self.hint = QLabel(self)
-        self.hint.setObjectName('bscanDropHint')
-        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.hint_effect = QGraphicsOpacityEffect(self.hint)
-        self.hint_effect.setOpacity(0.0)
-        self.hint.setGraphicsEffect(self.hint_effect)
-        self.hint_animation = QPropertyAnimation(self.hint_effect, b'opacity', self)
-        self.hint_animation.setDuration(100)
-        self.hint_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.hint_animation.finished.connect(self._finish_hint_fade)
-        self.set_hint_visible(False)
-        self.setFocusProxy(self.tabs)
-        self.tabs.currentChanged.connect(lambda _index: workspace._current_changed(self))
-        self.tabs.tabBarClicked.connect(lambda index: workspace._tab_clicked(self, index))
-        self.tabs.tabMoved.connect(workspace._tab_moved)
-        self.tabs.tabCloseRequested.connect(
-            lambda index: workspace._user_close_tab(self.tabs.tabData(index), self.group_id))
-        self.more.clicked.connect(lambda: workspace.show_group_menu(
-            self, self.more.mapToGlobal(self.more.rect().bottomLeft())))
-        for child in [self, *self.findChildren(QWidget)]:
-            child.setAcceptDrops(True)
-            child.installEventFilter(workspace)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        compact = event.size().width() < 280
-        self.display_settings.setVisible(not compact)
-        self.fit_view.setVisible(not compact)
-
-    def set_hint_visible(self, visible):
-        self.hint_animation.stop()
-        target = 1.0 if visible else 0.0
-        if not motion.animations_enabled():
-            self.hint_effect.setOpacity(target)
-            self.hint.setVisible(visible)
-            return
-        if visible:
-            self.hint.show()
-            self.hint.raise_()
-        self.hint_animation.setStartValue(self.hint_effect.opacity())
-        self.hint_animation.setEndValue(target)
-        self.hint_animation.start()
-
-    def _finish_hint_fade(self):
-        if self.hint_effect.opacity() <= 0.0:
-            self.hint.hide()
-
-    def keys(self):
-        return [str(self.tabs.tabData(i)) for i in range(self.tabs.count())]
-
-    def index_of(self, key):
-        keys = self.keys()
-        return keys.index(key) if key in keys else -1
-
-    def current_key(self):
-        return str(self.tabs.tabData(self.tabs.currentIndex()) or '')
-
-    def capture(self):
-        if self.rendered_key:
-            self.states[self.rendered_key] = _view_state(self.view)
 
 
 class BScanWorkspace(BScanWorkspaceLink, QWidget):
@@ -546,6 +436,8 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             splitter.addWidget(new if before else target)
             splitter.addWidget(target if before else new)
             splitter.setSizes([1, 1])
+            target.show()
+            splitter.show()
         new.show()
 
     def split_source(self, key, edge='right', group_id=None, *, copy=False) -> str:

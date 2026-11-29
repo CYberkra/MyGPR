@@ -160,8 +160,9 @@ class LineComparison(QObject):
         error = self.catalog_errors.get(line_id, '')
         for source in self.sources.values():
             if source['line_id'] == line_id and not source.get('artifact_id'):
-                source['tooltip'] = (f'{source["title"]}\n成果列表读取失败：{error}\n右键可重试成果列表'
-                                     if error else source['title'])
+                title = str(source.get('title') or source.get('key') or '')
+                source['tooltip'] = (f'{title}\n成果列表读取失败：{error}\n右键可重试成果列表'
+                                     if error else title)
         self.page._sync_sources()
 
     def invalidate_line(self, line_id):
@@ -170,10 +171,10 @@ class LineComparison(QObject):
         self.catalog_errors.pop(line_id, None)
         for source in self.sources.values():
             if source['line_id'] == line_id and not source.get('artifact_id'):
-                source['tooltip'] = source['title']
+                source['tooltip'] = str(source.get('title') or source.get('key') or '')
                 workspace_source = self.page._workspace._sources.get(source['key'])
                 if workspace_source is not None:
-                    workspace_source['tooltip'] = source['title']
+                    workspace_source['tooltip'] = source['tooltip']
 
     def suspend_catalog_for_refresh(self, line_id):
         """Supersede an in-flight listing while retaining its opening intent."""

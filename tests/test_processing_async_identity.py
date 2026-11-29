@@ -177,6 +177,120 @@ def test_older_visible_completion_cannot_overwrite_newer_strict_completion(qapp,
     assert failures == [('P', 'L01', 'A', 'cannot read saved data')]
 
 
+def test_unknown_digest_inflight_revalidation_ignores_focus_and_old_token(qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+    from ui.pages.processing_page import ProcessingPage
+    from tests.test_processing_workspace_flow import artifact, bundle
+
+    controller = failing_controller()
+    commands = []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    page = ProcessingPage()
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown])
+    page.artifact_scoped_preview_requested.connect(
+        lambda aid, token: controller.preview_artifact('L01', aid, strict_generation=False, request_token=token))
+    controller.artifact_scoped_preview_ready.connect(page.set_scoped_artifact_preview)
+    controller.preview_context_failed.connect(page.set_focus_preview_failure)
+    page.select_artifact('A')
+    first = commands[-1]
+    controller.preview_artifact('L01', 'A', strict_generation=True)
+    focus = commands[-1]
+    page.set_artifacts([unknown])
+    page.set_artifacts([unknown])
+    assert len(commands) == 2
+    focus.execute()
+    assert not page._sources['artifact:A'].get('error')
+    first.execute()
+    assert len(commands) == 3 and commands[-1]._request_token != first._request_token
+    assert not page._sources['artifact:A'].get('error')
+    commands[-1].execute()
+    assert page._sources['artifact:A']['error'] == 'cannot read saved data'
+    assert 'A' not in page._preview_requested
+    page.close()
+    page.deleteLater()
+
+
+@pytest.mark.parametrize('outcome', ['success', 'failure'])
+def test_queued_older_focus_cannot_overwrite_newer_scoped_result(qapp, monkeypatch, outcome):
+    from threading import Thread
+    from ui.controllers import project_controller as module
+    from ui.pages.processing_page import ProcessingPage
+    from tests.test_processing_workspace_flow import artifact, bundle
+
+    controller = failing_controller()
+    commands = []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    page = ProcessingPage()
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A')])
+    page.artifact_scoped_preview_requested.connect(
+        lambda aid, token: controller.preview_artifact('L01', aid, strict_generation=False, request_token=token))
+    controller.artifact_scoped_preview_ready.connect(page.set_scoped_artifact_preview)
+    controller.artifact_preview_ready.connect(page.set_focus_artifact_bundle)
+    controller.preview_context_failed.connect(page.set_focus_preview_failure)
+    controller.preview_artifact('L01', 'A', strict_generation=True)
+    focus = commands[-1]
+    page.select_artifact('A')
+    scoped = commands[-1]
+    stale = bundle()
+    args = ('artifact_preview_ready', 'A', stale) if outcome == 'success' else (
+        'preview_context_failed', 'P', 'L01', 'A', 'stale failure')
+    worker = Thread(target=lambda: focus._publish(*args))
+    worker.start()
+    worker.join()
+    fresh = bundle()
+    scoped._publish('artifact_scoped_preview_ready', 'P', 'L01', 'A', scoped._request_token, fresh, '')
+    qapp.processEvents()
+    assert page._sources['artifact:A']['bundle'] is fresh
+    assert not page._sources['artifact:A'].get('error')
+    page.close()
+    page.deleteLater()
+
+
+def test_closing_and_reopening_artifact_rejects_queued_old_focus(qapp, monkeypatch):
+    from threading import Thread
+    from ui.controllers import project_controller as module
+    from ui.pages.processing_page import ProcessingPage
+    from tests.test_processing_workspace_flow import artifact, bundle
+
+    controller = failing_controller()
+    commands = []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    page = ProcessingPage()
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A')])
+    page.artifact_scoped_preview_requested.connect(
+        lambda aid, token: controller.preview_artifact('L01', aid, strict_generation=False, request_token=token))
+    page.artifact_focus_invalidated.connect(controller.invalidate_artifact_focus)
+    controller.artifact_scoped_preview_ready.connect(page.set_scoped_artifact_preview)
+    controller.artifact_preview_ready.connect(page.set_focus_artifact_bundle)
+    controller.preview_artifact('L01', 'A', strict_generation=True)
+    focus = commands[-1]
+    page.select_artifact('A')
+    worker = Thread(target=lambda: focus._publish('artifact_preview_ready', 'A', bundle()))
+    worker.start()
+    worker.join()
+    page._workspace.close_source('artifact:A')
+    page.select_artifact('A')
+    qapp.processEvents()
+    assert page._sources['artifact:A']['bundle'] is None
+    fresh = bundle()
+    current = commands[-1]
+    current._publish('artifact_scoped_preview_ready', 'P', 'L01', 'A', current._request_token, fresh, '')
+    assert page._sources['artifact:A']['bundle'] is fresh
+    page.close()
+    page.deleteLater()
+
+
 def test_comparison_artifact_survives_line_switch_and_other_artifact_deletion(qapp, monkeypatch):
     from ui.controllers import project_controller as module
 

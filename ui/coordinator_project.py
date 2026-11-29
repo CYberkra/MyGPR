@@ -648,7 +648,9 @@ class ProjectChain:
         """成果预览 → 处理页对应 tab（tab 模型：artifact_id 定位数据源）。"""
         co = self._co
         processing = co.page('processingInterface')
-        processing.set_artifact_bundle(str(artifact_id), bundle)
+        deliver = getattr(processing, 'set_focus_artifact_bundle', processing.set_artifact_bundle)
+        if deliver(str(artifact_id), bundle) is False:
+            return
         if co.processing.interpretation_uses_source(str(artifact_id)):
             co.page('interpretationInterface').set_bundle(bundle)
 

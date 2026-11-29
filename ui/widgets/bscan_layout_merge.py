@@ -5,6 +5,62 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QSplitter
 
 
+def _validate_layout(node, seen, depth=0):
+    if not isinstance(node, dict) or depth > 12:
+        return False
+    if node.get('type') == 'group':
+        gid, tabs = node.get('id'), node.get('tabs')
+        if not isinstance(gid, str) or gid in seen or not isinstance(tabs, list):
+            return False
+        seen.add(gid)
+        return len(seen) <= 64 and all(
+            isinstance(tab, dict) and isinstance(tab.get('key'), str)
+            and isinstance(tab.get('state', {}), dict) for tab in tabs)
+    children, sizes = node.get('children'), node.get('sizes')
+    return (node.get('type') == 'split' and node.get('orientation') in ('horizontal', 'vertical')
+            and isinstance(children, list) and 2 <= len(children) <= 64
+            and isinstance(sizes, list) and len(sizes) == len(children)
+            and all(isinstance(size, int) and size >= 0 for size in sizes)
+            and all(_validate_layout(child, seen, depth + 1) for child in children))
+
+
+def _comparison_groups(node, saved_ids, comparison_keys):
+    if node['type'] == 'group':
+        if node['id'] not in saved_ids and any(tab['key'] in comparison_keys for tab in node['tabs']):
+            kept = deepcopy(node)
+            kept['tabs'] = [tab for tab in kept['tabs'] if tab['key'] in comparison_keys]
+            if kept.get('active') not in {tab['key'] for tab in kept['tabs']}:
+                kept['active'] = kept['tabs'][0]['key']
+            return kept
+        return None
+    children, sizes = [], []
+    for child, size in zip(node['children'], node['sizes']):
+        kept = _comparison_groups(child, saved_ids, comparison_keys)
+        if kept is not None:
+            children.append(kept)
+            sizes.append(size)
+    if not children:
+        return None
+    if len(children) == 1:
+        return children[0]
+    return dict(type='split', orientation=node['orientation'], children=children, sizes=sizes)
+
+
+def _clear_ordinary_tabs(workspace, group, comparison_keys):
+    group.capture()
+    for key in list(group.keys()):
+        if key not in comparison_keys:
+            group.tabs.removeTab(group.index_of(key))
+            group.states.pop(key, None)
+            group.instances.pop(key, None)
+            group.pinned.discard(key)
+            workspace._pending.discard(key)
+            if group.rendered_key == key:
+                group.rendered_key = ''
+                group.rendered_bundle = None
+    group.setParent(None)
+
+
 def merge_line_layout(workspace, state, allowed, comparison_keys):
     """Merge a saved ordinary layout into the live comparison workspace.
 
@@ -12,53 +68,12 @@ def merge_line_layout(workspace, state, allowed, comparison_keys):
     comparison requests and their anchor identities remain valid.
     """
     seen = set()
-
-    def validate(node, depth=0):
-        if not isinstance(node, dict) or depth > 12:
-            return False
-        if node.get('type') == 'group':
-            gid, tabs = node.get('id'), node.get('tabs')
-            if not isinstance(gid, str) or gid in seen or not isinstance(tabs, list):
-                return False
-            seen.add(gid)
-            return len(seen) <= 64 and all(
-                isinstance(tab, dict) and isinstance(tab.get('key'), str)
-                and isinstance(tab.get('state', {}), dict) for tab in tabs)
-        children, sizes = node.get('children'), node.get('sizes')
-        return (node.get('type') == 'split' and node.get('orientation') in ('horizontal', 'vertical')
-                and isinstance(children, list) and 2 <= len(children) <= 64
-                and isinstance(sizes, list) and len(sizes) == len(children)
-                and all(isinstance(size, int) and size >= 0 for size in sizes)
-                and all(validate(child, depth + 1) for child in children))
-
-    if not isinstance(state, dict) or state.get('version') != 1 or not validate(state.get('root')):
+    if not isinstance(state, dict) or state.get('version') != 1 or not _validate_layout(state.get('root'), seen):
         return False
 
     live = workspace.save_layout()
     saved_ids = seen
-
-    def extra_groups(node):
-        if node['type'] == 'group':
-            if node['id'] not in saved_ids and any(tab['key'] in comparison_keys for tab in node['tabs']):
-                kept = deepcopy(node)
-                kept['tabs'] = [tab for tab in kept['tabs'] if tab['key'] in comparison_keys]
-                if kept.get('active') not in {tab['key'] for tab in kept['tabs']}:
-                    kept['active'] = kept['tabs'][0]['key']
-                return kept
-            return None
-        children, sizes = [], []
-        for child, size in zip(node['children'], node['sizes']):
-            kept = extra_groups(child)
-            if kept is not None:
-                children.append(kept)
-                sizes.append(size)
-        if not children:
-            return None
-        if len(children) == 1:
-            return children[0]
-        return dict(type='split', orientation=node['orientation'], children=children, sizes=sizes)
-
-    extra = extra_groups(live['root'])
+    extra = _comparison_groups(live['root'], saved_ids, comparison_keys)
     root = deepcopy(state['root'])
     if extra:
         root = dict(type='split', orientation='horizontal', children=[root, extra], sizes=[1, 1])
@@ -72,18 +87,7 @@ def merge_line_layout(workspace, state, allowed, comparison_keys):
         groups = dict(workspace._groups)
         workspace._layout.removeWidget(old_root)
         for group in groups.values():
-            group.capture()
-            for key in list(group.keys()):
-                if key not in comparison_keys:
-                    group.tabs.removeTab(group.index_of(key))
-                    group.states.pop(key, None)
-                    group.instances.pop(key, None)
-                    group.pinned.discard(key)
-                    workspace._pending.discard(key)
-                    if group.rendered_key == key:
-                        group.rendered_key = ''
-                        group.rendered_bundle = None
-            group.setParent(None)
+            _clear_ordinary_tabs(workspace, group, comparison_keys)
         if isinstance(old_root, QSplitter):
             old_root.hide()
             old_root.deleteLater()

@@ -79,6 +79,25 @@ def test_background_add_keeps_active_group_and_its_tab(workspace):
     assert 'B' in workspace.tab_keys(first)
 
 
+def test_retry_button_is_visible_after_root_and_nested_splits(workspace, qapp):
+    workspace.set_sources(sources('raw', 'A', 'B'))
+    for key in ('raw', 'A', 'B'):
+        workspace.open_source(key)
+    first = workspace.group_ids()[0]
+    root_split = workspace.split_source('A', 'right', first)
+    nested_split = workspace.split_source('B', 'bottom', first)
+    requested = []
+    workspace.preview_retry_requested.connect(requested.append)
+    for group_id, key in ((root_split, 'A'), (nested_split, 'B')):
+        group = workspace.group_widget(group_id)
+        group.status.set_state('error', False)
+        qapp.processEvents()
+        assert group.parentWidget().isVisible()
+        assert group.isVisible() and group.view.isVisible() and group.status.retry.isVisible()
+        QTest.mouseClick(group.status.retry, Qt.MouseButton.LeftButton)
+        assert requested[-1] == key
+
+
 def test_keyboard_cycle_notifies_user_selection(workspace):
     workspace.set_sources(sources('raw', 'A'))
     workspace.open_source('raw')

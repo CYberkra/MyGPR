@@ -515,6 +515,66 @@ def test_unknown_digest_refresh_reloads_preview_and_preserves_draft(page):
     assert page.current_pipeline() == draft
 
 
+@pytest.mark.parametrize('outcome', ['success', 'error'])
+def test_unknown_digest_inflight_refresh_coalesces_and_discards_old_result(page, outcome):
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown])
+    requests = []
+    page.artifact_scoped_preview_requested.connect(lambda aid, token: requests.append((aid, token)))
+    page.select_artifact('A')
+    old_token = requests[-1][1]
+    page.set_artifacts([unknown])
+    page.set_artifacts([unknown])
+    assert requests == [('A', old_token)]
+    assert page.set_scoped_artifact_preview('', 'L01', 'A', old_token,
+                                            bundle() if outcome == 'success' else None,
+                                            '' if outcome == 'success' else 'old failure') is False
+    assert len(requests) == 2 and requests[-1][1] != old_token
+    assert page._sources['artifact:A']['bundle'] is None
+    assert not page._sources['artifact:A'].get('error')
+    assert not page.set_scoped_artifact_preview('', 'L01', 'A', old_token, bundle(), '')
+    fresh = bundle()
+    assert page.set_scoped_artifact_preview('', 'L01', 'A', requests[-1][1], fresh, '')
+    assert page._sources['artifact:A']['bundle'] is fresh
+
+
+@pytest.mark.parametrize('action', ['close', 'delete'])
+def test_unknown_digest_inflight_refresh_does_not_reopen_closed_or_deleted(page, action):
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown])
+    requests = []
+    page.artifact_scoped_preview_requested.connect(lambda aid, token: requests.append((aid, token)))
+    page.select_artifact('A')
+    token = requests[-1][1]
+    page.set_artifacts([unknown])
+    if action == 'close':
+        page._workspace.close_source('artifact:A')
+    else:
+        page.forget_artifact_preview('L01', 'A')
+    assert not page.set_scoped_artifact_preview('', 'L01', 'A', token, bundle(), '')
+    assert len(requests) == 1
+    assert all('artifact:A' not in page._workspace.tab_keys(gid) for gid in page._workspace.group_ids())
+
+
+def test_unknown_digest_refresh_discards_old_bundle_while_read_is_pending(page):
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown])
+    page.select_artifact('A')
+    page.set_artifact_bundle('A', bundle())
+    requests = []
+    page.artifact_scoped_preview_requested.connect(lambda aid, token: requests.append((aid, token)))
+    page._request_preview('artifact:A')
+    token = requests[-1][1]
+    page.set_artifacts([unknown])
+    assert page._sources['artifact:A']['bundle'] is None
+    assert requests == [('A', token)]
+    page.set_scoped_artifact_preview('', 'L01', 'A', token, bundle(), '')
+    assert len(requests) == 2 and requests[-1][1] != token
+
+
 def test_wrong_job_result_cannot_replace_submitted_result(page):
     page.select_artifact('A')
     page.set_running(True, 'mine')

@@ -92,6 +92,7 @@ class ProjectController(QObject):
     comparison_artifacts_ready = pyqtSignal(str, str, str, list, str)
     comparison_artifact_preview_ready = pyqtSignal(str, str, str, str, object, str)
     artifact_preview_ready = pyqtSignal(str, object)  # artifact_id, PreviewBundle
+    artifact_scoped_preview_ready = pyqtSignal(str, str, str, str, object, str)
     preflight_ready = pyqtSignal(object)         # ImportPreflight
     preflight_failed = pyqtSignal(str)           # 导入预检失败消息
     quality_reports_ready = pyqtSignal(list)
@@ -131,6 +132,7 @@ class ProjectController(QObject):
         self._artifact_preview_generation = 0
         self._artifact_context_generation = 0
         self._artifact_request_versions: dict[tuple[str, str, str], int] = {}
+        self._scoped_artifact_request_versions: dict[tuple[str, str, str], int] = {}
         self._strict_artifact_request_versions: dict[tuple[str, str, str], int] = {}
         self._artifact_delivery_counter = 0
         self._artifact_delivered_sequences: dict[tuple[str, str, str], int] = {}
@@ -250,6 +252,7 @@ class ProjectController(QObject):
         self._artifact_preview_generation += 1
         self._artifact_context_generation += 1
         self._artifact_request_versions.clear()
+        self._scoped_artifact_request_versions.clear()
         self._strict_artifact_request_versions.clear()
         self._artifact_delivered_sequences.clear()
 
@@ -268,6 +271,10 @@ class ProjectController(QObject):
             if affected:
                 self._comparison_artifact_versions[key] = version + 1
 
+    def invalidate_artifact_focus(self, project_id, line_id, artifact_id) -> None:
+        key = (str(project_id), str(line_id), str(artifact_id))
+        self._strict_artifact_request_versions[key] = self._strict_artifact_request_versions.get(key, 0) + 1
+
     def invalidate_deleted_previews(self, plan) -> None:
         """Fence deleted resources without cancelling unrelated B-scan reads."""
         project_id = str(plan.project_id)
@@ -284,7 +291,8 @@ class ProjectController(QObject):
                     (plan.kind == 'lines' and line in targets) or
                     (plan.kind == 'artifacts' and line == line_id)):
                 self._artifact_catalog_versions[key] = version + 1
-        for versions in (self._artifact_request_versions, self._strict_artifact_request_versions):
+        for versions in (self._artifact_request_versions, self._scoped_artifact_request_versions,
+                         self._strict_artifact_request_versions):
             for key, version in list(versions.items()):
                 project, line, artifact = key
                 if project == project_id and (plan.kind == 'project' or
@@ -443,7 +451,7 @@ class ProjectController(QObject):
         )
 
     def preview_artifact(self, line_id: str, artifact_id: str,
-                         *, strict_generation: bool = True) -> None:
+                         *, strict_generation: bool = True, request_token: str = '') -> None:
         """加载成果预览。
 
         ``strict_generation=False``（步骤批量预览用）：不挂"最新代数"
@@ -457,14 +465,18 @@ class ProjectController(QObject):
             return
         if backend is None:
             reason = '后端尚未就绪'
+            if request_token:
+                self.artifact_scoped_preview_ready.emit(str(project_id), str(line_id), str(artifact_id),
+                                                        str(request_token), None, reason)
+                return
             self.preview_context_failed.emit(str(project_id), str(line_id), str(artifact_id), reason)
             self.preview_failed.emit(f'{reason}（成果 {artifact_id}）')
             return
         line_id = str(line_id)
         artifact_id = str(artifact_id)
         request_key = (str(project_id), line_id, artifact_id)
-        versions = (self._strict_artifact_request_versions if strict_generation
-                    else self._artifact_request_versions)
+        versions = (self._scoped_artifact_request_versions if request_token else
+                    self._strict_artifact_request_versions if strict_generation else self._artifact_request_versions)
         versions[request_key] = versions.get(request_key, 0) + 1
         self._current_preview_artifact_id = artifact_id
         if strict_generation:
@@ -473,7 +485,7 @@ class ProjectController(QObject):
         run_command(
             _PreviewArtifactCommand(self, project_id, line_id, artifact_id,
                                     self._artifact_preview_generation,
-                                    check_generation=strict_generation),
+                                    check_generation=strict_generation, request_token=str(request_token)),
             name="mygpr-artifact-preview",
         )
 
@@ -1289,7 +1301,7 @@ class _ComparisonArtifactsCommand(_ProjectReadCommand):
 class _PreviewArtifactCommand(_ProjectReadCommand):
     __slots__ = ("_controller", "_project_id", "_line_id", "_artifact_id",
                  "_generation", "_check_generation", "_artifact_context", "_request_version", "_reference_request",
-                 "_delivery_sequence")
+                 "_delivery_sequence", "_request_token")
 
     def __init__(
         self,
@@ -1300,6 +1312,7 @@ class _PreviewArtifactCommand(_ProjectReadCommand):
         generation: int,
         check_generation: bool = True,
         reference_request: str = '',
+        request_token: str = '',
     ) -> None:
         super().__init__(controller)
         self._controller = controller
@@ -1309,9 +1322,11 @@ class _PreviewArtifactCommand(_ProjectReadCommand):
         self._generation = generation
         self._check_generation = check_generation
         self._reference_request = reference_request
+        self._request_token = request_token
         self._artifact_context = controller._artifact_context_generation
         key = (project_id, line_id, artifact_id)
         versions = (controller._comparison_artifact_versions if reference_request else
+                    controller._scoped_artifact_request_versions if request_token else
                     controller._strict_artifact_request_versions if check_generation else
                     controller._artifact_request_versions)
         self._request_version = versions.setdefault(key, 0)
@@ -1327,8 +1342,8 @@ class _PreviewArtifactCommand(_ProjectReadCommand):
         key = (self._project_id, self._line_id, self._artifact_id)
         if self._reference_request:
             return c._comparison_artifact_versions.get(key, 0) == self._request_version
-        versions = (c._strict_artifact_request_versions if self._check_generation
-                    else c._artifact_request_versions)
+        versions = (c._scoped_artifact_request_versions if self._request_token else
+                    c._strict_artifact_request_versions if self._check_generation else c._artifact_request_versions)
         return (c._artifact_context_generation == self._artifact_context
                 and versions.get(key, 0) == self._request_version
                 and (not self._check_generation or c._artifact_preview_generation == self._generation))
@@ -1339,6 +1354,10 @@ class _PreviewArtifactCommand(_ProjectReadCommand):
         c = self._controller
         key = (self._project_id, self._line_id, self._artifact_id)
         last = c._artifact_delivered_sequences.get(key, 0)
+        if self._request_token:
+            if signal_name == 'artifact_scoped_preview_ready':
+                c._artifact_delivered_sequences[key] = max(last, self._delivery_sequence)
+            return True  # the page must always receive the matching token
         if self._delivery_sequence < last:
             return False
         if signal_name in ('artifact_preview_ready', 'preview_context_failed'):
@@ -1352,6 +1371,9 @@ class _PreviewArtifactCommand(_ProjectReadCommand):
         if self._reference_request:
             self._publish('comparison_artifact_preview_ready', self._project_id, self._line_id,
                           self._artifact_id, self._reference_request, None, reason)
+        elif self._request_token:
+            self._publish('artifact_scoped_preview_ready', self._project_id, self._line_id,
+                          self._artifact_id, self._request_token, None, reason)
         else:
             self._publish('log_message', f"成果预览失败：{reason}")
             self._publish('preview_context_failed', self._project_id, self._line_id, self._artifact_id, reason)
@@ -1403,6 +1425,9 @@ class _PreviewArtifactCommand(_ProjectReadCommand):
             if self._reference_request:
                 self._publish('comparison_artifact_preview_ready', self._project_id, self._line_id,
                               self._artifact_id, self._reference_request, bundle, '')
+            elif self._request_token:
+                self._publish('artifact_scoped_preview_ready', self._project_id, self._line_id,
+                              self._artifact_id, self._request_token, bundle, '')
             else:
                 self._publish('artifact_preview_ready', self._artifact_id, bundle)
 

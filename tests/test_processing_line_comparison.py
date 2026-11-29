@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip('PyQt6')
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from ui.pages.processing_page import ProcessingPage
@@ -174,7 +175,7 @@ def test_project_roundtrip_and_deleted_lines_reject_old_payloads(page):
     assert len(page._workspace.views()) == 1
 
 
-def test_error_is_owned_by_reference_retry_gets_a_new_request(page):
+def test_error_is_owned_by_reference_retry_gets_a_new_request(page, qapp):
     manager = comparison(page)
     pending = requests(page)
     assert drop(page)
@@ -182,9 +183,12 @@ def test_error_is_owned_by_reference_retry_gets_a_new_request(page):
     manager.deliver(*first, None, '文件暂时不可读')
     assert '文件暂时不可读' in page._workspace.primary_view()._empty_overlay._hint_label.text()
     assert not page._sources['original'].get('error')
-    retry_button = page._workspace.group_widget().status.retry
+    group = page._workspace.group_widget()
+    retry_button = group.status.retry
+    qapp.processEvents()
+    assert group.isVisible() and group.view.isVisible()
     assert retry_button.isVisible()
-    retry_button.click()
+    QTest.mouseClick(retry_button, Qt.MouseButton.LeftButton)
     assert pending[-1] != first
     manager.deliver(*first, bundle(20), '')
     assert page._workspace.primary_view()._matrix is None
@@ -192,7 +196,7 @@ def test_error_is_owned_by_reference_retry_gets_a_new_request(page):
     assert np.all(page._workspace.primary_view()._matrix == 2)
 
 
-def test_comparison_artifact_error_retry_button_requests_new_preview(page):
+def test_comparison_artifact_error_retry_button_requests_new_preview(page, qapp):
     manager = comparison(page)
     pending = []
     page.comparison_artifact_preview_requested.connect(lambda *args: pending.append(args))
@@ -202,9 +206,12 @@ def test_comparison_artifact_error_retry_button_requests_new_preview(page):
     page._workspace.open_source(artifact_key)
     first = pending[-1]
     manager.deliver_artifact(*first, None, '文件暂时不可读')
-    retry_button = page._workspace.group_widget().status.retry
+    group = page._workspace.group_widget()
+    retry_button = group.status.retry
+    qapp.processEvents()
+    assert group.isVisible() and group.view.isVisible()
     assert retry_button.isVisible()
-    retry_button.click()
+    QTest.mouseClick(retry_button, Qt.MouseButton.LeftButton)
     assert len(pending) == 2 and pending[-1] != first
     assert pending[-1][:3] == ('P', 'L02', 'A')
     manager.deliver_artifact(*first, bundle(20), '')

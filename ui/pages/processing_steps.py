@@ -226,16 +226,22 @@ class ProcessingSteps:
             revision = str(getattr(art, 'sha256', '') or '')
             previous = old.get(key, {})
             changed = bool(previous and (not revision or previous.get('revision', '') != revision))
+            in_flight_unknown = bool(changed and not revision and aid in self._artifact_preview_tokens)
             self._sources[key] = {'key': key, 'title': presentation.tab_title,
                                   'tooltip': presentation.tooltip, 'artifact_id': aid,
                                   'presentation': presentation,
                                   'revision': revision,
                                   'bundle': None if changed else previous.get('bundle')}
             if changed:
-                changed_sources.append(key)
-                self._preview_requested.discard(aid)
-                self._sources[key]['error'] = ('数据修订已变化，重新加载预览' if revision
-                                               else '无法确认数据修订，重新加载预览')
+                if in_flight_unknown:
+                    self._artifact_preview_dirty.add(aid)
+                else:
+                    changed_sources.append(key)
+                    self._preview_requested.discard(aid)
+                    self._artifact_preview_tokens.pop(aid, None)
+                    self._artifact_preview_dirty.discard(aid)
+                    self._sources[key]['error'] = ('数据修订已变化，重新加载预览' if revision
+                                                   else '无法确认数据修订，重新加载预览')
             elif previous.get('error'):
                 self._sources[key]['error'] = previous['error']
         self._sync_sources()

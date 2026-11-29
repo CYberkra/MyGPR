@@ -2,32 +2,28 @@
 from collections.abc import Mapping
 from copy import deepcopy
 import json
+from uuid import uuid4
 
 from PyQt6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QDialog, QHBoxLayout, QScrollArea, QSplitter,
-    QTabWidget, QTreeWidget, QVBoxLayout, QWidget,
+    QDialog, QWidget,
 )
 from qfluentwidgets import (
-    CaptionLabel, CheckBox, LineEdit, MessageBox,
-    PrimaryPushButton, ProgressBar, PushButton, TransparentToolButton,
+    MessageBox,
     isDarkTheme,
 )
-from qfluentwidgets import FluentIcon as FIF
 
-from ui import constants, design_tokens
+from ui import design_tokens
 from ui.file_tree import artifact_parameters, artifact_direct_parent, artifact_step
 from ui.file_tree import build_lineage_model as build_lineage_model  # explicit re-export
 from ui.motion import animate_progress, animations_enabled
-from ui.page_scaffold import make_form_row, refill_combo
-from ui.widgets import PipelineList, clear_invalid
-from ui.widgets.bscan_workspace import BScanWorkspace
+from ui.page_scaffold import refill_combo
+from ui.widgets import clear_invalid
 from ui.widgets.bscan_layout_snapshot import persistent_layout
 from ui.widgets.bscan_layout_merge import merge_line_layout
-from ui.widgets.collapsible_card import make_collapsible_card
 from ui.widgets.object_context_menu import ObjectMenuBinding
-from ui.widgets.elided_caption import ElidedCaptionLabel
+from ui.pages.processing_page_ui import ProcessingPageUI
 from ui.pages.processing_steps import ProcessingSteps
 from ui.pages.processing_sidebar import ProcessingSidebar
 from ui.pages.processing_menus import ProcessingMenus
@@ -35,10 +31,9 @@ from ui.pages.processing_chain_view import ProcessingChainView
 from ui.pages.processing_comparison import LineComparison
 from ui.pages.processing_selection import ProcessingSelection
 from ui.pages.processing_gain_preview import ProcessingGainPreview
-from ui.widgets.line_drag_combo import LineDragComboBox
 
 
-class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps,
+class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainView, ProcessingSteps,
                      ProcessingSidebar, ProcessingMenus, ProcessingSelection, QWidget):
     gain_preview_requested = pyqtSignal(str, str, str, str, list)
     gain_preview_cancelled = pyqtSignal(str)
@@ -49,6 +44,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
     autotune_requested = pyqtSignal(str, dict, str)
     line_changed = pyqtSignal(str)
     artifact_preview_requested = pyqtSignal(str)
+    artifact_scoped_preview_requested = pyqtSignal(str, str)
+    artifact_focus_invalidated = pyqtSignal(str, str, str)
     artifact_catalog_retry_requested = pyqtSignal(str)
     original_preview_requested = pyqtSignal()
     artifact_delete_requested = pyqtSignal(str, list)
@@ -77,6 +74,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._activation_epoch, self._suspend, self._raw_opened = 0, False, False
         self._source_selected_this_line = False
         self._preview_requested = set()
+        self._artifact_preview_tokens = {}
+        self._artifact_preview_dirty = set()
         self._gain_preview_requests = {}
         self._selected_step = -1
         self._autotune_result = None
@@ -95,175 +94,6 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._refresh_ui()
         self.apply_theme(isDarkTheme())
 
-    def _build_ui(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(12, 8, 12, 8)
-        root.setSpacing(6)
-        header = QHBoxLayout()
-        header.setSpacing(8)
-        self._resources_btn = TransparentToolButton(FIF.FOLDER, self)
-        self._tools_btn = TransparentToolButton(FIF.DEVELOPER_TOOLS, self)
-        for button, text in ((self._resources_btn, '项目资源'), (self._tools_btn, '处理工具')):
-            button.setCheckable(True)
-            button.setToolTip(text)
-            button.setAccessibleName(text)
-            button.setFixedSize(*constants.TOOL_BTN_SIZE)
-            header.addWidget(button)
-        self._tools_btn.setChecked(True)
-        self._line_combo = LineDragComboBox(self)
-        self._line_combo.setPlaceholderText('选择测线')
-        self._line_combo.setMinimumWidth(100)
-        self._line_combo.setMaximumWidth(160)
-        header.addWidget(self._line_combo)
-        header.addStretch(1)
-        self._input_label = ElidedCaptionLabel(self)
-        self._input_label.setText('输入 · 未选择数据')
-        self._input_label.setMinimumWidth(self._input_label.fontMetrics().horizontalAdvance('输入 · 原始输入') + 8)
-        self._input_label.setMaximumWidth(320)
-        header.addWidget(self._input_label)
-        self._source_path_btn = TransparentToolButton(FIF.HISTORY, self)
-        self._source_path_btn.setCheckable(True)
-        self._source_path_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self._source_path_btn.setToolTip('查看处理记录')
-        self._source_path_btn.setAccessibleName('查看处理记录')
-        self._source_path_btn.toggled.connect(self._sync_chain_view)
-        header.addWidget(self._source_path_btn)
-        self._run_btn = PrimaryPushButton('运行处理', self, FIF.PLAY)
-        self._cancel_btn = PushButton('取消任务', self, FIF.CANCEL)
-        self._batch_btn = PushButton('批量应用…', self, FIF.PLAY)
-        self._batch_btn.setToolTip('将当前处理链应用到多条测线的原始输入')
-        header.addWidget(self._batch_btn)
-        header.addWidget(self._run_btn)
-        header.addWidget(self._cancel_btn)
-        root.addLayout(header)
-        self._body = QSplitter(Qt.Orientation.Horizontal, self)
-        self._body.setChildrenCollapsible(False)
-        self._tools_panel = QTabWidget(self._body)
-        self._tools_panel.setObjectName('processingTools')
-        self._tools_panel.setMinimumWidth(250)
-        self._tools_panel.setMaximumWidth(360)
-        self._tools_panel.setDocumentMode(True)
-        chain_page = QWidget()
-        chain_layout = QVBoxLayout(chain_page)
-        chain_layout.setContentsMargins(8, 8, 8, 8)
-        chain_layout.setSpacing(8)
-        self._build_step_tools(chain_page, chain_layout)
-        self._processing_options = QWidget(chain_page)
-        options = QVBoxLayout(self._processing_options)
-        options.setContentsMargins(0, 0, 0, 0)
-        options.setSpacing(8)
-        chain_layout.addWidget(self._processing_options)
-        self._lineage_tree = QTreeWidget(self._processing_options)
-        self._lineage_tree.setHeaderHidden(True)
-        self._lineage_tree.setIndentation(12)
-        self._lineage_tree.setMinimumHeight(100)
-        self._lineage_tree.setMaximumHeight(160)
-        self._lineage_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        sources_header = QHBoxLayout()
-        sources_header.addStretch(1)
-        self._lineage_more_btn = TransparentToolButton(FIF.MORE, chain_page)
-        self._lineage_more_btn.setToolTip('来源操作')
-        self._lineage_more_btn.setAccessibleName('来源操作')
-        sources_header.addWidget(self._lineage_more_btn)
-        options.addLayout(sources_header)
-        options.addWidget(self._lineage_tree)
-        self._draft_menu_btn = TransparentToolButton(FIF.MORE, chain_page)
-        self._draft_menu_btn.setToolTip('处理步骤操作')
-        self._draft_menu_btn.setAccessibleName('处理步骤操作')
-        self._pipeline_list = PipelineList(self)
-        self._pipeline_list.hide()  # Internal step model; the editable chain is its only visible list.
-        self._result_name_edit = LineEdit(chain_page)
-        self._result_name_edit.setPlaceholderText('可选，留空自动命名')
-        options.addLayout(make_form_row('结果名称', self._result_name_edit, parent=self._processing_options))
-        self._execution_card, execution = make_collapsible_card('执行与资源', collapsed=True)
-        self._save_intermediates_check = CheckBox('保存每步中间成果', self._execution_card)
-        self._save_intermediates_check.setChecked(True)
-        self._save_intermediates_check.setToolTip('默认保存并逐步展示每个处理结果；大测线可关闭以优先分块和降低资源占用')
-        execution.addWidget(self._save_intermediates_check)
-        self._estimate_btn = PushButton('估算运行资源', self._execution_card, FIF.SEARCH)
-        execution.addWidget(self._estimate_btn)
-        self._estimate_label = CaptionLabel('', self._execution_card)
-        self._estimate_label.setWordWrap(True)
-        execution.addWidget(self._estimate_label)
-        options.addWidget(self._execution_card)
-        self._autotune_card, tune = make_collapsible_card('自动调参', collapsed=True)
-        self._autotune_method_label = CaptionLabel('', self._autotune_card)
-        self._autotune_method_label.setWordWrap(True)
-        self._autotune_method_label.setTextFormat(Qt.TextFormat.PlainText)
-        tune.addWidget(self._autotune_method_label)
-        self._autotune_btn = PushButton('开始调参', self._autotune_card)
-        self._autotune_result_label = CaptionLabel('', self._autotune_card)
-        self._autotune_result_label.setWordWrap(True)
-        self._autotune_result_label.setTextFormat(Qt.TextFormat.PlainText)
-        self._adopt_params_btn = PushButton('应用建议参数', self._autotune_card)
-        self._adopt_params_btn.setEnabled(False)
-        tune.addWidget(self._autotune_btn)
-        tune.addWidget(self._autotune_result_label)
-        tune.addWidget(self._adopt_params_btn)
-        options.addWidget(self._autotune_card)
-        chain_layout.addStretch(1)
-        scroll = QScrollArea(self._tools_panel)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(chain_page)
-        self._chain_scroll = scroll
-        self._tools_panel.addTab(scroll, '处理')
-        history_page = QWidget()
-        history_layout = QVBoxLayout(history_page)
-        history_layout.setContentsMargins(8, 8, 8, 8)
-        history_header = QHBoxLayout()
-        history_header.addStretch(1)
-        self._history_more_btn = TransparentToolButton(FIF.MORE, history_page)
-        self._history_more_btn.setToolTip('历史运行操作')
-        self._history_more_btn.setAccessibleName('历史运行操作')
-        history_header.addWidget(self._history_more_btn)
-        history_layout.addLayout(history_header)
-        self._history_tree = QTreeWidget(history_page)
-        self._history_tree.setHeaderHidden(True)
-        self._history_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        history_layout.addWidget(self._history_tree)
-        self._tools_panel.addTab(history_page, '历史')
-        center = QWidget(self._body)
-        main = QVBoxLayout(center)
-        main.setContentsMargins(0, 0, 0, 0)
-        main.setSpacing(4)
-        self._build_chain_view(main)
-        self._draft_revision_hint = CaptionLabel('', center)
-        self._draft_revision_hint.setWordWrap(True)
-        main.addWidget(self._draft_revision_hint)
-        self._catalog_error_row = QWidget(center)
-        catalog_error_layout = QHBoxLayout(self._catalog_error_row)
-        catalog_error_layout.setContentsMargins(0, 0, 0, 0)
-        self._catalog_error_label = CaptionLabel('', self._catalog_error_row)
-        self._catalog_error_label.setWordWrap(True)
-        self._catalog_error_label.setTextFormat(Qt.TextFormat.PlainText)
-        self._catalog_retry_button = PushButton('重试成果列表', self._catalog_error_row)
-        self._catalog_retry_button.clicked.connect(self._retry_artifact_catalog)
-        catalog_error_layout.addWidget(self._catalog_error_label, 1)
-        catalog_error_layout.addWidget(self._catalog_retry_button)
-        self._catalog_error_row.hide()
-        main.addWidget(self._catalog_error_row)
-        self._workspace = BScanWorkspace(center)
-        self._bscan_container = self._workspace
-        main.addWidget(self._workspace, 1)
-        self._body.setStretchFactor(0, 0)
-        self._body.setStretchFactor(1, 1)
-        self._body.setSizes([300, 850])
-        root.addWidget(self._body, 1)
-        progress = QHBoxLayout()
-        self._progress_bar = ProgressBar(self)
-        self._progress_bar.setRange(0, 100)
-        self._progress_label = CaptionLabel('', self)
-        self._progress_label.setWordWrap(True)
-        progress.addWidget(self._progress_bar, 1)
-        progress.addWidget(self._progress_label, 2)
-        self._progress_row_widget = QWidget(self)
-        self._progress_row_widget.setLayout(progress)
-        self._progress_row_widget.hide()
-        root.addWidget(self._progress_row_widget)
-        self._completion_btn = PushButton('查看新结果', self)
-        self._completion_btn.hide()
-        root.addWidget(self._completion_btn)
 
     def _apply_polish_theme(self, dark):
         t = design_tokens.tokens(dark)
@@ -296,6 +126,7 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._save_intermediates_check.toggled.connect(self._invalidate_estimate)
         self._cancel_btn.clicked.connect(self.cancel_requested)
         self._workspace.active_changed.connect(self._activate_source)
+        self._workspace.source_closed.connect(self._artifact_source_closed)
         self._workspace.user_layout_interaction.connect(self._cancel_pending_layout)
         self._workspace.layout_changed.connect(self._schedule_layout_save)
         self._workspace.selection_step_allowed = self._selection_step_allowed
@@ -445,7 +276,10 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
             self._close_gain_previews()
             for key, source in self._sources.items():
                 source.update(bundle=None, error='')
-                self._preview_requested.discard(str(source.get('artifact_id') or 'original'))
+                aid = str(source.get('artifact_id') or 'original')
+                self._preview_requested.discard(aid)
+                self._artifact_preview_tokens.pop(aid, None)
+                self._artifact_preview_dirty.discard(aid)
                 keys.append(key)
         for key, source in self._comparison.sources.items():
             if source.get('line_id') == line_id:
@@ -477,14 +311,61 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._activate_source(self._workspace.active_key())
 
     def set_artifact_bundle(self, artifact_id, bundle):
+        token = self._artifact_preview_tokens.get(str(artifact_id))
+        if token:
+            return self.set_scoped_artifact_preview(self._project_id, self._line_id, str(artifact_id), token, bundle, '')
+        return self._apply_artifact_bundle(artifact_id, bundle)
+
+    def _apply_artifact_bundle(self, artifact_id, bundle):
         key = 'artifact:' + str(artifact_id)
         if key not in self._sources:
-            return  # late preview from another/deleted context
+            return False
         self._sources[key]['bundle'] = bundle
         self._sources[key].pop('error', None)
         self._preview_requested.discard(str(artifact_id))
         self._sync_sources()  # update existing views only; never reopen/activate
         self._refresh_ui()
+        return True
+
+    def set_focus_artifact_bundle(self, artifact_id, bundle):
+        if str(artifact_id) in self._artifact_preview_tokens:
+            return False
+        self._apply_artifact_bundle(artifact_id, bundle)
+        return True
+
+    def set_focus_preview_failure(self, project_id, line_id, artifact_id, message):
+        if artifact_id and str(artifact_id) in self._artifact_preview_tokens:
+            return
+        self.set_preview_failure(project_id, line_id, artifact_id, message)
+
+    def _artifact_source_closed(self, key):
+        if str(key).startswith('artifact:'):
+            aid = str(key).removeprefix('artifact:')
+            self._artifact_preview_tokens.pop(aid, None)
+            self._artifact_preview_dirty.discard(aid)
+            self._preview_requested.discard(aid)
+            if self._project_id and self._line_id:
+                self.artifact_focus_invalidated.emit(self._project_id, self._line_id, aid)
+
+    def set_scoped_artifact_preview(self, project_id, line_id, artifact_id, token, bundle, error):
+        aid = str(artifact_id)
+        key = 'artifact:' + aid
+        if ((str(project_id), str(line_id)) != (self._project_id, self._line_id)
+                or self._artifact_preview_tokens.get(aid) != token or key not in self._sources):
+            return False
+        self._artifact_preview_tokens.pop(aid, None)
+        self._preview_requested.discard(aid)
+        self._workspace._pending.discard(key)
+        if aid in self._artifact_preview_dirty:
+            self._artifact_preview_dirty.discard(aid)
+            if any(key in self._workspace.tab_keys(gid) for gid in self._workspace.group_ids()):
+                self._request_preview(key)
+            self._sync_sources()
+            return False
+        if error:
+            self.set_preview_failure(project_id, line_id, aid, error)
+            return False
+        return self._apply_artifact_bundle(aid, bundle)
 
     def set_original_revision(self, project_id, line_id, revision):
         if (str(project_id), str(line_id)) != (self._project_id, self._line_id):
@@ -500,6 +381,9 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         if (str(project_id), str(line_id)) != (self._project_id, self._line_id):
             return
         aid = str(artifact_id or '')
+        token = self._artifact_preview_tokens.get(aid) if aid else None
+        if token:
+            return self.set_scoped_artifact_preview(project_id, line_id, aid, token, None, message)
         key = 'artifact:' + aid if aid else 'original'
         if key not in self._sources:
             if aid:
@@ -566,7 +450,11 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         aid = str(source.get('artifact_id') or '') if source else ''
         if aid and aid not in self._preview_requested:
             self._preview_requested.add(aid)
+            token = uuid4().hex
+            self._artifact_preview_tokens[aid] = token
             self.artifact_preview_requested.emit(aid)
+            if self._artifact_preview_tokens.get(aid) == token:
+                self.artifact_scoped_preview_requested.emit(aid, token)
         elif source and not aid and 'original' not in self._preview_requested:
             self._preview_requested.add('original')
             self.original_preview_requested.emit()
@@ -581,6 +469,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
             self._sources.pop('artifact:' + artifact_id, None)
             self._artifacts_by_id.pop(artifact_id, None)
             self._preview_requested.discard(artifact_id)
+            self._artifact_preview_tokens.pop(artifact_id, None)
+            self._artifact_preview_dirty.discard(artifact_id)
             self.close_artifact_tab(artifact_id)
         self._comparison.invalidate_line(line_id)
         for key, source in list(self._comparison.sources.items()):
@@ -669,6 +559,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._pipeline_list.set_steps([])
         self._result_name_edit.clear()
         self._preview_requested.clear()
+        self._artifact_preview_tokens.clear()
+        self._artifact_preview_dirty.clear()
         self._raw_opened = False
         self._source_selected_this_line = False
         self._activation_epoch += 1
