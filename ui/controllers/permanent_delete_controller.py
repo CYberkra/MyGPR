@@ -42,9 +42,8 @@ class PermanentDeleteController(QObject):
             self._complete(plan, False, '项目上下文已变化，请重新选择')
             return
         self.pending['stage'] = 'execute'
-        pc._preview_generation += 1
         pc._depth_preview_generation += 1
-        pc.invalidate_artifact_previews()
+        pc.invalidate_deleted_previews(plan)
         self.started.emit(plan)
         run_command(_DeleteCommand(self, pc._backend().maintenance.deletion, 'execute', (plan,), {}),
                     name='mygpr-permanent-delete')
@@ -71,9 +70,8 @@ class PermanentDeleteController(QObject):
                 self.confirmation_requested.emit(result)
             return
         plan = request['plan']
-        pc._preview_generation += 1
         pc._depth_preview_generation += 1
-        pc.invalidate_artifact_previews()
+        pc.invalidate_deleted_previews(plan)
         if closed and plan.project_id == pc.current_project_id:
             pc._project_context_generation += 1
             pc._current = None
@@ -81,6 +79,7 @@ class PermanentDeleteController(QObject):
         elif plan.kind == 'artifacts':
             # Invalidate all confirmed targets, even on partial failure.
             for aid in plan.targets:
+                pc.preview_context_invalidated.emit(plan.project_id, plan.line_id, aid)
                 pc.preview_invalidated.emit(aid)
             pc.refresh_artifacts(plan.line_id)
             pc.refresh_all_artifacts()

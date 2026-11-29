@@ -58,8 +58,10 @@ class ProcessingChain:
         processing.autotune_requested.connect(self.on_autotune_requested)
         processing.line_changed.connect(self.on_processing_line_changed)
         # tab 模型懒加载：可见面板缺 bundle → 按需预览（异步回填）
-        processing.artifact_preview_requested.connect(
-            self.on_step_preview_requested)
+        if hasattr(processing, 'artifact_scoped_preview_requested'):
+            processing.artifact_scoped_preview_requested.connect(self.on_step_preview_requested)
+        else:
+            processing.artifact_preview_requested.connect(self.on_step_preview_requested)
         if hasattr(processing, 'artifact_delete_requested'):
             processing.artifact_delete_requested.connect(co.project.on_artifact_delete_requested)
         if hasattr(processing, 'artifact_focus_requested'):
@@ -147,6 +149,11 @@ class ProcessingChain:
         # ---------------- 项目控制器：深度切片回包（代数门卫在本链）
         pc = co.project_controller
         if pc is not None:
+            if (hasattr(pc, 'artifact_catalog_failed') and hasattr(pc, 'refresh_artifacts')
+                    and hasattr(processing, 'set_artifact_catalog_failure')
+                    and hasattr(processing, 'artifact_catalog_retry_requested')):
+                pc.artifact_catalog_failed.connect(processing.set_artifact_catalog_failure)
+                processing.artifact_catalog_retry_requested.connect(pc.refresh_artifacts)
             if hasattr(processing, 'comparison_preview_requested') and hasattr(pc, 'preview_comparison_line'):
                 processing.comparison_preview_requested.connect(pc.preview_comparison_line)
                 pc.comparison_preview_ready.connect(processing.set_comparison_preview)
@@ -158,7 +165,11 @@ class ProcessingChain:
                 pc.project_opened.connect(lambda summary:
                     processing.set_project_read_only(bool(getattr(summary, 'read_only', False))))
             if hasattr(pc, 'preview_context_failed'):
-                pc.preview_context_failed.connect(processing.set_preview_failure)
+                pc.preview_context_failed.connect(getattr(processing, 'set_focus_preview_failure', processing.set_preview_failure))
+            if hasattr(pc, 'artifact_scoped_preview_ready'):
+                pc.artifact_scoped_preview_ready.connect(self.on_scoped_artifact_preview)
+            if hasattr(pc, 'invalidate_artifact_focus') and hasattr(processing, 'artifact_focus_invalidated'):
+                processing.artifact_focus_invalidated.connect(pc.invalidate_artifact_focus)
             if hasattr(pc, 'dataset_revision_ready'):
                 pc.dataset_revision_ready.connect(processing.set_original_revision)
             if hasattr(processing, 'original_preview_requested'):
@@ -211,7 +222,7 @@ class ProcessingChain:
         if not page.reconfigure_artifact(pending[1]):
             self._co.infobar('warning', '重新配置', '该成果缺少可读取的直接步骤输入，或用户保留了原草稿')
 
-    def on_step_preview_requested(self, artifact_id: str) -> None:
+    def on_step_preview_requested(self, artifact_id: str, token: str = '') -> None:
         """tab 模型懒加载：可见面板缺 bundle → 按需预览该成果。
 
         异步回填走 on_artifact_preview → set_artifact_bundle，与手选
@@ -221,8 +232,16 @@ class ProcessingChain:
         """
         line_id = self._co.require_line()
         if line_id and artifact_id and self._co.project_controller is not None:
-            self._co.project_controller.preview_artifact(
-                line_id, str(artifact_id), strict_generation=False)
+            kwargs = {'strict_generation': False}
+            if token:
+                kwargs['request_token'] = str(token)
+            self._co.project_controller.preview_artifact(line_id, str(artifact_id), **kwargs)
+
+    def on_scoped_artifact_preview(self, project_id, line_id, artifact_id, token, bundle, error):
+        page = self._co.page('processingInterface')
+        accepted = page.set_scoped_artifact_preview(project_id, line_id, artifact_id, token, bundle, error)
+        if accepted and self.interpretation_uses_source(str(artifact_id)):
+            self._co.page('interpretationInterface').set_bundle(bundle)
 
     def on_original_preview_requested(self) -> None:
         line_id = self._co.require_line()

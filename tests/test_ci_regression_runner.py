@@ -53,6 +53,10 @@ def test_all_suites_are_deduplicated(runner, monkeypatch):
     assert len(paths) == len(set(paths))
     assert "tests/test_image_denoising.py" in paths
     assert "tests/test_processing_page_v2.py" in paths
+    assert "tests/test_processing_line_comparison.py" in paths
+    assert "tests/test_artifact_preview_generation.py" in paths
+    assert "tests/test_project_refresh_context.py" in paths
+    assert "tests/test_bscan_full_resolution.py" in paths
 
 
 def test_unknown_suite_or_missing_test_fails_before_subprocess(runner, monkeypatch):

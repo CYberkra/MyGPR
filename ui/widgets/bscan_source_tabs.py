@@ -138,6 +138,13 @@ class _SourceTabBar(QTabBar):
         self._drag_key = ''
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self, event):
+        previous = self.currentIndex()
+        super().keyPressEvent(event)
+        if self.currentIndex() != previous:
+            self.group.workspace._activate_group(self.group)
+            self.group.workspace.source_activated_by_user.emit(self.group.current_key())
+
     def contextMenuEvent(self, event):
         if event.reason() == event.Reason.Keyboard:
             self._show_keyboard_menu()

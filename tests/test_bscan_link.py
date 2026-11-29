@@ -55,6 +55,26 @@ def test_link_range_clips_to_shared_extent():
     assert np.allclose(ranges[1], (0, 3))
 
 
+def test_distance_mapping_requires_monotonic_axes_and_never_extrapolates():
+    from types import SimpleNamespace
+    from ui.widgets.bscan_link import compatible, map_point, map_range
+
+    def view(distance, axis):
+        return SimpleNamespace(_source_trace_ids=None, _trace_axis_m=np.array(distance, dtype=float),
+                               _sample_axis=np.array(axis, dtype=float), _sample_axis_label='时间 (ns)',
+                               _showing_elevation=False)
+
+    source = view([0, 10, 20, 30], [100, 130, 160, 190])
+    target = view([10, 20, 30], [100, 145, 190])
+    assert compatible(source, target)
+    assert map_point(source, target, .5, 1.5) is None
+    assert np.allclose(map_point(source, target, 1.5, 1.5), (.5, 1.1666666667))
+    assert np.allclose(map_range(source, target, ((0, 4), (0, 4))), ((0, 3), (1/6, 17/6)))
+    assert not compatible(source, view([10, 20, 15], [100, 145, 190]))
+    assert not compatible(source, view([10, 20, 30], [100, float('nan'), 190]))
+    assert not compatible(source, view([10, 20, 30], [100, 190, 145]))
+
+
 def test_workspace_links_only_when_enabled_and_stops_on_close(qapp):
     from ui.widgets.bscan_workspace import BScanWorkspace
     ids = np.array([10, 11, 12, 13], dtype=np.uint64)
@@ -194,17 +214,133 @@ def test_disabling_link_hides_crosshair_and_closing_workspace_disables(qapp):
     action = next(item for item in menu.actions() if item.data() == 'link-views')
     action.trigger()
     assert workspace._link_enabled
-    views = workspace.views()
-    views[0]._vline.show()
-    views[1]._hline.show()
+    target = next(candidate for candidate in workspace._groups.values() if candidate is not group)
+    scene_pos = group.view._plot.vb.mapViewToScene(QPointF(1.5, 1.5))
+    group.view._on_mouse_moved(scene_pos)
+    workspace._link_cursor(group, scene_pos)
+    assert group.view._vline.isVisible() and group.view._readout.isVisible()
+    assert target.view._vline.isVisible()
     action.trigger()
     assert not workspace._link_enabled
-    assert all(not view._vline.isVisible() and not view._hline.isVisible() for view in views)
-    workspace._link_cursor(group, group.view._plot.vb.mapViewToScene(QPointF(1, 1)))
-    assert all(not view._vline.isVisible() and not view._hline.isVisible() for view in views)
+    assert group.view._vline.isVisible() and group.view._readout.isVisible()
+    assert not target.view._vline.isVisible() and not target.view._hline.isVisible()
+    workspace._link_cursor(group, scene_pos)
+    assert group.view._vline.isVisible() and not target.view._vline.isVisible()
     workspace._set_link_enabled(True)
     workspace.close()
     assert not workspace._link_enabled
+    workspace.deleteLater()
+    qapp.processEvents()
+
+
+def test_linked_crosshairs_clear_on_leave_source_change_and_group_close(qapp):
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtWidgets import QApplication
+    from ui.widgets.bscan_workspace import BScanWorkspace
+
+    bundle = PreviewBundle(np.zeros((4, 4)), -1, 1, 4, 4,
+                           source_trace_ids=np.arange(4, dtype=np.uint64),
+                           sample_axis=np.arange(4.), sample_axis_label='时间 (ns)')
+    workspace = BScanWorkspace()
+    sources = [dict(key=key, bundle=bundle, project_id='P', line_id='L') for key in ('a', 'b')]
+    workspace.set_sources(sources)
+    workspace.open_source('a')
+    first = workspace.group_widget()
+    second_id = workspace.split_source('a', 'right', first.group_id, copy=True)
+    third_id = workspace.split_source('a', 'bottom', first.group_id, copy=True)
+    second, third = workspace.group_widget(second_id), workspace.group_widget(third_id)
+    workspace.resize(1000, 700)
+    workspace.show()
+    qapp.processEvents()
+    workspace._set_link_enabled(True)
+
+    def move_cursor():
+        scene_pos = first.view._plot.vb.mapViewToScene(QPointF(1.5, 1.5))
+        workspace._link_cursor(first, scene_pos)
+
+    move_cursor()
+    assert second.view._vline.isVisible() and third.view._vline.isVisible()
+    QApplication.sendEvent(first.view._glw.viewport(), QEvent(QEvent.Type.Leave))
+    assert not second.view._vline.isVisible() and not third.view._vline.isVisible()
+
+    move_cursor()
+    first.view._toggle_crosshair(False)
+    assert not second.view._vline.isVisible() and not third.view._vline.isVisible()
+    first.view._toggle_crosshair(True)
+    move_cursor()
+    workspace.open_source('b', second_id)
+    assert not second.view._vline.isVisible() and not third.view._vline.isVisible()
+    move_cursor()
+    assert second.view._vline.isVisible() and third.view._vline.isVisible()
+    workspace.set_sources([sources[0], dict(sources[1], line_id='other')])
+    assert not second.view._vline.isVisible() and not third.view._vline.isVisible()
+    move_cursor()
+    assert not second.view._vline.isVisible() and third.view._vline.isVisible()
+    workspace.close_tab('a', third_id, force=True)
+    assert not second.view._vline.isVisible()
+    workspace.close()
+    workspace.deleteLater()
+    qapp.processEvents()
+
+
+def test_cursor_rejects_duplicate_ids_and_incompatible_axis(qapp):
+    from PyQt6.QtCore import QPointF
+    from ui.widgets.bscan_workspace import BScanWorkspace
+
+    def bundle(ids, axis, label='时间 (ns)'):
+        return PreviewBundle(np.zeros((4, 4)), -1, 1, 4, 4,
+                             source_trace_ids=np.array(ids, dtype=np.uint64),
+                             sample_axis=np.array(axis), sample_axis_label=label)
+
+    workspace = BScanWorkspace()
+    workspace.set_sources([
+        dict(key='a', bundle=bundle([1, 2, 3, 4], [0., 1., 2., 3.]), project_id='P', line_id='L'),
+        dict(key='duplicate', bundle=bundle([1, 2, 2, 4], [0., 1., 2., 3.]), project_id='P', line_id='L'),
+        dict(key='depth', bundle=bundle([1, 2, 3, 4], [0., 1., 2., 3.], '深度 (m)'), project_id='P', line_id='L'),
+    ])
+    workspace.open_source('a')
+    source = workspace.group_widget()
+    duplicate_id = workspace.split_source('a', 'right', source.group_id, copy=True)
+    depth_id = workspace.split_source('a', 'bottom', source.group_id, copy=True)
+    workspace.open_source('duplicate', duplicate_id)
+    workspace.open_source('depth', depth_id)
+    workspace.resize(1000, 700)
+    workspace.show()
+    qapp.processEvents()
+    workspace._set_link_enabled(True)
+    targets = [workspace.group_widget(duplicate_id), workspace.group_widget(depth_id)]
+    ranges = [target.view._plot.vb.viewRange() for target in targets]
+    workspace._link_cursor(source, source.view._plot.vb.mapViewToScene(QPointF(.5, 1.5)))
+    workspace._link_range(source)
+    assert all(not target.view._vline.isVisible() for target in targets)
+    assert all(np.allclose(target.view._plot.vb.viewRange(), before) for target, before in zip(targets, ranges))
+    from ui.widgets.context_menus import make_menu
+    menu = workspace._populate_group_menu(make_menu(workspace), source)
+    reason = next(action for action in menu.actions() if action.data() == 'link-incompatible')
+    assert not reason.isEnabled() and '物理纵轴' in reason.text()
+    workspace.close()
+    workspace.deleteLater()
+    qapp.processEvents()
+
+
+def test_gain_render_elevation_fallback_invalidates_link_mapping(qapp, monkeypatch):
+    from ui.widgets.bscan_workspace import BScanWorkspace
+
+    bundle = PreviewBundle(np.zeros((4, 4)), -1, 1, 4, 4,
+                           source_trace_ids=np.arange(4, dtype=np.uint64),
+                           sample_axis=np.arange(4.), sample_axis_label='时间 (ns)')
+    workspace = BScanWorkspace()
+    workspace.set_sources([dict(key='a', bundle=bundle, project_id='P', line_id='L')])
+    workspace.open_source('a')
+    source = workspace.group_widget()
+    target_id = workspace.split_source('a', 'right', source.group_id, copy=True)
+    workspace._link_compatibility_cache[(source.group_id, target_id)] = False
+    source.view._showing_elevation = True
+    monkeypatch.setattr(source.view, '_resolve_display_target', lambda: (source.view._matrix, None))
+    source.view._refresh_gain_render()
+    assert not source.view._showing_elevation
+    assert not workspace._link_compatibility_cache
+    workspace.close()
     workspace.deleteLater()
     qapp.processEvents()
 

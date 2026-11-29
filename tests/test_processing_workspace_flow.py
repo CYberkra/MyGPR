@@ -46,6 +46,262 @@ def test_activated_result_is_the_next_pipeline_input(page):
     assert page.current_pipeline()['input_artifact_id'] == 'A'
 
 
+def test_empty_artifact_catalog_finishes_restoring_saved_layout(page):
+    page.select_artifact('A')
+    layout = page._workspace.save_layout()
+    page.set_line_label('')
+    page._layouts[('', 'L01')] = layout
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    assert page._pending_layout is not None
+    page.set_artifacts([])
+    assert page._pending_layout is None
+    assert 'artifact:A' not in page._workspace.tab_keys()
+
+
+def test_catalog_failure_preserves_pending_layout_and_retry_restores_it(page, qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+    from ui.controllers.project_controller import ProjectController
+
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A')])
+    page.select_artifact('A')
+    saved = page._workspace.save_layout()
+    page.set_line_label('')
+    page._layouts[('P', 'L01')] = saved
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    assert page._pending_layout is not None and not page._artifacts_loaded
+
+    controller = ProjectController()
+    controller._current = SimpleNamespace(project_id='P')
+    controller.artifact_catalog_failed.connect(page.set_artifact_catalog_failure)
+    controller.artifacts_updated.connect(lambda line, items: page.set_artifacts(items)
+                                         if line == page._line_id else None)
+    page.artifact_catalog_retry_requested.connect(controller.refresh_artifacts)
+    controller.refresh_artifacts('L01')
+    assert not page._catalog_error_row.isHidden()
+    assert '后端尚未就绪' in page._catalog_error_label.text()
+    assert page._pending_layout is not None and not page._artifacts_loaded
+
+    commands = []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    responses = iter([OSError('磁盘读取失败'), [artifact('A')]])
+
+    def list_artifacts(_project, _line):
+        value = next(responses)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    controller.set_backend(SimpleNamespace(backend=SimpleNamespace(
+        projects=SimpleNamespace(list_artifacts=list_artifacts))))
+    page._catalog_retry_button.click()
+    commands[-1].execute()
+    assert '磁盘读取失败' in page._catalog_error_label.text()
+    assert page._catalog_retry_button.isEnabled()
+    assert page._pending_layout is not None and not page._artifacts_loaded
+    page._catalog_retry_button.click()
+    commands[-1].execute()
+    assert page._pending_layout is None and page._artifacts_loaded
+    assert page._catalog_error_row.isHidden()
+    assert 'artifact:A' in page._workspace.tab_keys()
+
+
+def test_saved_layout_filters_comparison_without_changing_live_views(page):
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page._workspace.set_sources([
+        dict(key='original', title='原始输入', bundle=bundle()),
+        dict(key='compare:temporary', title='对比', bundle=bundle()),
+    ])
+    page._workspace.open_source('original')
+    page._workspace.open_source('compare:temporary')
+    before = page._workspace.tab_keys()
+    page._save_session()
+    saved = page._layouts[('P', 'L01')]
+    assert page._workspace.tab_keys() == before
+    assert [tab['key'] for tab in saved['root']['tabs']] == ['original']
+    assert saved['root']['active'] == 'original'
+
+
+def test_layout_is_saved_on_hide_before_debounce(page, qapp):
+    page.show()
+    qapp.processEvents()
+    page.select_artifact('A')
+    page._workspace.set_pinned('artifact:A')
+    page.hide()
+    saved = page._layouts[('', 'L01')]
+    assert next(tab for tab in saved['root']['tabs'] if tab['key'] == 'artifact:A')['pinned']
+
+
+def test_switching_lines_restores_ordinary_layout_without_destroying_live_comparison(page, qapp, monkeypatch):
+    monkeypatch.setattr('ui.widgets.bscan_fullscreen.animations_enabled', lambda: False)
+    page.resize(1280, 720)
+    page.show()
+    qapp.processEvents()
+    page.set_project_context('P')
+    page.set_lines([SimpleNamespace(line_id=line, name=line) for line in ('L01', 'L02', 'L03')])
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A'), artifact('B')])
+    qapp.processEvents()
+    workspace = page._workspace
+    first_group = workspace.group_ids()[0]
+    assert page.select_artifact('A')
+    assert workspace.set_pinned('artifact:A', group_id=first_group)
+    assert page.select_artifact('B')
+    second_group = workspace.split_source('artifact:B', group_id=first_group)
+    assert second_group != first_group
+    page._save_session()
+
+    manager = page._comparison
+    assert manager.open_line('L03', second_group, edge='right')
+    comparison_key = next(key for key in manager.sources if key.endswith(':L03:raw'))
+    comparison_group = workspace._group()
+    comparison_instance = workspace.tab_instance(comparison_key, comparison_group.group_id)
+    pending_catalog = manager.catalog_intents['L03']['token']
+    workspace._activate_group(workspace.group_widget(second_group))
+    page._save_session()
+    saved = page._layouts[('P', 'L01')]
+
+    page.set_line_label('L02')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([])
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    assert page._pending_layout is not None
+    page._save_session()
+    assert page._layouts[('P', 'L01')] == saved
+    comparison_view = comparison_group.view
+    comparison_view.enter_fullscreen()
+    assert comparison_view.is_fullscreen()
+    page.set_artifacts([artifact('A'), artifact('B')])
+    qapp.processEvents()
+
+    assert page._pending_layout is None
+    assert not comparison_view.is_fullscreen()
+    assert comparison_view.parentWidget() is comparison_group
+    assert all(workspace.group_widget(gid).isVisible() for gid in workspace.group_ids())
+    assert workspace.locate_tab_instance(comparison_instance) == (comparison_key, comparison_group.group_id)
+    assert manager.catalog_intents['L03']['token'] == pending_catalog
+    assert 'artifact:A' in workspace.tab_keys(first_group)
+    assert workspace.is_pinned('artifact:A', first_group)
+    assert workspace._group(first_group).current_key() == 'artifact:A'
+    assert 'artifact:B' in workspace.tab_keys(second_group)
+    assert workspace.active_key() == 'artifact:B'
+    assert page.current_pipeline()['input_artifact_id'] == 'B'
+
+
+def test_noop_shortcuts_do_not_cancel_pending_restore_or_activate_comparison(page):
+    workspace = page._workspace
+    for gid in list(workspace.group_ids()):
+        for key in list(workspace.tab_keys(gid)):
+            if key != 'original':
+                workspace.close_tab(key, gid, force=True, remember=False)
+    workspace._closed.clear()
+    pending = {'version': 1, 'root': {'type': 'group', 'id': 'saved', 'tabs': []}}
+    page._pending_layout = pending
+    activated = []
+    workspace.source_activated_by_user.connect(activated.append)
+    workspace._user_reopen_closed()
+    workspace._user_split_active('right')
+    workspace._cycle_tab(1)
+    assert page._pending_layout is pending
+    assert activated == []
+
+
+def test_extra_comparison_group_does_not_reopen_old_line_ordinary_tab(page, qapp):
+    from ui.widgets.bscan_layout_merge import merge_line_layout
+
+    page.set_project_context('P')
+    page.set_lines([SimpleNamespace(line_id=line, name=line) for line in ('L01', 'L03')])
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A'), artifact('B')])
+    page.select_artifact('A')
+    saved = page._workspace.save_layout()
+    page.select_artifact('B')
+    workspace = page._workspace
+    original_group = workspace._active_group
+    assert page._comparison.open_line('L03', original_group, edge='right')
+    comparison_group = workspace._active_group
+    comparison_key = workspace.active_key()
+    assert workspace.move_source('artifact:B', comparison_group, original_group)
+
+    assert merge_line_layout(workspace, saved, set(page._sources), set(page._comparison.sources))
+    assert comparison_key in workspace.tab_keys(comparison_group)
+    assert not any('artifact:B' in workspace.tab_keys(gid) for gid in workspace.group_ids())
+    assert any('artifact:A' in workspace.tab_keys(gid) for gid in workspace.group_ids())
+
+
+def test_clicking_comparison_canvas_during_restore_keeps_user_view(page, qapp):
+    from PyQt6.QtTest import QTest
+
+    page.resize(1280, 720)
+    page.show()
+    qapp.processEvents()
+    page.set_project_context('P')
+    page.set_lines([SimpleNamespace(line_id=line, name=line) for line in ('L01', 'L02', 'L03')])
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A')])
+    page.select_artifact('A')
+    page._save_session()
+    workspace = page._workspace
+    assert page._comparison.open_line('L03', edge='right')
+    comparison_group = workspace._group()
+    comparison_key = comparison_group.current_key()
+    page.set_line_label('L02')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([])
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    assert page._pending_layout is not None
+    assert workspace._active_group != comparison_group.group_id
+    qapp.processEvents()
+
+    viewport = comparison_group.view._glw.viewport()
+    QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=viewport.rect().center())
+    assert page._pending_layout is None
+    assert workspace.active_key() == comparison_key
+    page.set_artifacts([artifact('A')])
+    assert workspace.active_key() == comparison_key
+
+
+def test_user_drop_cancels_pending_restore_and_keeps_new_comparison_active(page, qapp):
+    from tests.test_processing_line_comparison import drop
+
+    page.set_project_context('P')
+    page.set_lines([SimpleNamespace(line_id=line, name=line) for line in ('L01', 'L02', 'L03')])
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A')])
+    page.select_artifact('A')
+    page._save_session()
+    page.set_line_label('L02')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([])
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    assert page._pending_layout is not None
+    page.resize(1280, 720)
+    page.show()
+    qapp.processEvents()
+
+    assert drop(page, 'L03')
+    comparison_key = page._workspace.active_key()
+    assert page._comparison.owns(comparison_key)
+    assert page._pending_layout is None
+    page.set_artifacts([artifact('A')])
+    assert page._workspace.active_key() == comparison_key
+    assert not any('artifact:A' in page._workspace.tab_keys(gid)
+                   for gid in page._workspace.group_ids())
+
+
 def test_switching_result_restores_its_own_draft(page):
     page.select_artifact('A')
     page._pipeline_list.add_step('dewow', 'Dewow', {'window': 41})
@@ -240,6 +496,83 @@ def test_same_id_new_digest_does_not_reuse_preview_or_draft(page):
     page.select_artifact('B')
     page.select_artifact('A')
     assert page.current_pipeline()['steps'] == []
+
+
+def test_unknown_digest_refresh_reloads_preview_and_preserves_draft(page):
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown, artifact('B')])
+    requests = []
+    page.artifact_preview_requested.connect(requests.append)
+    page.select_artifact('A')
+    page.set_artifact_bundle('A', bundle())
+    page._pipeline_list.add_step('dewow', 'Dewow', {'window': 41})
+    draft = page.current_pipeline()
+    before = len(requests)
+    page.set_artifacts([unknown, artifact('B')])
+    assert page._sources['artifact:A']['bundle'] is None
+    assert len(requests) == before + 1 and requests[-1] == 'A'
+    assert page.current_pipeline() == draft
+
+
+@pytest.mark.parametrize('outcome', ['success', 'error'])
+def test_unknown_digest_inflight_refresh_coalesces_and_discards_old_result(page, outcome):
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown])
+    requests = []
+    page.artifact_scoped_preview_requested.connect(lambda aid, token: requests.append((aid, token)))
+    page.select_artifact('A')
+    old_token = requests[-1][1]
+    page.set_artifacts([unknown])
+    page.set_artifacts([unknown])
+    assert requests == [('A', old_token)]
+    assert page.set_scoped_artifact_preview('', 'L01', 'A', old_token,
+                                            bundle() if outcome == 'success' else None,
+                                            '' if outcome == 'success' else 'old failure') is False
+    assert len(requests) == 2 and requests[-1][1] != old_token
+    assert page._sources['artifact:A']['bundle'] is None
+    assert not page._sources['artifact:A'].get('error')
+    assert not page.set_scoped_artifact_preview('', 'L01', 'A', old_token, bundle(), '')
+    fresh = bundle()
+    assert page.set_scoped_artifact_preview('', 'L01', 'A', requests[-1][1], fresh, '')
+    assert page._sources['artifact:A']['bundle'] is fresh
+
+
+@pytest.mark.parametrize('action', ['close', 'delete'])
+def test_unknown_digest_inflight_refresh_does_not_reopen_closed_or_deleted(page, action):
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown])
+    requests = []
+    page.artifact_scoped_preview_requested.connect(lambda aid, token: requests.append((aid, token)))
+    page.select_artifact('A')
+    token = requests[-1][1]
+    page.set_artifacts([unknown])
+    if action == 'close':
+        page._workspace.close_source('artifact:A')
+    else:
+        page.forget_artifact_preview('L01', 'A')
+    assert not page.set_scoped_artifact_preview('', 'L01', 'A', token, bundle(), '')
+    assert len(requests) == 1
+    assert all('artifact:A' not in page._workspace.tab_keys(gid) for gid in page._workspace.group_ids())
+
+
+def test_unknown_digest_refresh_discards_old_bundle_while_read_is_pending(page):
+    unknown = artifact('A')
+    unknown.sha256 = ''
+    page.set_artifacts([unknown])
+    page.select_artifact('A')
+    page.set_artifact_bundle('A', bundle())
+    requests = []
+    page.artifact_scoped_preview_requested.connect(lambda aid, token: requests.append((aid, token)))
+    page._request_preview('artifact:A')
+    token = requests[-1][1]
+    page.set_artifacts([unknown])
+    assert page._sources['artifact:A']['bundle'] is None
+    assert requests == [('A', token)]
+    page.set_scoped_artifact_preview('', 'L01', 'A', token, bundle(), '')
+    assert len(requests) == 2 and requests[-1][1] != token
 
 
 def test_wrong_job_result_cannot_replace_submitted_result(page):

@@ -159,7 +159,10 @@ class ProjectChain:
             if hasattr(pc, "preview_context_failed"):
                 pc.preview_context_failed.connect(self._quality_preview_failed)
             pc.artifact_preview_ready.connect(self.on_artifact_preview)
-            pc.preview_invalidated.connect(self.on_preview_invalidated)
+            if hasattr(pc, 'preview_context_invalidated'):
+                pc.preview_context_invalidated.connect(self.on_preview_context_invalidated)
+            else:
+                pc.preview_invalidated.connect(self.on_preview_invalidated)
             pc.preflight_ready.connect(self.on_preflight_ready)
             pc.preflight_failed.connect(self.on_preflight_failed)
             pc.quality_reports_ready.connect(project.set_quality_reports)
@@ -645,7 +648,9 @@ class ProjectChain:
         """成果预览 → 处理页对应 tab（tab 模型：artifact_id 定位数据源）。"""
         co = self._co
         processing = co.page('processingInterface')
-        processing.set_artifact_bundle(str(artifact_id), bundle)
+        deliver = getattr(processing, 'set_focus_artifact_bundle', processing.set_artifact_bundle)
+        if deliver(str(artifact_id), bundle) is False:
+            return
         if co.processing.interpretation_uses_source(str(artifact_id)):
             co.page('interpretationInterface').set_bundle(bundle)
 
@@ -653,6 +658,12 @@ class ProjectChain:
         """当前预览的成果已被删除 → 关闭其 tab（窗口数随 tab 收敛）。"""
         processing = self._co.page('processingInterface')
         processing.close_artifact_tab(str(artifact_id or ''))
+
+    def on_preview_context_invalidated(self, project_id: str, line_id: str, artifact_id: str) -> None:
+        """Remove the deleted source without touching same-ID data on other lines."""
+        if str(project_id) != str(self._co.current_project_id() or ''):
+            return
+        self._co.page('processingInterface').forget_artifact_preview(str(line_id), str(artifact_id))
 
     def on_project_delete_requested(self, root):
         if root and self.can_change_project():

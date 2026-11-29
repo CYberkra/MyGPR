@@ -35,6 +35,7 @@ class BScanLineDrop(QObject):
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
         if kind == QEvent.Type.Drop:
+            self.workspace.user_layout_interaction.emit()
             self.hide_hints()
             self.owner.open_line(line_id, group.group_id, edge, index)
         else:

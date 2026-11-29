@@ -12,26 +12,24 @@ import json
 from uuid import uuid4
 
 from PyQt6.QtCore import (
-    QEasingCurve, QEvent, QMimeData, QPoint, QPropertyAnimation, QRect, QRectF, Qt, pyqtSignal,
+    QEvent, QMimeData, QPoint, QRect, QRectF, Qt, pyqtSignal,
 )
 from PyQt6.QtGui import QDrag, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QSplitter, QTabBar, QVBoxLayout, QWidget,
+    QApplication, QSplitter, QTabBar, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     FluentIcon as FIF, RoundMenu, Theme, ToolButton,
-    TransparentPushButton, TransparentToolButton, isDarkTheme,
+    isDarkTheme,
 )
 
-from ui import constants, motion
 from ui.design_tokens import color, rgba
 from ui.widgets.bscan_view import BScanView
-from ui.widgets.bscan_preview_status import _PreviewStatus
+from ui.widgets.bscan_view_group import _ViewGroup
 from ui.widgets.context_menus import make_menu, show_menu
 from ui.widgets.object_context_menu import object_action
 from ui.widgets.bscan_link import compatible
 from ui.widgets.bscan_workspace_link import BScanWorkspaceLink
-from ui.widgets.bscan_source_tabs import _SourceTabBar
 
 
 _MIME = 'application/x-mygpr-bscan-tab'
@@ -47,118 +45,16 @@ def _apply_view_state(view: BScanView, state: dict, *, viewport=False) -> None:
     view.restore_display_state(state, viewport=viewport)
 
 
-class _ViewGroup(QWidget):
-    def __init__(self, workspace, group_id):
-        super().__init__(workspace)
-        self.workspace, self.group_id = workspace, group_id
-        self.setObjectName('bscanWorkspaceGroup')
-        self.setMinimumSize(140, 150)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.pinned: set[str] = set()
-        self.states: dict[str, dict] = {}
-        self.rendered_key = ''
-        self.rendered_bundle = None
-        self.tabs = _SourceTabBar(self)
-        self.more = ToolButton(FIF.MORE, self)
-        self.more.setFixedSize(28, 28)
-        self.more.setToolTip('视图组操作')
-        self.more.setAccessibleName('视图组操作')
-        self.display_settings = TransparentToolButton(FIF.SETTING, self)
-        self.display_settings.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self.display_settings.setToolTip('当前视图显示设置')
-        self.display_settings.setAccessibleName('当前视图显示设置')
-        self.fit_view = TransparentToolButton(FIF.FIT_PAGE, self)
-        self.fit_view.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self.fit_view.setToolTip('适应全图')
-        self.fit_view.setAccessibleName('适应全图')
-        header = QHBoxLayout()
-        header.setContentsMargins(2, 0, 2, 0)
-        header.setSpacing(2)
-        header.addWidget(self.tabs, 1)
-        self.marker_menu = TransparentPushButton('标记 ▾', self)
-        self.marker_menu.setFixedHeight(constants.TOOL_BTN_SIZE[1])
-        self.marker_menu.clicked.connect(lambda: workspace.marker_tools.menu(self.view, self.marker_menu.mapToGlobal(QPoint(0, self.marker_menu.height()))))
-        header.addWidget(self.marker_menu)
-        header.addWidget(self.display_settings)
-        header.addWidget(self.fit_view)
-        header.addWidget(self.more)
-        self.view = BScanView(self)
-        self.view.set_title_visible(False)
-        self.display_settings.clicked.connect(lambda: self.view.show_display_menu(
-            self.display_settings.mapToGlobal(self.display_settings.rect().bottomLeft())))
-        self.fit_view.clicked.connect(lambda: self.view.fit_all())
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(1, 1, 1, 1)
-        layout.setSpacing(0)
-        layout.addLayout(header)
-        layout.addWidget(self.view, 1)
-        self.status = _PreviewStatus(self)
-        self.hint = QLabel(self)
-        self.hint.setObjectName('bscanDropHint')
-        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.hint_effect = QGraphicsOpacityEffect(self.hint)
-        self.hint_effect.setOpacity(0.0)
-        self.hint.setGraphicsEffect(self.hint_effect)
-        self.hint_animation = QPropertyAnimation(self.hint_effect, b'opacity', self)
-        self.hint_animation.setDuration(100)
-        self.hint_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.hint_animation.finished.connect(self._finish_hint_fade)
-        self.set_hint_visible(False)
-        self.setFocusProxy(self.tabs)
-        self.tabs.currentChanged.connect(lambda _index: workspace._current_changed(self))
-        self.tabs.tabBarClicked.connect(lambda index: workspace._tab_clicked(self, index))
-        self.tabs.tabCloseRequested.connect(
-            lambda index: workspace.close_tab(self.tabs.tabData(index), self.group_id))
-        self.more.clicked.connect(lambda: workspace.show_group_menu(
-            self, self.more.mapToGlobal(self.more.rect().bottomLeft())))
-        for child in [self, *self.findChildren(QWidget)]:
-            child.setAcceptDrops(True)
-            child.installEventFilter(workspace)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        compact = event.size().width() < 280
-        self.display_settings.setVisible(not compact)
-        self.fit_view.setVisible(not compact)
-
-    def set_hint_visible(self, visible):
-        self.hint_animation.stop()
-        target = 1.0 if visible else 0.0
-        if not motion.animations_enabled():
-            self.hint_effect.setOpacity(target)
-            self.hint.setVisible(visible)
-            return
-        if visible:
-            self.hint.show()
-            self.hint.raise_()
-        self.hint_animation.setStartValue(self.hint_effect.opacity())
-        self.hint_animation.setEndValue(target)
-        self.hint_animation.start()
-
-    def _finish_hint_fade(self):
-        if self.hint_effect.opacity() <= 0.0:
-            self.hint.hide()
-
-    def keys(self):
-        return [str(self.tabs.tabData(i)) for i in range(self.tabs.count())]
-
-    def index_of(self, key):
-        keys = self.keys()
-        return keys.index(key) if key in keys else -1
-
-    def current_key(self):
-        return str(self.tabs.tabData(self.tabs.currentIndex()) or '')
-
-    def capture(self):
-        if self.rendered_key:
-            self.states[self.rendered_key] = _view_state(self.view)
 
 
 class BScanWorkspace(BScanWorkspaceLink, QWidget):
     active_changed = pyqtSignal(str)
     source_activated_by_user = pyqtSignal(str)
     source_closed = pyqtSignal(str)
+    user_layout_interaction = pyqtSignal()
+    tab_instance_closed = pyqtSignal(str, str, str)
+    tab_instance_merged = pyqtSignal(str, str)
+    tab_instance_moved = pyqtSignal(str, str, str, str)
     preview_requested = pyqtSignal(str)
     preview_retry_requested = pyqtSignal(str)
     view_created = pyqtSignal(object)
@@ -182,6 +78,9 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
         self._menu = None
         self._link_enabled = False
         self._link_busy = False
+        self._linked_cursor_source = ''
+        self._linked_cursor_targets: set[str] = set()
+        self._link_compatibility_cache: dict[tuple[str, str], bool] = {}
         self.selection_step_allowed = None
         self.source_menu_actions = None
         self._layout = QVBoxLayout(self)
@@ -196,11 +95,11 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
         self.setFocusProxy(self._root.tabs)
         self._shortcuts = []
         for key, slot in (
-            ('Ctrl+W', self._close_active), ('Ctrl+Shift+T', self.reopen_closed),
+            ('Ctrl+W', self._close_active), ('Ctrl+Shift+T', self._user_reopen_closed),
             ('Ctrl+Tab', lambda: self._cycle_tab(1)),
             ('Ctrl+Shift+Tab', lambda: self._cycle_tab(-1)),
-            ('Ctrl+Alt+Right', lambda: self.split_source(self.active_key(), 'right')),
-            ('Ctrl+Alt+Down', lambda: self.split_source(self.active_key(), 'bottom')),
+            ('Ctrl+Alt+Right', lambda: self._user_split_active('right')),
+            ('Ctrl+Alt+Down', lambda: self._user_split_active('bottom')),
             ('Escape', self.cancel_drag),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
@@ -231,14 +130,52 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
         group.view._canvas_menu_sections.append(lambda menu, pos: self._add_selection_commands(group, menu, pos))
         group.view._plot.vb.sigRangeChanged.connect(lambda *_args: self._link_range(group))
         group.view._glw.scene().sigMouseMoved.connect(lambda pos: self._link_cursor(group, pos))
+        group.view.sig_link_context_changed.connect(self._invalidate_link_context)
         self.view_created.emit(group.view)
         return group
+
+    def _user_layout_action(self, action):
+        self.user_layout_interaction.emit()
+        return action()
+
+    def _user_close_tab(self, key, group_id):
+        group = self._group(group_id)
+        if group is not None and key in group.keys() and key not in group.pinned:
+            return self._user_layout_action(lambda: self.close_tab(key, group_id))
+        return False
+
+    def _user_reopen_closed(self):
+        if any(record.get('key') in self._sources for record in self._closed):
+            return self._user_layout_action(self.reopen_closed)
+        return ''
+
+    def _user_split_active(self, edge):
+        group = self._group()
+        if group is not None and len(group.keys()) > 1 and group.current_key():
+            return self._user_layout_action(lambda: self.split_source(group.current_key(), edge, group.group_id))
+        return ''
+
+    def _tab_moved(self, *_args):
+        if not self._mutating:
+            self.user_layout_interaction.emit()
+        self.layout_changed.emit()
+
+    def _splitter_moved(self, *_args):
+        if not self._mutating:
+            self.user_layout_interaction.emit()
+        self.layout_changed.emit()
 
     def set_sources(self, sources: list[dict]) -> None:
         """Refresh catalog by stable key; never activate or implicitly open tabs."""
         with self._change():
-            self._sources = {str(source['key']): dict(source) for source in sources
-                             if source.get('key')}
+            updated = {str(source['key']): dict(source) for source in sources if source.get('key')}
+            for group in self._groups.values():
+                before = self._sources.get(group.current_key(), {})
+                after = updated.get(group.current_key(), {})
+                if any(before.get(field) != after.get(field) for field in ('project_id', 'line_id', 'revision')):
+                    self._invalidate_link_context()
+                    break
+            self._sources = updated
             if self._menu is not None and self._menu.property('source_key') not in self._sources:
                 self._close_menu()
             self._pending.intersection_update(self._sources)
@@ -289,13 +226,24 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
     def primary_view(self) -> BScanView:
         return self._group().view
 
-    def open_source(self, key: str, group_id=None) -> bool:
+    def tab_instance(self, key, group_id=None) -> str:
+        group = self._group(group_id)
+        return group.instances.get(key, '') if group else ''
+
+    def locate_tab_instance(self, instance_id) -> tuple[str, str]:
+        for group in self._groups.values():
+            for key, value in group.instances.items():
+                if value == instance_id:
+                    return key, group.group_id
+        return '', ''
+
+    def add_source(self, key: str, group_id=None, *, activate=False) -> bool:
         if key not in self._sources:
             return False
         group = self._group(group_id)
         if group is None:
             return False
-        if key != group.current_key():
+        if activate and key != group.current_key():
             self._settle_group_fullscreen(group)
         with self._change():
             group.capture()
@@ -303,9 +251,14 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             if index < 0:
                 index = group.tabs.addTab(str(self._sources[key].get('title') or key))
                 group.tabs.setTabData(index, key)
-            group.tabs.setCurrentIndex(index)
-            self._active_group = group.group_id
+                group.instances[key] = uuid4().hex
+            if activate:
+                group.tabs.setCurrentIndex(index)
+                self._active_group = group.group_id
         return True
+
+    def open_source(self, key: str, group_id=None) -> bool:
+        return self.add_source(key, group_id, activate=True)
 
     def _current_changed(self, group):
         if not self._mutating:
@@ -355,6 +308,8 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
         group.status.set_state(error, bool(key and bundle is None and not error))
         changed = key != group.rendered_key
         if changed or bundle is not group.rendered_bundle or bundle is None:
+            if changed or bundle is not group.rendered_bundle:
+                self._invalidate_link_context()
             if changed:
                 group.view.clear()
                 _apply_view_state(group.view, group.states.get(key, {}))
@@ -397,6 +352,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
         with self._change():
             group.capture()
             index = group.index_of(key)
+            instance_id = group.instances.pop(key, '')
             if remember and key in self._sources:
                 self._closed.append({'key': key, 'group_id': group.group_id, 'index': index,
                                      'pinned': key in group.pinned,
@@ -406,6 +362,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             group.states.pop(key, None)
             group.pinned.discard(key)
             self._remove_empty(group)
+            self.tab_instance_closed.emit(instance_id, key, group.group_id)
             if not any(key in other.keys() for other in self._groups.values()):
                 self._pending.discard(key)
                 self.source_closed.emit(key)
@@ -470,6 +427,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             splitter = QSplitter(orientation, self)
             splitter.setChildrenCollapsible(False)
             splitter.setHandleWidth(5)
+            splitter.splitterMoved.connect(self._splitter_moved)
             if isinstance(parent, QSplitter):
                 parent.replaceWidget(parent.indexOf(target), splitter)
             else:
@@ -478,6 +436,8 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             splitter.addWidget(new if before else target)
             splitter.addWidget(target if before else new)
             splitter.setSizes([1, 1])
+            target.show()
+            splitter.show()
         new.show()
 
     def split_source(self, key, edge='right', group_id=None, *, copy=False) -> str:
@@ -492,6 +452,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
         self._settle_group_fullscreen(origin)
         with self._change():
             origin.capture()
+            instance_id = origin.instances[key]
             new = self._new_group()
             self._split_group(origin, new, edge)
             new.states[key] = deepcopy(origin.states.get(key, {}))
@@ -499,13 +460,16 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
                 new.pinned.add(key)
             self.open_source(key, new.group_id)
             if not copy:
+                new.instances[key] = instance_id
                 self._detach_tab(origin, key)
+                self.tab_instance_moved.emit(instance_id, key, origin.group_id, new.group_id)
             self._active_group = new.group_id
         return new.group_id
 
     def _detach_tab(self, group, key):
         group.tabs.removeTab(group.index_of(key))
         group.states.pop(key, None)
+        group.instances.pop(key, None)
         group.pinned.discard(key)
         self._remove_empty(group)
 
@@ -525,21 +489,29 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
                 target.tabs.setCurrentIndex(target.index_of(key))
             else:
                 target.capture()
+                instance_id = origin.instances[key]
+                duplicate = key in target.keys()
                 if key not in target.keys():
                     target.states[key] = deepcopy(origin.states.get(key, {}))
                     position = target.tabs.count() if index is None else max(0, min(int(index), target.tabs.count()))
                     tab_index = target.tabs.insertTab(position, str(self._sources[key].get('title') or key))
                     target.tabs.setTabData(tab_index, key)
+                    target.instances[key] = instance_id
                 if key in origin.pinned:
                     target.pinned.add(key)
                 target.tabs.setCurrentIndex(target.index_of(key))
                 self._detach_tab(origin, key)
+                self.tab_instance_moved.emit(instance_id, key, origin.group_id, target.group_id)
+                if duplicate:
+                    self.tab_instance_merged.emit(instance_id, target.instances[key])
+                    self.tab_instance_closed.emit(instance_id, key, origin.group_id)
             self._active_group = target.group_id
         return True
 
     def _remove_empty(self, group):
         if group.tabs.count() or len(self._groups) == 1:
             return
+        self._invalidate_link_context()
         self._settle_group_fullscreen(group)
         parent = group.parentWidget()
         group.view.clear()
@@ -615,6 +587,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
 
         if not isinstance(state, dict) or state.get('version') != 1 or not validate(state.get('root')):
             return False
+        self._invalidate_link_context()
         for group in self._groups.values():
             self._settle_group_fullscreen(group)
         self._close_menu()
@@ -632,6 +605,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
                             continue
                         index = group.tabs.addTab(str(self._sources[key].get('title') or key))
                         group.tabs.setTabData(index, key)
+                        group.instances[key] = uuid4().hex
                         group.states[key] = deepcopy(tab.get('state', {}))
                         if tab.get('pinned'):
                             group.pinned.add(key)
@@ -641,6 +615,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
                 splitter = QSplitter(orientation, self)
                 splitter.setChildrenCollapsible(False)
                 splitter.setHandleWidth(5)
+                splitter.splitterMoved.connect(self._splitter_moved)
                 for child in node['children']:
                     splitter.addWidget(build(child))
                 splitter.setSizes(node['sizes'])
@@ -665,7 +640,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
 
     def _close_active(self):
         group = self._command_group()
-        self.close_tab(group.current_key(), group.group_id)
+        self._user_close_tab(group.current_key(), group.group_id)
 
     def _command_group(self):
         widget = QApplication.focusWidget()
@@ -675,8 +650,10 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
 
     def _cycle_tab(self, direction):
         group = self._command_group()
-        if group.tabs.count():
+        if group.tabs.count() > 1:
             group.tabs.setCurrentIndex((group.tabs.currentIndex() + direction) % group.tabs.count())
+            self._activate_group(group)
+            self.source_activated_by_user.emit(group.current_key())
 
     def create_context_menu(self, group_id=None, key=None) -> RoundMenu:
         """A tab menu owns one source and its view group."""
@@ -706,20 +683,20 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             add(menu, 'activate', '设为处理输入', lambda: self.open_source(key, gid))
         menu.addSeparator()
         pinned = self.is_pinned(key, gid)
-        pin = add(menu, 'pin', '固定标签', lambda: self.set_pinned(key, not pinned, gid))
+        pin = add(menu, 'pin', '固定标签', lambda: self._user_layout_action(lambda: self.set_pinned(key, not pinned, gid)))
         pin.setCheckable(True)
         pin.setChecked(pinned)
         layout = RoundMenu('分组布局', menu)
         for edge, name in _EDGE_NAMES.items():
-            add(layout, f'split-{edge}', f'拆分到{name}', lambda edge=edge: self.split_source(key, edge, gid),
+            add(layout, f'split-{edge}', f'拆分到{name}', lambda edge=edge: self._user_layout_action(lambda: self.split_source(key, edge, gid)),
                 enabled=len(group.keys()) > 1, reason='当前组只有一个标签')
-        add(layout, 'copy-right', '复制到右侧新组', lambda: self.split_source(key, 'right', gid, copy=True))
+        add(layout, 'copy-right', '复制到右侧新组', lambda: self._user_layout_action(lambda: self.split_source(key, 'right', gid, copy=True)))
         for index, target in enumerate(self.group_ids(), 1):
             if target != gid:
                 add(layout, f'move-{target}', f'移到视图组 {index}',
-                    lambda target=target: self.move_source(key, target, gid))
+                    lambda target=target: self._user_layout_action(lambda: self.move_source(key, target, gid)))
         menu.addMenu(layout)
-        add(menu, 'close', '关闭标签', lambda: self.close_tab(key, gid),
+        add(menu, 'close', '关闭标签', lambda: self._user_close_tab(key, gid),
             enabled=not pinned, reason='请先取消固定')
         self._add_close_ranges(menu, group, key, add)
         return menu
@@ -733,7 +710,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
         ):
             def close(scope=scope):
                 if group.keys() == keys:
-                    self.close_tabs(scope, key, group.group_id)
+                    self._user_layout_action(lambda: self.close_tabs(scope, key, group.group_id))
 
             add(ranges, f'close-{scope}', label, close,
                 enabled=any(k not in group.pinned for k in candidates))
@@ -759,11 +736,18 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             enabled=self._link_enabled or compatible_view(), reason='需兼容来源与物理轴')
         link.setCheckable(True)
         link.setChecked(self._link_enabled)
+        if self._link_enabled and group.view._matrix is not None:
+            candidates = self._compatible_groups(group)
+            if any(target is not group and target.view._matrix is not None
+                   and (target not in candidates or not compatible(group.view, target.view))
+                   for target in self._groups.values()):
+                object_action(menu, 'link-incompatible', '部分视图未联动', lambda: None,
+                              enabled=False, reason='需同测线且道坐标和物理纵轴兼容')
         object_action(menu, 'close-unpinned', '关闭本组未固定标签',
-                      lambda: self.close_tabs('unpinned', group_id=gid) if group.keys() == keys else None,
+                      lambda: self._user_layout_action(lambda: self.close_tabs('unpinned', group_id=gid)) if group.keys() == keys else None,
                       enabled=any(key not in group.pinned for key in keys))
-        object_action(menu, 'reopen', '重新打开已关闭标签', self.reopen_closed, enabled=bool(self._closed))
-        object_action(menu, 'reset-layout', '恢复为单组标签', self.reset_layout,
+        object_action(menu, 'reopen', '重新打开已关闭标签', self._user_reopen_closed, enabled=bool(self._closed))
+        object_action(menu, 'reset-layout', '恢复为单组标签', lambda: self._user_layout_action(self.reset_layout),
                       enabled=len(self._groups) > 1)
         if group.fit_view.isHidden():
             menu.addSeparator()
@@ -898,6 +882,9 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             group = group.parentWidget()
         if not isinstance(group, _ViewGroup) or group.group_id not in self._groups:
             return super().eventFilter(watched, event)
+        if (event_type == QEvent.Type.Leave and watched is group.view._glw.viewport()
+                and self._linked_cursor_source == group.group_id):
+            self._clear_linked_cursor()
         if event_type == QEvent.Type.Resize and watched is group.view:
             group.status.layout()
         if (event_type == QEvent.Type.FocusIn and watched is group.tabs
@@ -906,6 +893,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             self._activate_group(group)
         if (event_type == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton
                 and (watched is group.view or group.view.isAncestorOf(watched))):
+            self.user_layout_interaction.emit()
             self._activate_group(group)
         if event_type in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
             source = self._drag_source(event.mimeData())
@@ -921,6 +909,7 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
             event.setDropAction(Qt.DropAction.MoveAction)
             event.accept()
             if event_type == QEvent.Type.Drop:
+                self.user_layout_interaction.emit()
                 self.cancel_drag()
                 if edge in _EDGES:
                     if origin is group:

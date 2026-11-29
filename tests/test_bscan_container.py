@@ -187,9 +187,11 @@ class TestProcessingPageTabModel:
         page.select_artifact('A1')
         assert requested == ['A1']
         page.set_artifact_bundle('A1', _bundle(2))
+        assert requested == ['A1', 'A1']  # unknown revision: one deferred revalidation
+        page.set_artifact_bundle('A1', _bundle(2))
         page.select_artifact('A2')
         page.select_artifact('A1')
-        assert requested == ['A1', 'A2']
+        assert requested == ['A1', 'A1', 'A2']
 
     def test_closed_or_deleted_source_is_not_reopened_by_late_preview(self, page):
         page.set_original_bundle(_bundle(1))

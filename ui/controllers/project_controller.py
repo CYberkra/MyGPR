@@ -85,17 +85,20 @@ class ProjectController(QObject):
     open_failed = pyqtSignal(str)
     lines_updated = pyqtSignal(list)             # list[ProjectLine]
     artifacts_updated = pyqtSignal(str, list)    # line_id, list[ProjectArtifact]
+    artifact_catalog_failed = pyqtSignal(str, str, str)  # project_id, line_id, message
     all_artifacts_updated = pyqtSignal(list)     # 全项目 list[ProjectArtifact]（文件树成果视图）
     dataset_preview_ready = pyqtSignal(object)   # PreviewBundle (raw data)
     comparison_preview_ready = pyqtSignal(str, str, str, object, str)
-    comparison_artifacts_ready = pyqtSignal(str, str, list)
+    comparison_artifacts_ready = pyqtSignal(str, str, str, list, str)
     comparison_artifact_preview_ready = pyqtSignal(str, str, str, str, object, str)
     artifact_preview_ready = pyqtSignal(str, object)  # artifact_id, PreviewBundle
+    artifact_scoped_preview_ready = pyqtSignal(str, str, str, str, object, str)
     preflight_ready = pyqtSignal(object)         # ImportPreflight
     preflight_failed = pyqtSignal(str)           # 导入预检失败消息
     quality_reports_ready = pyqtSignal(list)
     project_metadata_ready = pyqtSignal(object)
     preview_invalidated = pyqtSignal(str)        # 预览中的成果已被删除（携带成果 id）
+    preview_context_invalidated = pyqtSignal(str, str, str)  # project, line, artifact
     spatial_tracks_ready = pyqtSignal(list)      # list[SpatialTrack]
     depth_preview_ready = pyqtSignal(object, list, float, int)  # payload, line_ids, cell_size_m, generation
     depth_layer_saved = pyqtSignal(str, list, float)       # job_id, line_ids, cell_size_m
@@ -129,6 +132,13 @@ class ProjectController(QObject):
         self._artifact_preview_generation = 0
         self._artifact_context_generation = 0
         self._artifact_request_versions: dict[tuple[str, str, str], int] = {}
+        self._scoped_artifact_request_versions: dict[tuple[str, str, str], int] = {}
+        self._strict_artifact_request_versions: dict[tuple[str, str, str], int] = {}
+        self._artifact_delivery_counter = 0
+        self._artifact_delivered_sequences: dict[tuple[str, str, str], int] = {}
+        self._comparison_artifact_versions: dict[tuple[str, str, str], int] = {}
+        self._line_delete_versions: dict[tuple[str, str], int] = {}
+        self._artifact_catalog_versions: dict[tuple[str, str], int] = {}
         # 深度切片预览代数：与数据/成果预览独立计数（不同预览域互不失效）。
         self._depth_preview_generation = 0
         # 当前预览中的成果 id（删除该成果时需清空各页预览）
@@ -169,6 +179,9 @@ class ProjectController(QObject):
         # after the worker emits but before Qt delivers its queued result.
         if command._context_is_current():
             signal_name, args = payload
+            accept = getattr(command, '_accept_delivery', None)
+            if accept is not None and not accept(signal_name):
+                return
             getattr(self, signal_name).emit(*args)
 
     def _project_id_or_warn(self) -> str | None:
@@ -239,6 +252,54 @@ class ProjectController(QObject):
         self._artifact_preview_generation += 1
         self._artifact_context_generation += 1
         self._artifact_request_versions.clear()
+        self._scoped_artifact_request_versions.clear()
+        self._strict_artifact_request_versions.clear()
+        self._artifact_delivered_sequences.clear()
+
+    def invalidate_comparison_artifact_previews(self, plan) -> None:
+        """Invalidate only comparison resources covered by a deletion plan."""
+        project_id = str(plan.project_id)
+        targets = {str(target) for target in plan.targets}
+        line_id = str(getattr(plan, 'line_id', '') or '')
+        for key, version in list(self._comparison_artifact_versions.items()):
+            project, line, artifact = key
+            affected = project == project_id and (
+                plan.kind == 'project'
+                or (plan.kind == 'lines' and line in targets)
+                or (plan.kind == 'artifacts' and line == line_id and artifact in targets)
+            )
+            if affected:
+                self._comparison_artifact_versions[key] = version + 1
+
+    def invalidate_artifact_focus(self, project_id, line_id, artifact_id) -> None:
+        key = (str(project_id), str(line_id), str(artifact_id))
+        self._strict_artifact_request_versions[key] = self._strict_artifact_request_versions.get(key, 0) + 1
+
+    def invalidate_deleted_previews(self, plan) -> None:
+        """Fence deleted resources without cancelling unrelated B-scan reads."""
+        project_id = str(plan.project_id)
+        targets = {str(target) for target in plan.targets}
+        line_id = str(getattr(plan, 'line_id', '') or '')
+        for key, version in list(self._line_delete_versions.items()):
+            project, line = key
+            if project == project_id and (plan.kind == 'project' or
+                    (plan.kind == 'lines' and line in targets)):
+                self._line_delete_versions[key] = version + 1
+        for key, version in list(self._artifact_catalog_versions.items()):
+            project, line = key
+            if project == project_id and (plan.kind == 'project' or
+                    (plan.kind == 'lines' and line in targets) or
+                    (plan.kind == 'artifacts' and line == line_id)):
+                self._artifact_catalog_versions[key] = version + 1
+        for versions in (self._artifact_request_versions, self._scoped_artifact_request_versions,
+                         self._strict_artifact_request_versions):
+            for key, version in list(versions.items()):
+                project, line, artifact = key
+                if project == project_id and (plan.kind == 'project' or
+                        (plan.kind == 'lines' and line in targets) or
+                        (plan.kind == 'artifacts' and line == line_id and artifact in targets)):
+                    versions[key] = version + 1
+        self.invalidate_comparison_artifact_previews(plan)
 
     @property
     def depth_preview_generation(self) -> int:
@@ -293,12 +354,15 @@ class ProjectController(QObject):
         )
 
     def refresh_artifacts(self, line_id: str) -> None:
-        backend = self._backend()
         project_id = self._project_id_or_warn()
-        if backend is None or project_id is None:
+        if project_id is None:
             return
         line_id = str(line_id)
-
+        key = (str(project_id), line_id)
+        self._artifact_catalog_versions[key] = self._artifact_catalog_versions.get(key, 0) + 1
+        if self._backend() is None:
+            self.artifact_catalog_failed.emit(str(project_id), line_id, '后端尚未就绪')
+            return
         run_command(
             _RefreshArtifactsCommand(self, project_id, line_id),
             name="mygpr-artifacts-refresh",
@@ -334,7 +398,12 @@ class ProjectController(QObject):
     def preview_line(self, line_id: str) -> None:
         backend = self._backend()
         project_id = self._project_id_or_warn()
-        if backend is None or project_id is None:
+        if project_id is None:
+            return
+        if backend is None:
+            reason = '后端尚未就绪'
+            self.preview_context_failed.emit(str(project_id), str(line_id), '', reason)
+            self.preview_failed.emit(reason)
             return
         line_id = str(line_id)
         self._preview_generation += 1
@@ -354,25 +423,35 @@ class ProjectController(QObject):
                                         reference_request=str(request_id)),
                     name='mygpr-line-comparison')
 
-    def load_comparison_artifacts(self, project_id: str, line_id: str) -> None:
-        if str(project_id) == self.current_project_id:
-            run_command(
-                _ComparisonArtifactsCommand(self, str(project_id), str(line_id)),
-                name='mygpr-comparison-artifacts',
-            )
+    def load_comparison_artifacts(self, project_id: str, line_id: str, request_id: str) -> None:
+        project_id, line_id, request_id = str(project_id), str(line_id), str(request_id)
+        if project_id != self.current_project_id or self._backend() is None:
+            self.comparison_artifacts_ready.emit(project_id, line_id, request_id, [], '项目已切换或后端尚未就绪')
+            return
+        run_command(
+            _ComparisonArtifactsCommand(self, project_id, line_id, request_id),
+            name='mygpr-comparison-artifacts',
+        )
 
     def preview_comparison_artifact(self, project_id: str, line_id: str, artifact_id: str, request_id: str) -> None:
-        if str(project_id) == self.current_project_id:
-            run_command(
-                _PreviewArtifactCommand(
-                    self, str(project_id), str(line_id), str(artifact_id), 0, False,
-                    reference_request=str(request_id),
-                ),
-                name='mygpr-comparison-artifact-preview',
-            )
+        project_id, line_id = str(project_id), str(line_id)
+        artifact_id, request_id = str(artifact_id), str(request_id)
+        if project_id != self.current_project_id or self._backend() is None:
+            self.comparison_artifact_preview_ready.emit(
+                project_id, line_id, artifact_id, request_id, None, '项目已切换或后端尚未就绪')
+            return
+        key = (project_id, line_id, artifact_id)
+        self._comparison_artifact_versions[key] = self._comparison_artifact_versions.get(key, 0) + 1
+        run_command(
+            _PreviewArtifactCommand(
+                self, project_id, line_id, artifact_id, 0, False,
+                reference_request=request_id,
+            ),
+            name='mygpr-comparison-artifact-preview',
+        )
 
     def preview_artifact(self, line_id: str, artifact_id: str,
-                         *, strict_generation: bool = True) -> None:
+                         *, strict_generation: bool = True, request_token: str = '') -> None:
         """加载成果预览。
 
         ``strict_generation=False``（步骤批量预览用）：不挂"最新代数"
@@ -382,12 +461,23 @@ class ProjectController(QObject):
         """
         backend = self._backend()
         project_id = self._project_id_or_warn()
-        if backend is None or project_id is None:
+        if project_id is None:
+            return
+        if backend is None:
+            reason = '后端尚未就绪'
+            if request_token:
+                self.artifact_scoped_preview_ready.emit(str(project_id), str(line_id), str(artifact_id),
+                                                        str(request_token), None, reason)
+                return
+            self.preview_context_failed.emit(str(project_id), str(line_id), str(artifact_id), reason)
+            self.preview_failed.emit(f'{reason}（成果 {artifact_id}）')
             return
         line_id = str(line_id)
         artifact_id = str(artifact_id)
         request_key = (str(project_id), line_id, artifact_id)
-        self._artifact_request_versions[request_key] = self._artifact_request_versions.get(request_key, 0) + 1
+        versions = (self._scoped_artifact_request_versions if request_token else
+                    self._strict_artifact_request_versions if strict_generation else self._artifact_request_versions)
+        versions[request_key] = versions.get(request_key, 0) + 1
         self._current_preview_artifact_id = artifact_id
         if strict_generation:
             self._artifact_preview_generation += 1
@@ -395,7 +485,7 @@ class ProjectController(QObject):
         run_command(
             _PreviewArtifactCommand(self, project_id, line_id, artifact_id,
                                     self._artifact_preview_generation,
-                                    check_generation=strict_generation),
+                                    check_generation=strict_generation, request_token=str(request_token)),
             name="mygpr-artifact-preview",
         )
 
@@ -1005,24 +1095,33 @@ class _QualityReportsCommand(_ProjectReadCommand):
 
 
 class _RefreshArtifactsCommand(_ProjectReadCommand):
-    __slots__ = ("_controller", "_project_id", "_line_id")
+    __slots__ = ("_controller", "_project_id", "_line_id", "_request_version")
 
     def __init__(self, controller: ProjectController, project_id: str, line_id: str) -> None:
         super().__init__(controller)
         self._controller = controller
         self._project_id = project_id
         self._line_id = line_id
+        self._request_version = controller._artifact_catalog_versions.setdefault((project_id, line_id), 0)
+
+    def _context_is_current(self):
+        return (super()._context_is_current() and
+                self._controller._artifact_catalog_versions.get((self._project_id, self._line_id), 0)
+                == self._request_version)
 
     def execute(self) -> None:
         c = self._controller
         backend = c._backend()
         if backend is None:
+            self._publish('artifact_catalog_failed', self._project_id, self._line_id, '后端尚未就绪')
             return
         try:
             artifacts = list(backend.projects.list_artifacts(self._project_id, self._line_id))
         except Exception as exc:  # noqa: BLE001
             _LOGGER.exception("刷新成果列表失败")
-            c.log_message.emit(f"刷新成果列表失败：{friendly_error_message(exc)}")
+            message = friendly_error_message(exc)
+            self._publish('log_message', f"刷新成果列表失败：{message}")
+            self._publish('artifact_catalog_failed', self._project_id, self._line_id, message)
         else:
             self._publish("artifacts_updated", self._line_id, artifacts)
 
@@ -1074,7 +1173,7 @@ class _LoadSpatialTracksCommand(_ProjectReadCommand):
 
 
 class _PreviewLineCommand(_ProjectReadCommand):
-    __slots__ = ("_controller", "_project_id", "_line_id", "_generation", "_reference_request")
+    __slots__ = ("_controller", "_project_id", "_line_id", "_generation", "_reference_request", "_delete_version")
 
     def __init__(
         self,
@@ -1090,6 +1189,13 @@ class _PreviewLineCommand(_ProjectReadCommand):
         self._line_id = line_id
         self._generation = generation
         self._reference_request = reference_request
+        self._delete_version = controller._line_delete_versions.setdefault((project_id, line_id), 0)
+
+    def _context_is_current(self):
+        c = self._controller
+        return (super()._context_is_current()
+                and c._line_delete_versions.get((self._project_id, self._line_id), 0) == self._delete_version
+                and (bool(self._reference_request) or c._preview_generation == self._generation))
 
     def _publish_reference(self, bundle, error='') -> None:
         self._publish('comparison_preview_ready', self._project_id, self._line_id,
@@ -1101,6 +1207,9 @@ class _PreviewLineCommand(_ProjectReadCommand):
         if backend is None:
             if self._reference_request:
                 self._publish_reference(None, '后端尚未就绪')
+            else:
+                self._publish('preview_context_failed', self._project_id, self._line_id, '', '后端尚未就绪')
+                self._publish('preview_failed', '后端尚未就绪')
             return
         try:
             info = backend.projects.get_dataset_info(self._project_id, self._line_id)
@@ -1140,9 +1249,9 @@ class _PreviewLineCommand(_ProjectReadCommand):
                 self._publish_reference(None, friendly_error_message(exc))
                 return
             reason = friendly_error_message(exc)
-            c.log_message.emit(f"数据预览失败：{reason}")
-            c.preview_context_failed.emit(self._project_id, self._line_id, '', reason)
-            c.preview_failed.emit(reason)
+            self._publish('log_message', f"数据预览失败：{reason}")
+            self._publish('preview_context_failed', self._project_id, self._line_id, '', reason)
+            self._publish('preview_failed', reason)
         else:
             if self._reference_request:
                 self._publish_reference(bundle)
@@ -1159,34 +1268,40 @@ class _PreviewLineCommand(_ProjectReadCommand):
                     break
                 nested = metadata.get('metadata')
                 metadata = nested if isinstance(nested, dict) else {}
-            c.dataset_revision_ready.emit(self._project_id, self._line_id, revision)
-            c.dataset_preview_ready.emit(bundle)
+            self._publish('dataset_revision_ready', self._project_id, self._line_id, revision)
+            self._publish('dataset_preview_ready', bundle)
 
 
 class _ComparisonArtifactsCommand(_ProjectReadCommand):
-    __slots__ = ("_controller", "_project_id", "_line_id")
+    __slots__ = ("_controller", "_project_id", "_line_id", "_request_id")
 
-    def __init__(self, controller, project_id, line_id):
+    def __init__(self, controller, project_id, line_id, request_id):
         super().__init__(controller)
         self._controller = controller
         self._project_id = project_id
         self._line_id = line_id
+        self._request_id = request_id
 
     def execute(self):
         backend = self._controller._backend()
         if backend is None:
+            self._publish('comparison_artifacts_ready', self._project_id, self._line_id,
+                          self._request_id, [], '后端尚未就绪')
             return
         try:
             artifacts = list(backend.projects.list_artifacts(self._project_id, self._line_id))
         except Exception as exc:  # noqa: BLE001
-            self._controller.log_message.emit(f"读取对比成果失败：{friendly_error_message(exc)}")
+            self._publish('comparison_artifacts_ready', self._project_id, self._line_id,
+                          self._request_id, [], friendly_error_message(exc))
         else:
-            self._publish('comparison_artifacts_ready', self._project_id, self._line_id, artifacts)
+            self._publish('comparison_artifacts_ready', self._project_id, self._line_id,
+                          self._request_id, artifacts, '')
 
 
-class _PreviewArtifactCommand:
+class _PreviewArtifactCommand(_ProjectReadCommand):
     __slots__ = ("_controller", "_project_id", "_line_id", "_artifact_id",
-                 "_generation", "_check_generation", "_context_generation", "_request_version", "_reference_request")
+                 "_generation", "_check_generation", "_artifact_context", "_request_version", "_reference_request",
+                 "_delivery_sequence", "_request_token")
 
     def __init__(
         self,
@@ -1197,7 +1312,9 @@ class _PreviewArtifactCommand:
         generation: int,
         check_generation: bool = True,
         reference_request: str = '',
+        request_token: str = '',
     ) -> None:
+        super().__init__(controller)
         self._controller = controller
         self._project_id = project_id
         self._line_id = line_id
@@ -1205,20 +1322,68 @@ class _PreviewArtifactCommand:
         self._generation = generation
         self._check_generation = check_generation
         self._reference_request = reference_request
-        self._context_generation = controller._artifact_context_generation
-        self._request_version = controller._artifact_request_versions.get((project_id, line_id, artifact_id), 0)
+        self._request_token = request_token
+        self._artifact_context = controller._artifact_context_generation
+        key = (project_id, line_id, artifact_id)
+        versions = (controller._comparison_artifact_versions if reference_request else
+                    controller._scoped_artifact_request_versions if request_token else
+                    controller._strict_artifact_request_versions if check_generation else
+                    controller._artifact_request_versions)
+        self._request_version = versions.setdefault(key, 0)
+        self._delivery_sequence = 0
+        if not reference_request:
+            controller._artifact_delivery_counter += 1
+            self._delivery_sequence = controller._artifact_delivery_counter
+
+    def _context_is_current(self):
+        c = self._controller
+        if not super()._context_is_current():
+            return False
+        key = (self._project_id, self._line_id, self._artifact_id)
+        if self._reference_request:
+            return c._comparison_artifact_versions.get(key, 0) == self._request_version
+        versions = (c._scoped_artifact_request_versions if self._request_token else
+                    c._strict_artifact_request_versions if self._check_generation else c._artifact_request_versions)
+        return (c._artifact_context_generation == self._artifact_context
+                and versions.get(key, 0) == self._request_version
+                and (not self._check_generation or c._artifact_preview_generation == self._generation))
+
+    def _accept_delivery(self, signal_name):
+        if self._reference_request:
+            return True
+        c = self._controller
+        key = (self._project_id, self._line_id, self._artifact_id)
+        last = c._artifact_delivered_sequences.get(key, 0)
+        if self._request_token:
+            if signal_name == 'artifact_scoped_preview_ready':
+                c._artifact_delivered_sequences[key] = max(last, self._delivery_sequence)
+            return True  # the page must always receive the matching token
+        if self._delivery_sequence < last:
+            return False
+        if signal_name in ('artifact_preview_ready', 'preview_context_failed'):
+            c._artifact_delivered_sequences[key] = self._delivery_sequence
+        return True
 
     def _current(self):
-        c = self._controller
-        return (c.current_project_id == self._project_id
-                and c._artifact_context_generation == self._context_generation
-                and c._artifact_request_versions.get((self._project_id, self._line_id, self._artifact_id), 0) == self._request_version
-                and (not self._check_generation or c._artifact_preview_generation == self._generation))
+        return self._context_is_current()
+
+    def _publish_failure(self, reason):
+        if self._reference_request:
+            self._publish('comparison_artifact_preview_ready', self._project_id, self._line_id,
+                          self._artifact_id, self._reference_request, None, reason)
+        elif self._request_token:
+            self._publish('artifact_scoped_preview_ready', self._project_id, self._line_id,
+                          self._artifact_id, self._request_token, None, reason)
+        else:
+            self._publish('log_message', f"成果预览失败：{reason}")
+            self._publish('preview_context_failed', self._project_id, self._line_id, self._artifact_id, reason)
+            self._publish('preview_failed', f'{reason}（成果 {self._artifact_id}）')
 
     def execute(self) -> None:
         c = self._controller
         backend = c._backend()
         if backend is None:
+            self._publish_failure('后端尚未就绪')
             return
         try:
             info = backend.projects.get_artifact_dataset_info(
@@ -1253,24 +1418,18 @@ class _PreviewArtifactCommand:
                 return
             _LOGGER.exception("成果预览失败")
             reason = friendly_error_message(exc)
-            if self._reference_request:
-                c.comparison_artifact_preview_ready.emit(
-                    self._project_id, self._line_id, self._artifact_id,
-                    self._reference_request, None, reason)
-                return
-            c.log_message.emit(f"成果预览失败：{reason}")
-            # 失败必须可见（真机反馈：结果卡只剩骨架却不知道为什么）
-            c.preview_context_failed.emit(self._project_id, self._line_id, self._artifact_id, reason)
-            c.preview_failed.emit(f'{reason}（成果 {self._artifact_id}）')
+            self._publish_failure(reason)
         else:
             if not self._current():
                 return
             if self._reference_request:
-                c.comparison_artifact_preview_ready.emit(
-                    self._project_id, self._line_id, self._artifact_id,
-                    self._reference_request, bundle, '')
+                self._publish('comparison_artifact_preview_ready', self._project_id, self._line_id,
+                              self._artifact_id, self._reference_request, bundle, '')
+            elif self._request_token:
+                self._publish('artifact_scoped_preview_ready', self._project_id, self._line_id,
+                              self._artifact_id, self._request_token, bundle, '')
             else:
-                c.artifact_preview_ready.emit(self._artifact_id, bundle)
+                self._publish('artifact_preview_ready', self._artifact_id, bundle)
 
 
 class _PreflightImportCommand(_ProjectReadCommand):
@@ -1386,16 +1545,12 @@ class _DeleteArtifactsCommand:
             if c._current_preview_artifact_id in deleted:
                 victim = c._current_preview_artifact_id
                 c._current_preview_artifact_id = ''
+                c.preview_context_invalidated.emit(self._project_id, self._line_id, victim)
                 c.preview_invalidated.emit(victim)
         finally:
             c._set_busy(False)
-            try:
-                artifacts = list(backend.projects.list_artifacts(
-                    self._project_id, self._line_id))
-            except Exception:  # noqa: BLE001
-                _LOGGER.exception("刷新成果列表失败", exc_info=True)
-                return
-            c.artifacts_updated.emit(self._line_id, artifacts)
+            if c.current_project_id == self._project_id:
+                c.refresh_artifacts(self._line_id)
 
 
 class _DepthPreviewCommand:
