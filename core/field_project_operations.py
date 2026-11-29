@@ -767,7 +767,9 @@ def remove_recent_project(project_path: str | Path, *, recent_store: RecentProje
 
 
 def _assert_safe_project_root_for_removal(store: FieldProjectStore) -> Path:
-    if store.root.is_symlink() or store.root.is_junction():
+    from core.permanent_delete import is_link_or_reparse_point
+
+    if is_link_or_reparse_point(store.root):
         raise FieldProjectOperationError(f"拒绝删除链接项目目录：{store.root}")
     root = store.root.resolve()
     manifest = root / PROJECT_MANIFEST_NAME

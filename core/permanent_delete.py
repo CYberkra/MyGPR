@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -42,6 +43,18 @@ def remove_owned_path(path: Path, protected: set[Path]) -> None:
         path.unlink(missing_ok=True)
 
 
+def is_link_or_reparse_point(path: Path) -> bool:
+    """Detect links without following them, including Windows junctions."""
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
 def checked_delete_path(root: Path, path: Path) -> Path:
     """Reject escaped paths and links, including Windows junction ancestors."""
     root = root.resolve()
@@ -51,7 +64,7 @@ def checked_delete_path(root: Path, path: Path) -> Path:
     for part in (path, *path.parents):
         if part == root:
             break
-        if part.is_symlink() or part.is_junction():
+        if is_link_or_reparse_point(part):
             raise FieldProjectOperationError(f"删除范围包含目录链接：{part}")
     if not path.resolve().is_relative_to(root):
         raise FieldProjectOperationError(f"删除路径超出项目范围：{path}")
@@ -61,7 +74,7 @@ def checked_delete_path(root: Path, path: Path) -> Path:
         work = [path]
         while work:
             for child in work.pop().iterdir():
-                if child.is_symlink() or child.is_junction():
+                if is_link_or_reparse_point(child):
                     raise FieldProjectOperationError(f"删除范围包含目录链接：{child}")
                 if child.is_dir():
                     work.append(child)

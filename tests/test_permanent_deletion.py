@@ -1,5 +1,7 @@
 """Permanent deletion protects original imports and rejects stale confirmations."""
 from pathlib import Path
+import os
+import subprocess
 from types import SimpleNamespace as NS
 
 import numpy as np
@@ -47,6 +49,32 @@ def test_original_import_survives_each_deletion(project, tmp_path, inside, kind)
     elif kind == 'lines':
         assert backend.projects.list_lines(summary.project_id) == ()
         assert not (root / 'data' / 'lines' / 'L01.h5').exists()
+    else:
+        assert backend.projects.list_artifacts(summary.project_id, 'L01') == ()
+        assert backend.projects.read_dataset(summary.project_id, 'L01').data.shape == (16, 8)
+
+
+@pytest.mark.parametrize('kind', ['project', 'artifacts'])
+def test_deletion_without_path_is_junction(project, tmp_path, monkeypatch, kind):
+    backend, summary = project
+    root = Path(summary.root_path)
+    source = tmp_path / 'original.npy'
+    np.save(source, np.ones((16, 8), dtype=np.float32))
+    original = source.read_bytes()
+    backend.projects.import_line_source(summary.project_id, 'L01', source)
+    saved = backend.project_processing.execute_pipeline(summary.project_id, 'L01',
+        PipelineDefinition(steps=(PipelineStep('dewow', {'window': 3}),)))
+
+    monkeypatch.delattr(Path, 'is_junction', raising=False)
+    service = backend.maintenance.deletion
+    targets = [saved.artifact_id] if kind == 'artifacts' else []
+    plan = service.preview(kind, summary.project_id, targets, line_id='L01',
+                           root=str(root) if kind == 'project' else '')
+    service.execute(plan)
+
+    assert source.read_bytes() == original
+    if kind == 'project':
+        assert not (root / 'project.json').exists()
     else:
         assert backend.projects.list_artifacts(summary.project_id, 'L01') == ()
         assert backend.projects.read_dataset(summary.project_id, 'L01').data.shape == (16, 8)
@@ -136,6 +164,33 @@ def test_path_escape_is_rejected_before_any_delete(tmp_path):
     with pytest.raises(FieldProjectOperationError):
         permanently_delete_paths(root, [owned, original], key='escape', finalize=lambda: None)
     assert owned.read_bytes() == b'owned' and original.read_bytes() == b'original'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows junctions require Windows')
+@pytest.mark.parametrize('target_position', ['ancestor', 'descendant'])
+def test_junction_is_rejected_before_any_delete(tmp_path, monkeypatch, target_position):
+    root = tmp_path / 'project'
+    root.mkdir()
+    owned = root / 'owned.npy'
+    owned.write_bytes(b'owned')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    original = outside / 'original.npy'
+    original.write_bytes(b'original')
+    directory = root / 'directory'
+    directory.mkdir()
+    junction = directory / 'junction'
+    subprocess.run(['cmd', '/c', 'mklink', '/J', str(junction), str(outside)],
+                   check=True, capture_output=True)
+    try:
+        monkeypatch.delattr(Path, 'is_junction', raising=False)
+        target = junction / original.name if target_position == 'ancestor' else directory
+        with pytest.raises(FieldProjectOperationError, match='目录链接'):
+            permanently_delete_paths(root, [owned, target], key='junction', finalize=lambda: None)
+        assert owned.read_bytes() == b'owned'
+        assert original.read_bytes() == b'original'
+    finally:
+        junction.rmdir()
 
 
 def test_tree_uses_current_method_instead_of_generated_result_name():
