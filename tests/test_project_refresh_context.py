@@ -93,3 +93,80 @@ def test_line_preview_invalidations_do_not_discard_current_refresh(qapp):
     controller.invalidate_artifact_previews()
     command.execute()
     assert received == [expected]
+
+
+def test_artifact_catalog_discards_queued_older_same_line_after_switch(qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+
+    controller = ProjectController()
+    controller._current = NS(project_id='A')
+    catalog = {'L01': [], 'L02': ['other-line']}
+    controller.set_backend(NS(backend=NS(projects=NS(list_artifacts=lambda _project, line: catalog[line]))))
+    commands, received = [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    controller.artifacts_updated.connect(lambda line, items: received.append((line, items)))
+    controller.refresh_artifacts('L01')
+    worker = Thread(target=commands[0].execute)
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive() and received == []
+    controller.refresh_artifacts('L02')
+    catalog['L01'] = ['current-result']
+    controller.refresh_artifacts('L01')
+    commands[1].execute()
+    commands[2].execute()
+    qapp.processEvents()
+    assert received == [('L02', ['other-line']), ('L01', ['current-result'])]
+
+
+def test_artifact_catalog_queued_before_deletion_is_discarded(qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+
+    controller = ProjectController()
+    controller._current = NS(project_id='A')
+    catalog = ['old']
+    controller.set_backend(NS(backend=NS(projects=NS(list_artifacts=lambda _project, _line: catalog))))
+    commands, received = [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    controller.artifacts_updated.connect(lambda line, items: received.append((line, items)))
+    controller.refresh_artifacts('L01')
+    worker = Thread(target=commands[0].execute)
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive() and received == []
+    controller.invalidate_deleted_previews(NS(kind='artifacts', project_id='A', line_id='L01', targets=('old',)))
+    catalog.clear()
+    qapp.processEvents()
+    assert received == []
+    controller.refresh_artifacts('L01')
+    commands[1].execute()
+    assert received == [('L01', [])]
+
+
+def test_old_catalog_failure_cannot_replace_new_success(qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+
+    controller = ProjectController()
+    controller._current = NS(project_id='A')
+    calls = iter([OSError('old failure'), ['current']])
+
+    def list_artifacts(_project, _line):
+        result = next(calls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    controller.set_backend(NS(backend=NS(projects=NS(list_artifacts=list_artifacts))))
+    commands, failures, results = [], [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    controller.artifact_catalog_failed.connect(lambda *args: failures.append(args))
+    controller.artifacts_updated.connect(lambda *args: results.append(args))
+    controller.refresh_artifacts('L01')
+    worker = Thread(target=commands[0].execute)
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive() and failures == []
+    controller.refresh_artifacts('L01')
+    commands[1].execute()
+    qapp.processEvents()
+    assert failures == [] and results == [('L01', ['current'])]

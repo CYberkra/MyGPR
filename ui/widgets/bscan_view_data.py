@@ -265,6 +265,7 @@ class BScanViewDataMixin:
         self._showing_elevation = want
         self._elev_axis = elev_axis
         self._image_shape = (target.shape[1], target.shape[0])
+        self.sig_link_context_changed.emit()
         return True
 
     def set_colormap(self, name: str) -> None:
@@ -535,9 +536,12 @@ class BScanViewDataMixin:
         target, elev_axis = self._resolve_display_target()
         levels = self._image_item.levels
         self._image_item.setImage(target, autoLevels=False, autoDownsample=False, levels=levels)
+        geometry_changed = self._showing_elevation != (elev_axis is not None)
         self._showing_elevation = elev_axis is not None
         self._elev_axis = elev_axis
         self._image_shape = (target.shape[1], target.shape[0])
+        if geometry_changed:
+            self.sig_link_context_changed.emit()
         self._apply_levels_to_render()
 
     def _gain_applied(self, mat):

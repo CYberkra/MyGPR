@@ -98,6 +98,283 @@ def test_preview_failure_from_previous_project_is_discarded(qapp):
     assert scoped == []
 
 
+@pytest.mark.parametrize('reference_first', [True, False])
+@pytest.mark.parametrize('reference_finishes_first', [True, False])
+def test_regular_and_comparison_artifact_requests_do_not_cancel_each_other(
+        qapp, monkeypatch, reference_first, reference_finishes_first):
+    from ui.controllers import project_controller as module
+
+    controller = failing_controller()
+    commands = []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    regular, comparison = [], []
+    controller.preview_context_failed.connect(lambda *args: regular.append(args))
+    controller.comparison_artifact_preview_ready.connect(lambda *args: comparison.append(args))
+    requests = [lambda: controller.preview_artifact('L01', 'A', strict_generation=False),
+                lambda: controller.preview_comparison_artifact('P', 'L01', 'A', 'ref')]
+    if reference_first:
+        requests.reverse()
+    for request in requests:
+        request()
+    commands.sort(key=lambda command: bool(command._reference_request) != reference_finishes_first)
+    for command in commands:
+        command.execute()
+    assert regular == [('P', 'L01', 'A', 'cannot read saved data')]
+    assert comparison == [('P', 'L01', 'A', 'ref', None, 'cannot read saved data')]
+
+
+def test_visible_artifact_request_survives_superseded_strict_focus(qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+    from ui.pages.processing_page import ProcessingPage
+    from tests.test_processing_workspace_flow import artifact, bundle
+
+    controller = failing_controller()
+    commands, failures = [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    page = ProcessingPage()
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A'), artifact('B')])
+    page.artifact_preview_requested.connect(
+        lambda aid: controller.preview_artifact('L01', aid, strict_generation=False))
+    controller.preview_context_failed.connect(page.set_preview_failure)
+    controller.preview_context_failed.connect(lambda *args: failures.append(args))
+
+    assert page.select_artifact('A')
+    controller.preview_artifact('L01', 'A', strict_generation=True)
+    assert page.select_artifact('B')
+    controller.preview_artifact('L01', 'B', strict_generation=True)
+    visible_a = next(command for command in commands if command._artifact_id == 'A' and not command._check_generation)
+    focus_a = next(command for command in commands if command._artifact_id == 'A' and command._check_generation)
+    focus_b = next(command for command in commands if command._artifact_id == 'B' and command._check_generation)
+    focus_a.execute()
+    focus_b.execute()
+    visible_a.execute()
+
+    assert [item[2] for item in failures] == ['B', 'A']
+    assert page._sources['artifact:A']['error'] == 'cannot read saved data'
+    assert 'A' not in page._preview_requested
+    assert page._workspace.active_key() == 'artifact:B'
+    assert page.select_artifact('A')
+    assert page.retry_preview('artifact:A')
+    assert commands[-1] is not visible_a and commands[-1]._artifact_id == 'A'
+    page.close()
+    page.deleteLater()
+
+
+def test_older_visible_completion_cannot_overwrite_newer_strict_completion(qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+
+    controller = failing_controller()
+    commands, failures = [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    controller.preview_context_failed.connect(lambda *args: failures.append(args))
+    controller.preview_artifact('L01', 'A', strict_generation=False)
+    controller.preview_artifact('L01', 'A', strict_generation=True)
+    commands[1].execute()
+    commands[0].execute()
+    assert failures == [('P', 'L01', 'A', 'cannot read saved data')]
+
+
+def test_comparison_artifact_survives_line_switch_and_other_artifact_deletion(qapp, monkeypatch):
+    from ui.controllers import project_controller as module
+
+    controller = failing_controller()
+    commands, received = [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    controller.comparison_artifact_preview_ready.connect(lambda *args: received.append(args))
+    controller.preview_comparison_artifact('P', 'L02', 'A', 'ref')
+    controller.invalidate_artifact_previews()
+    controller.invalidate_comparison_artifact_previews(
+        SimpleNamespace(kind='artifacts', project_id='P', line_id='L02', targets=('B',)))
+    commands[0].execute()
+    assert received == [('P', 'L02', 'A', 'ref', None, 'cannot read saved data')]
+
+
+@pytest.mark.parametrize('kind,targets', [('project', ()), ('lines', ('L02',)), ('artifacts', ('A',))])
+def test_deleted_comparison_target_invalidates_old_request_but_allows_new_one(
+        qapp, monkeypatch, kind, targets):
+    from ui.controllers import project_controller as module
+
+    controller = failing_controller()
+    commands, received = [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    controller.comparison_artifact_preview_ready.connect(lambda *args: received.append(args))
+    controller.preview_comparison_artifact('P', 'L02', 'A', 'old')
+    controller.invalidate_comparison_artifact_previews(
+        SimpleNamespace(kind=kind, project_id='P', line_id='L02', targets=targets))
+    controller.preview_comparison_artifact('P', 'L02', 'A', 'new')
+    commands[0].execute()
+    commands[1].execute()
+    assert received == [('P', 'L02', 'A', 'new', None, 'cannot read saved data')]
+
+
+@pytest.mark.parametrize('change', ['delete', 'project'])
+def test_queued_comparison_artifact_result_is_checked_again_on_gui_thread(qapp, change):
+    from threading import Thread
+
+    controller = failing_controller()
+    received = []
+    controller.comparison_artifact_preview_ready.connect(lambda *args: received.append(args))
+    command = _PreviewArtifactCommand(controller, 'P', 'L02', 'A', 0, False, reference_request='ref')
+    worker = Thread(target=command.execute)
+    worker.start()
+    worker.join()
+    assert received == []  # worker's signal is still queued to the GUI thread
+    if change == 'delete':
+        controller.invalidate_comparison_artifact_previews(
+            SimpleNamespace(kind='artifacts', project_id='P', line_id='L02', targets=('A',)))
+    else:
+        controller._project_context_generation += 1
+    qapp.processEvents()
+    assert received == []
+
+
+def test_comparison_artifact_without_backend_reports_failure(qapp):
+    controller = ProjectController()
+    controller._current = SimpleNamespace(project_id='P')
+    received = []
+    controller.comparison_artifact_preview_ready.connect(lambda *args: received.append(args))
+    controller.preview_comparison_artifact('P', 'L02', 'A', 'ref')
+    assert received and received[0][:4] == ('P', 'L02', 'A', 'ref')
+    assert received[0][4] is None and received[0][5]
+
+
+@pytest.mark.parametrize('artifact_id', ['', 'A'])
+def test_visible_preview_without_backend_leaves_retryable_error(qapp, artifact_id):
+    from ui.pages.processing_page import ProcessingPage
+    from tests.test_processing_workspace_flow import artifact
+
+    controller = ProjectController()
+    controller._current = SimpleNamespace(project_id='P')
+    page = ProcessingPage()
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.original_preview_requested.connect(lambda: controller.preview_line('L01'))
+    page.artifact_preview_requested.connect(
+        lambda aid: controller.preview_artifact('L01', aid, strict_generation=False))
+    controller.preview_context_failed.connect(page.set_preview_failure)
+    if artifact_id:
+        page.set_artifacts([artifact('A')])
+        assert page.select_artifact('A')
+        key = 'artifact:A'
+    else:
+        assert page.select_original()
+        key = 'original'
+    assert page._sources[key]['error'] == '后端尚未就绪'
+    assert (artifact_id or 'original') not in page._preview_requested
+    assert key not in page._workspace._pending
+    assert not page._workspace.group_widget().status.retry.isHidden()
+    page.close()
+    page.deleteLater()
+
+
+@pytest.mark.parametrize('kind,project_id,line_id,targets', [
+    ('spatial', 'P', '', ('spatial-1',)),
+    ('lines', 'P', '', ('L02',)),
+    ('artifacts', 'P', 'L01', ('B',)),
+    ('project', 'other', '', ('other',)),
+])
+def test_deleting_unrelated_resources_does_not_strand_bscan_requests(
+        qapp, monkeypatch, kind, project_id, line_id, targets):
+    from ui.controllers import permanent_delete_controller as delete_module
+    from ui.controllers import project_controller as project_module
+
+    controller = failing_controller()
+    controller._backend().maintenance = SimpleNamespace(deletion=object())
+    previews, deletions, failures = [], [], []
+    monkeypatch.setattr(project_module, 'run_command', lambda command, **_kwargs: previews.append(command))
+    monkeypatch.setattr(delete_module, 'run_command', lambda command, **_kwargs: deletions.append(command))
+    monkeypatch.setattr(controller, 'refresh_lines', lambda: None)
+    monkeypatch.setattr(controller, 'refresh_artifacts', lambda _line: None)
+    monkeypatch.setattr(controller, 'refresh_all_artifacts', lambda: None)
+    controller.preview_context_failed.connect(lambda *args: failures.append(args))
+    plan = SimpleNamespace(kind=kind, project_id=project_id, line_id=line_id, targets=targets)
+    request = {'generation': controller._project_context_generation, 'plan': plan, 'stage': 'preview'}
+    controller.deletion.pending = request
+
+    controller.preview_line('L01')
+    controller.preview_artifact('L01', 'A', strict_generation=False)
+    controller.deletion.confirm(plan, True)
+    assert len(deletions) == 1
+    for command in previews:
+        command.execute()
+    assert {(item[1], item[2]) for item in failures} == {('L01', ''), ('L01', 'A')}
+
+    previews.clear()
+    controller.preview_line('L01')
+    controller.preview_artifact('L01', 'A', strict_generation=False)
+    controller.deletion._deliver((request, 'execute', None, '', False))
+    for command in previews:
+        command.execute()
+    assert len(failures) == 4
+
+
+@pytest.mark.parametrize('kind,targets', [('lines', ('L01',)), ('project', ('P',))])
+def test_deleting_line_or_project_fences_queued_raw_and_artifact_previews(
+        qapp, monkeypatch, kind, targets):
+    from threading import Thread
+    from ui.controllers import project_controller as module
+
+    controller = failing_controller()
+    commands, failures = [], []
+    monkeypatch.setattr(module, 'run_command', lambda command, **_kwargs: commands.append(command))
+    controller.preview_context_failed.connect(lambda *args: failures.append(args))
+    controller.preview_line('L01')
+    controller.preview_artifact('L01', 'A', strict_generation=False)
+    for command in commands:
+        worker = Thread(target=command.execute)
+        worker.start()
+        worker.join()
+    assert failures == []
+    controller.invalidate_deleted_previews(
+        SimpleNamespace(kind=kind, project_id='P', line_id='', targets=targets))
+    qapp.processEvents()
+    assert failures == []
+
+
+def test_deleting_artifact_does_not_drop_same_id_on_other_lines(qapp):
+    import numpy as np
+    from core.gui_rendering import PreviewBundle
+    from ui.coordinator_project import ProjectChain
+    from ui.pages.processing_page import ProcessingPage
+
+    page = ProcessingPage()
+    page.set_project_context('P')
+    page.set_lines([SimpleNamespace(line_id=line, name=line) for line in ('L01', 'L02', 'L03')])
+    page.set_line_label('L01')
+    bundle = PreviewBundle(np.zeros((4, 4)), -1, 1, 4, 4)
+    page.set_original_bundle(bundle)
+    page._sources['artifact:A'] = dict(key='artifact:A', artifact_id='A', revision='1', bundle=bundle)
+    comparisons = page._comparison.sources
+    keys = {line: f'compare:{page._comparison.epoch}:{line}:artifact:A' for line in ('L02', 'L03')}
+    for line, key in keys.items():
+        comparisons[key] = dict(key=key, line_id=line, artifact_id='A', bundle=bundle, comparison=True)
+    page._sync_sources()
+    chain = ProjectChain(SimpleNamespace(current_project_id=lambda: 'P', page=lambda _name: page))
+    chain.on_preview_context_invalidated('other', 'L02', 'A')
+    assert keys['L02'] in comparisons
+    chain.on_preview_context_invalidated('P', 'L02', 'A')
+    assert page._sources['artifact:A']['bundle'] is bundle
+    assert keys['L02'] not in comparisons
+    assert comparisons[keys['L03']]['bundle'] is bundle
+    page.release_deleted_previews(SimpleNamespace(kind='artifacts', project_id='P',
+                                                   line_id='L02', targets=('A',)))
+    assert page._sources['artifact:A']['bundle'] is bundle
+    assert keys['L02'] not in comparisons
+    assert comparisons[keys['L03']]['bundle'] is bundle
+    page._preview_requested.add('A')
+    chain.on_preview_context_invalidated('P', 'L01', 'A')
+    assert 'artifact:A' not in page._sources
+    assert 'artifact:A' not in page._workspace._sources
+    assert 'A' not in page._preview_requested
+    assert comparisons[keys['L03']]['bundle'] is bundle
+    page.close()
+    page.deleteLater()
+    qapp.processEvents()
+
+
 def test_pipeline_completion_contains_job_identity_for_coordinator(qapp):
     from ui.coordinator_processing import ProcessingChain
     bridge = Bridge()

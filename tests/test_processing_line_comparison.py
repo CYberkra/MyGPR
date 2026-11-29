@@ -53,6 +53,13 @@ def requests(page):
     return records
 
 
+def deliver_catalog(page, line_id, artifacts, error=''):
+    manager = comparison(page)
+    token = manager.catalog_intents[line_id]['token']
+    manager.set_artifacts(page._project_id, line_id, token, artifacts, error)
+    return token
+
+
 def drop(page, line='L02', edge='right', group_id=None):
     manager = comparison(page)
     group = page._workspace.group_widget(group_id)
@@ -99,6 +106,18 @@ def test_repeat_drop_reuses_tab_and_center_adds_tab(page):
     assert len(page._workspace.views()) == 2
     assert len(page._workspace.tab_keys()) == 2
     assert page._line_id == 'L01'
+
+
+def test_repeat_drop_focuses_existing_reference_without_switching_input(page):
+    assert drop(page, 'L02')
+    workspace = page._workspace
+    reference, reference_group = workspace.active_key(), workspace._active_group
+    original_group = next(gid for gid in workspace.group_ids() if 'original' in workspace.tab_keys(gid))
+    workspace.open_source('original', original_group)
+    assert workspace._active_group != reference_group
+    assert drop(page, 'L02', edge='center', group_id=original_group)
+    assert workspace._active_group == reference_group and workspace.active_key() == reference
+    assert page._line_id == 'L01' and page._selected_source_key == 'original'
 
 
 def test_comparison_and_split_survive_switching_processing_line(page):
@@ -160,16 +179,39 @@ def test_error_is_owned_by_reference_retry_gets_a_new_request(page):
     pending = requests(page)
     assert drop(page)
     first = pending[-1]
-    key = page._workspace.active_key()
     manager.deliver(*first, None, '文件暂时不可读')
     assert '文件暂时不可读' in page._workspace.primary_view()._empty_overlay._hint_label.text()
     assert not page._sources['original'].get('error')
-    assert manager.retry(key)
+    retry_button = page._workspace.group_widget().status.retry
+    assert retry_button.isVisible()
+    retry_button.click()
     assert pending[-1] != first
     manager.deliver(*first, bundle(20), '')
     assert page._workspace.primary_view()._matrix is None
     manager.deliver(*pending[-1], bundle(2), '')
     assert np.all(page._workspace.primary_view()._matrix == 2)
+
+
+def test_comparison_artifact_error_retry_button_requests_new_preview(page):
+    manager = comparison(page)
+    pending = []
+    page.comparison_artifact_preview_requested.connect(lambda *args: pending.append(args))
+    assert drop(page)
+    deliver_catalog(page, 'L02', [artifact('A')])
+    artifact_key = next(key for key in manager.sources if key.endswith(':artifact:A'))
+    page._workspace.open_source(artifact_key)
+    first = pending[-1]
+    manager.deliver_artifact(*first, None, '文件暂时不可读')
+    retry_button = page._workspace.group_widget().status.retry
+    assert retry_button.isVisible()
+    retry_button.click()
+    assert len(pending) == 2 and pending[-1] != first
+    assert pending[-1][:3] == ('P', 'L02', 'A')
+    manager.deliver_artifact(*first, bundle(20), '')
+    assert page._workspace.primary_view()._matrix is None
+    manager.deliver_artifact(*pending[-1], bundle(2), '')
+    assert np.all(page._workspace.primary_view()._matrix == 2)
+    assert page._line_id == 'L01' and page._selected_source_key == 'original'
 
 
 def test_explicit_make_input_is_required_and_reference_run_is_disabled(page):
@@ -253,12 +295,13 @@ def test_run_finishing_does_not_steal_comparison_focus(page):
 def test_cross_line_drop_includes_raw_and_saved_processing_results(page):
     manager = comparison(page)
     assert drop(page, 'L02')
-    manager.set_artifacts('P', 'L02', [artifact('A')])
+    deliver_catalog(page, 'L02', [artifact('A')])
     keys = page._workspace.tab_keys()
     assert any(key.startswith('compare:') and key.endswith(':raw') for key in keys)
     assert any(key.startswith('compare:') and key.endswith(':artifact:A') for key in keys)
     source = next(source for key, source in manager.sources.items() if key.endswith(':artifact:A'))
     assert source['presentation'].tab_title
+    page._workspace.open_source(source['key'])
     token = manager.pending[source['key']]
     manager.deliver_artifact('P', 'L02', 'A', token, bundle(8), '')
     assert source['bundle'].matrix.max() == 8
@@ -271,18 +314,271 @@ def test_comparison_artifact_signal_preserves_project_line_and_object_payload(pa
     assert drop(page, 'L02')
     controller = ProjectController()
     controller.comparison_artifacts_ready.connect(manager.set_artifacts)
-    controller.comparison_artifacts_ready.emit('P', 'L02', [artifact('A')])
+    token = manager.catalog_intents['L02']['token']
+    controller.comparison_artifacts_ready.emit('P', 'L02', token, [artifact('A')], '')
     assert any(key.endswith(':artifact:A') for key in manager.sources)
-    controller.comparison_artifacts_ready.emit('Q', 'L02', [artifact('STALE')])
+    controller.comparison_artifacts_ready.emit('Q', 'L02', token, [artifact('STALE')], '')
     assert not any(key.endswith(':artifact:STALE') for key in manager.sources)
 
 
 def test_cross_line_artifact_can_become_processing_input(page):
     manager = comparison(page)
     assert drop(page, 'L02')
-    manager.set_artifacts('P', 'L02', [artifact('A')])
+    deliver_catalog(page, 'L02', [artifact('A')])
     key = next(key for key in manager.sources if key.endswith(':artifact:A'))
     focused = []
     page.artifact_focus_requested.connect(lambda *args: focused.append(args))
     assert manager.make_input(key)
     assert focused == [('L02', 'A')]
+
+
+def test_late_catalog_after_anchor_close_does_not_reopen_or_steal_focus(page):
+    manager = comparison(page)
+    assert drop(page)
+    token = manager.catalog_intents['L02']['token']
+    raw = page._workspace.active_key()
+    assert page._workspace.close_tab(raw)
+    before = (page._workspace._active_group, page._workspace.active_key(), page._selected_source_key)
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert not any(key.endswith(':artifact:A') for key in manager.sources)
+    assert (page._workspace._active_group, page._workspace.active_key(), page._selected_source_key) == before
+
+
+def test_catalog_follows_moved_anchor_without_changing_current_view(page):
+    manager = comparison(page)
+    assert drop(page)
+    workspace = page._workspace
+    raw, origin = workspace.active_key(), workspace._active_group
+    token = manager.catalog_intents['L02']['token']
+    assert workspace.add_source('original', origin, activate=False)
+    moved = workspace.split_source(raw, 'bottom', origin)
+    assert moved and moved != origin
+    workspace.open_source('original', origin)
+    before = (workspace._active_group, workspace.active_key(), page._selected_source_key)
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert any(key.endswith(':artifact:A') for key in workspace.tab_keys(moved))
+    assert workspace._group(moved).current_key() == raw
+    assert (workspace._active_group, workspace.active_key(), page._selected_source_key) == before
+
+
+def test_catalog_does_not_reopen_cached_artifact_closed_before_response(page):
+    manager = comparison(page)
+    assert drop(page)
+    deliver_catalog(page, 'L02', [artifact('A')])
+    workspace = page._workspace
+    raw, gid = workspace.active_key(), workspace._active_group
+    key = next(key for key in manager.sources if key.endswith(':artifact:A'))
+    assert drop(page, 'L02')
+    token = manager.catalog_intents['L02']['token']
+    assert workspace.close_tab(key, gid)
+    manager.set_artifacts('P', 'L02', token, [artifact('A'), artifact('B')], '')
+    assert key not in workspace.tab_keys(gid)
+    assert any(key.endswith(':artifact:B') for key in workspace.tab_keys(gid))
+    assert workspace.active_key() == raw
+
+
+def test_catalog_does_not_reopen_cached_artifact_moved_to_another_group(page):
+    manager = comparison(page)
+    assert drop(page)
+    deliver_catalog(page, 'L02', [artifact('A')])
+    workspace = page._workspace
+    raw, origin = workspace.active_key(), workspace._active_group
+    key = next(key for key in manager.sources if key.endswith(':artifact:A'))
+    assert drop(page, 'L02')
+    token = manager.catalog_intents['L02']['token']
+    target = workspace.split_source(raw, 'right', origin, copy=True)
+    assert workspace.move_source(key, target, origin)
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert key not in workspace.tab_keys(origin)
+    assert key in workspace.tab_keys(target)
+
+
+def test_closing_cached_artifact_after_anchor_moves_does_not_reopen(page):
+    manager = comparison(page)
+    assert drop(page)
+    deliver_catalog(page, 'L02', [artifact('A')])
+    workspace = page._workspace
+    raw, origin = workspace.active_key(), workspace._active_group
+    key = next(key for key in manager.sources if key.endswith(':artifact:A'))
+    assert drop(page, 'L02')
+    token = manager.catalog_intents['L02']['token']
+    target = workspace.split_source(raw, 'right', origin)
+    assert target != origin
+    assert workspace.close_tab(key, origin)
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert key not in workspace.tab_keys(target)
+
+
+def test_copied_anchor_close_only_cancels_intent_for_that_instance(page):
+    manager = comparison(page)
+    assert drop(page)
+    workspace = page._workspace
+    raw, original_group = workspace.active_key(), workspace._active_group
+    token = manager.catalog_intents['L02']['token']
+    copied_group = workspace.split_source(raw, 'right', original_group, copy=True)
+    assert copied_group != original_group
+    assert workspace.close_tab(raw, copied_group)
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert any(key.endswith(':artifact:A') for key in workspace.tab_keys(original_group))
+
+
+def test_moving_anchor_into_existing_copy_transfers_catalog_intent(page):
+    manager = comparison(page)
+    assert drop(page)
+    workspace = page._workspace
+    raw, origin = workspace.active_key(), workspace._active_group
+    token = manager.catalog_intents['L02']['token']
+    copy = workspace.split_source(raw, 'right', origin, copy=True)
+    survivor = workspace.tab_instance(raw, copy)
+    assert workspace.move_source(raw, copy, origin)
+    assert manager.catalog_intents['L02']['anchor'] == survivor
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert any(key.endswith(':artifact:A') for key in workspace.tab_keys(copy))
+    assert workspace._active_group == copy and workspace.active_key() == raw
+
+
+def test_closing_failed_catalog_anchor_clears_remaining_copy_tooltip(page):
+    manager = comparison(page)
+    assert drop(page)
+    workspace = page._workspace
+    raw, origin = workspace.active_key(), workspace._active_group
+    deliver_catalog(page, 'L02', [], '读取失败')
+    copy = workspace.split_source(raw, 'right', origin, copy=True)
+    assert workspace.close_tab(raw, origin)
+    tabs = workspace.tab_bar(copy)
+    assert '读取失败' not in tabs.tabToolTip(tabs.currentIndex())
+    assert 'L02' not in manager.catalog_errors
+    menu = workspace.create_context_menu(copy, raw)
+    assert not any(action.data() == 'retry-catalog' for action in menu.actions())
+
+
+def test_moved_anchor_closed_with_copy_remaining_cancels_only_its_intent(page):
+    manager = comparison(page)
+    assert drop(page)
+    workspace = page._workspace
+    raw, origin = workspace.active_key(), workspace._active_group
+    token = manager.catalog_intents['L02']['token']
+    copied = workspace.split_source(raw, 'right', origin, copy=True)
+    assert workspace.add_source('original', origin, activate=False)
+    moved = workspace.split_source(raw, 'bottom', origin)
+    assert moved not in (origin, copied)
+    assert workspace.close_tab(raw, moved)
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert raw in workspace.tab_keys(copied)
+    assert not any(key.endswith(':artifact:A') for key in manager.sources)
+
+
+def test_catalog_new_revision_invalidates_old_artifact_preview(page):
+    manager = comparison(page)
+    pending = []
+    page.comparison_artifact_preview_requested.connect(lambda *args: pending.append(args))
+    assert drop(page)
+    first = artifact('A')
+    first.sha256 = 'revision-1'
+    deliver_catalog(page, 'L02', [first])
+    key = next(key for key in manager.sources if key.endswith(':artifact:A'))
+    page._workspace.open_source(key)
+    old_preview = pending[-1]
+    manager.deliver_artifact(*old_preview, bundle(2), '')
+    assert drop(page)
+    updated = artifact('A')
+    updated.sha256 = 'revision-2'
+    deliver_catalog(page, 'L02', [updated])
+    assert manager.sources[key]['revision'] == 'revision-2'
+    page._workspace.open_source(key)
+    assert len(pending) >= 2 and pending[-1] != old_preview
+    manager.deliver_artifact(*old_preview, bundle(20), '')
+    assert manager.sources[key]['bundle'] is None
+    manager.deliver_artifact(*pending[-1], bundle(3), '')
+    assert np.all(manager.sources[key]['bundle'].matrix == 3)
+
+
+def test_catalog_unknown_revision_reloads_existing_preview(page):
+    manager = comparison(page)
+    pending = []
+    page.comparison_artifact_preview_requested.connect(lambda *args: pending.append(args))
+    assert drop(page)
+    deliver_catalog(page, 'L02', [artifact('A')])
+    key = next(key for key in manager.sources if key.endswith(':artifact:A'))
+    page._workspace.open_source(key)
+    first = pending[-1]
+    manager.deliver_artifact(*first, bundle(2), '')
+    assert drop(page)
+    deliver_catalog(page, 'L02', [artifact('A')])
+    assert manager.sources[key]['bundle'] is None
+    page._workspace.open_source(key)
+    assert pending[-1] != first
+
+
+def test_catalog_failure_retry_rejects_stale_error_and_success(page):
+    manager = comparison(page)
+    calls = []
+    page.comparison_artifacts_requested.connect(lambda *args: calls.append(args))
+    assert drop(page)
+    old = calls[-1]
+    manager.set_artifacts(*old, [], '读取失败')
+    raw = page._workspace.active_key()
+    assert '读取失败' in manager.sources[raw]['tooltip']
+    menu = page._workspace.create_context_menu(key=raw)
+    retry = next(action for action in menu.actions() if action.data() == 'retry-catalog')
+    retry.trigger()
+    new = calls[-1]
+    assert new != old
+    manager.set_artifacts(*old, [artifact('STALE')], '')
+    manager.set_artifacts(*old, [], '旧错误')
+    assert 'L02' not in manager.catalog_errors
+    assert not any(key.endswith(':artifact:STALE') for key in manager.sources)
+    manager.set_artifacts(*new, [artifact('A')], '')
+    assert any(key.endswith(':artifact:A') for key in manager.sources)
+
+
+@pytest.mark.parametrize('kind', ['project', 'lines', 'artifacts'])
+def test_catalog_invalidated_when_resource_deleted_before_listing(page, kind):
+    manager = comparison(page)
+    assert drop(page)
+    token = manager.catalog_intents['L02']['token']
+    plan = SimpleNamespace(project_id='P', kind=kind, line_id='L02',
+                           targets=('L02',) if kind == 'lines' else ('A',))
+    manager.invalidate_deleted(plan)
+    manager.set_artifacts('P', 'L02', token, [artifact('A')], '')
+    assert not any(key.endswith(':artifact:A') for key in manager.sources)
+
+
+def test_catalog_reimport_and_reopen_same_project_reject_old_tokens(page):
+    manager = comparison(page)
+    assert drop(page)
+    old = manager.catalog_intents['L02']['token']
+    manager.invalidate_line('L02')
+    assert drop(page)
+    new = manager.catalog_intents['L02']['token']
+    manager.set_artifacts('P', 'L02', old, [artifact('STALE')], '')
+    assert not any(key.endswith(':artifact:STALE') for key in manager.sources)
+    page.set_project_context('Q')
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle(1))
+    assert drop(page)
+    manager.set_artifacts('P', 'L02', new, [artifact('STALE')], '')
+    assert not any(key.endswith(':artifact:STALE') for key in manager.sources)
+
+
+def test_line_refresh_restarts_pending_catalog_and_keeps_dismissals(page):
+    manager = comparison(page)
+    listings = []
+    page.comparison_artifacts_requested.connect(lambda *args: listings.append(args))
+    assert drop(page, 'L02')
+    deliver_catalog(page, 'L02', [artifact('A')])
+    raw, gid = page._workspace.active_key(), page._workspace._active_group
+    key = next(key for key in manager.sources if key.endswith(':artifact:A'))
+    assert drop(page, 'L02')
+    old = listings[-1]
+    assert page._workspace.close_tab(key, gid)
+    page.refresh_line_previews('L02')
+    new = listings[-1]
+    assert new != old and new[:2] == old[:2]
+    manager.set_artifacts(*old, [artifact('STALE')], '')
+    assert not any(key.endswith(':artifact:STALE') for key in manager.sources)
+    manager.set_artifacts(*new, [artifact('A'), artifact('B')], '')
+    assert key not in page._workspace.tab_keys(gid)
+    assert any(key.endswith(':artifact:B') for key in page._workspace.tab_keys(gid))
+    assert page._workspace.active_key() == raw

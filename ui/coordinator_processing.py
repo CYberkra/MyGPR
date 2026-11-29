@@ -147,6 +147,11 @@ class ProcessingChain:
         # ---------------- 项目控制器：深度切片回包（代数门卫在本链）
         pc = co.project_controller
         if pc is not None:
+            if (hasattr(pc, 'artifact_catalog_failed') and hasattr(pc, 'refresh_artifacts')
+                    and hasattr(processing, 'set_artifact_catalog_failure')
+                    and hasattr(processing, 'artifact_catalog_retry_requested')):
+                pc.artifact_catalog_failed.connect(processing.set_artifact_catalog_failure)
+                processing.artifact_catalog_retry_requested.connect(pc.refresh_artifacts)
             if hasattr(processing, 'comparison_preview_requested') and hasattr(pc, 'preview_comparison_line'):
                 processing.comparison_preview_requested.connect(pc.preview_comparison_line)
                 pc.comparison_preview_ready.connect(processing.set_comparison_preview)

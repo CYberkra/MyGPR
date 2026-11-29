@@ -324,6 +324,7 @@ class BScanViewInteractionMixin:
         self._crosshair_on = bool(checked)
         if not self._crosshair_on:
             self._hide_crosshair()
+            self.sig_link_context_changed.emit()
 
     def set_display_mode(self, mode) -> None:
         """切换灰度/变面积/波形叠加三态；模式切换时重置视野（用户主动切换）。"""

@@ -212,30 +212,33 @@ class ProcessingSteps:
         self._sync_step_tools()
 
     def set_artifacts(self, artifacts):
+        self._clear_artifact_catalog_failure()
         self._stash_draft()
+        self._artifacts_loaded = True
         self._artifacts_by_id = {str(a.artifact_id): a for a in artifacts or [] if getattr(a, 'artifact_id', '')}
         raw = self._sources.get('original')
         old = self._sources
         self._sources = {'original': raw} if raw else {}
+        changed_sources = []
         for aid, art in self._artifacts_by_id.items():
             key = 'artifact:' + aid
             presentation = describe_artifact(art, self._artifacts_by_id)
             revision = str(getattr(art, 'sha256', '') or '')
             previous = old.get(key, {})
-            changed = bool(previous and previous.get('revision', '') != revision)
+            changed = bool(previous and (not revision or previous.get('revision', '') != revision))
             self._sources[key] = {'key': key, 'title': presentation.tab_title,
                                   'tooltip': presentation.tooltip, 'artifact_id': aid,
                                   'presentation': presentation,
                                   'revision': revision,
                                   'bundle': None if changed else previous.get('bundle')}
             if changed:
+                changed_sources.append(key)
                 self._preview_requested.discard(aid)
-                self._sources[key]['error'] = '数据修订已变化，重新加载预览'
+                self._sources[key]['error'] = ('数据修订已变化，重新加载预览' if revision
+                                               else '无法确认数据修订，重新加载预览')
             elif previous.get('error'):
                 self._sources[key]['error'] = previous['error']
         self._sync_sources()
-        changed_sources = [key for key in self._sources
-                           if old.get(key) and old[key].get('revision', '') != self._sources[key].get('revision', '')]
         for key in changed_sources:
             self._sources[key].pop('error', None)
         if changed_sources:
@@ -301,12 +304,16 @@ class ProcessingSteps:
     def _open_tree_item(self, item, _column):
         key = item.data(0, Qt.ItemDataRole.UserRole)
         if key:
+            self._pending_layout = None
+            self._pending_layout_comparison = False
             self._workspace.open_source(str(key))
 
     def select_artifact(self, artifact_id):
         key = 'artifact:' + str(artifact_id)
         if key not in self._sources:
             return False
+        self._pending_layout = None
+        self._pending_layout_comparison = False
         self._workspace.open_source(key)
         return True
 
@@ -318,6 +325,7 @@ class ProcessingSteps:
             return False
         # An explicit open overrides a saved empty layout, even before I/O finishes.
         self._pending_layout = None
+        self._pending_layout_comparison = False
         self._raw_opened = True
         if 'original' not in self._sources:
             self._sources['original'] = dict(key='original', title='原始输入',

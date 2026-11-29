@@ -47,6 +47,63 @@ def action(menu, command):
     return next(a for a in menu.actions() if a.data() == command)
 
 
+def test_tab_instances_survive_moves_and_close_independently(workspace):
+    workspace.set_sources(sources('raw', 'A'))
+    workspace.open_source('raw')
+    first = workspace.group_ids()[0]
+    original = workspace.tab_instance('raw', first)
+    second = workspace.split_source('raw', 'right', first, copy=True)
+    duplicate = workspace.tab_instance('raw', second)
+    assert original and duplicate and original != duplicate
+    workspace.open_source('A', first)
+    third = workspace.split_source('A', 'bottom', first)
+    assert workspace.move_source('raw', third, first)
+    assert workspace.locate_tab_instance(original) == ('raw', third)
+    closed = []
+    workspace.tab_instance_closed.connect(lambda *args: closed.append(args))
+    assert workspace.close_tab('raw', third)
+    assert closed == [(original, 'raw', third)]
+    assert workspace.locate_tab_instance(duplicate) == ('raw', second)
+
+
+def test_background_add_keeps_active_group_and_its_tab(workspace):
+    workspace.set_sources(sources('raw', 'A', 'B'))
+    workspace.open_source('raw')
+    first = workspace.group_ids()[0]
+    workspace.open_source('A')
+    second = workspace.split_source('A', 'right')
+    assert workspace.add_source('B', first, activate=False)
+    assert workspace.active_key() == 'A'
+    assert workspace.group_widget(first).current_key() == 'raw'
+    assert workspace.group_widget(second).current_key() == 'A'
+    assert 'B' in workspace.tab_keys(first)
+
+
+def test_keyboard_cycle_notifies_user_selection(workspace):
+    workspace.set_sources(sources('raw', 'A'))
+    workspace.open_source('raw')
+    workspace.open_source('A')
+    selected = []
+    workspace.source_activated_by_user.connect(selected.append)
+    workspace.tab_bar().setFocus()
+    QTest.keyClick(workspace.tab_bar(), Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
+    assert workspace.active_key() == 'raw'
+    assert selected == ['raw']
+
+
+def test_arrow_key_notifies_user_selection_without_programmatic_activation(workspace):
+    workspace.set_sources(sources('raw', 'A'))
+    workspace.open_source('raw')
+    workspace.open_source('A')
+    selected = []
+    workspace.source_activated_by_user.connect(selected.append)
+    workspace.tab_bar().setCurrentIndex(0)
+    assert selected == []
+    QTest.keyClick(workspace.tab_bar(), Qt.Key.Key_Right)
+    assert workspace.active_key() == 'A'
+    assert selected == ['A']
+
+
 def test_close_button_preserves_native_close_signal_and_source_after_reorder(workspace):
     workspace.set_sources(sources('raw', 'A', 'B'))
     for key in ('raw', 'A', 'B'):

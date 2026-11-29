@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 import json
 
-from PyQt6.QtCore import QEasingCurve, Qt, QVariantAnimation, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QDialog, QHBoxLayout, QScrollArea, QSplitter,
@@ -23,6 +23,8 @@ from ui.motion import animate_progress, animations_enabled
 from ui.page_scaffold import make_form_row, refill_combo
 from ui.widgets import PipelineList, clear_invalid
 from ui.widgets.bscan_workspace import BScanWorkspace
+from ui.widgets.bscan_layout_snapshot import persistent_layout
+from ui.widgets.bscan_layout_merge import merge_line_layout
 from ui.widgets.collapsible_card import make_collapsible_card
 from ui.widgets.object_context_menu import ObjectMenuBinding
 from ui.widgets.elided_caption import ElidedCaptionLabel
@@ -47,6 +49,7 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
     autotune_requested = pyqtSignal(str, dict, str)
     line_changed = pyqtSignal(str)
     artifact_preview_requested = pyqtSignal(str)
+    artifact_catalog_retry_requested = pyqtSignal(str)
     original_preview_requested = pyqtSignal()
     artifact_delete_requested = pyqtSignal(str, list)
     artifact_focus_requested = pyqtSignal(str, str)
@@ -54,12 +57,13 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
     bscan_view_created = pyqtSignal(object)
     input_activated = pyqtSignal(str, str)
     comparison_preview_requested = pyqtSignal(str, str, str)
-    comparison_artifacts_requested = pyqtSignal(str, str)
+    comparison_artifacts_requested = pyqtSignal(str, str, str)
     comparison_artifact_preview_requested = pyqtSignal(str, str, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._methods, self._methods_by_id, self._artifacts_by_id = [], {}, {}
+        self._artifacts_loaded = False
         self._lines = []
         self._sources = {}
         self._drafts, self._draft_backups, self._layouts = {}, {}, {}
@@ -78,10 +82,15 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._autotune_result = None
         self._autotune_pending_request = None
         self._sm, self._job_id, self._pending_layout = None, '', None
+        self._pending_layout_comparison = False
         self._tools_width_animation = None
         self._tools_expanded_width = 300
         self._build_ui()
         self._comparison = LineComparison(self)
+        self._layout_save_timer = QTimer(self)
+        self._layout_save_timer.setSingleShot(True)
+        self._layout_save_timer.setInterval(150)
+        self._layout_save_timer.timeout.connect(self._save_session)
         self._connect_internal()
         self._refresh_ui()
         self.apply_theme(isDarkTheme())
@@ -222,6 +231,18 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._draft_revision_hint = CaptionLabel('', center)
         self._draft_revision_hint.setWordWrap(True)
         main.addWidget(self._draft_revision_hint)
+        self._catalog_error_row = QWidget(center)
+        catalog_error_layout = QHBoxLayout(self._catalog_error_row)
+        catalog_error_layout.setContentsMargins(0, 0, 0, 0)
+        self._catalog_error_label = CaptionLabel('', self._catalog_error_row)
+        self._catalog_error_label.setWordWrap(True)
+        self._catalog_error_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._catalog_retry_button = PushButton('重试成果列表', self._catalog_error_row)
+        self._catalog_retry_button.clicked.connect(self._retry_artifact_catalog)
+        catalog_error_layout.addWidget(self._catalog_error_label, 1)
+        catalog_error_layout.addWidget(self._catalog_retry_button)
+        self._catalog_error_row.hide()
+        main.addWidget(self._catalog_error_row)
         self._workspace = BScanWorkspace(center)
         self._bscan_container = self._workspace
         main.addWidget(self._workspace, 1)
@@ -275,6 +296,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._save_intermediates_check.toggled.connect(self._invalidate_estimate)
         self._cancel_btn.clicked.connect(self.cancel_requested)
         self._workspace.active_changed.connect(self._activate_source)
+        self._workspace.user_layout_interaction.connect(self._cancel_pending_layout)
+        self._workspace.layout_changed.connect(self._schedule_layout_save)
         self._workspace.selection_step_allowed = self._selection_step_allowed
         self._workspace.selection_step_requested.connect(self._selection_to_step)
         self._workspace.source_activated_by_user.connect(self._activate_comparison_source)
@@ -346,7 +369,6 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
             self._selected_revision = revision
             if key:
                 self._source_selected_this_line = True
-                self._pending_layout = None  # an explicit selection supersedes session restoration
             self._activation_epoch += 1
             self._reset_step_tools()
             draft = self._drafts.get(self._draft_key(), {})
@@ -362,8 +384,15 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self.input_activated.emit(self._line_id if self._selected_source_key else '', self._input_artifact_id())
 
     def _activate_comparison_source(self, key):
+        # Only an explicit tab action supersedes a pending layout restore.
+        self._cancel_pending_layout()
         if self._comparison.owns(str(key or '')):
             self._comparison.make_input(str(key))
+        self._save_session()
+
+    def _cancel_pending_layout(self):
+        self._pending_layout = None
+        self._pending_layout_comparison = False
 
     def _refresh_ui(self):
         source = self._sources.get(self._selected_source_key)
@@ -410,6 +439,7 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         line_id = str(line_id or '')
         if not line_id or not self._project_id:
             return
+        resume_catalog = self._comparison.suspend_catalog_for_refresh(line_id)
         keys = []
         if line_id == self._line_id:
             self._close_gain_previews()
@@ -426,6 +456,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._sync_sources()
         for key in keys:
             self._request_preview(key)
+        if resume_catalog:
+            self._comparison.resume_catalog_after_refresh(line_id)
 
     def set_comparison_preview(self, project_id, line_id, token, bundle, error):
         self._comparison.deliver(project_id, line_id, token, bundle, error)
@@ -491,7 +523,11 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
             self._workspace.open_source('original')
 
     def retry_preview(self, key):
-        source = self._sources.get(str(key))
+        key = str(key)
+        if self._comparison.owns(key):
+            source = self._comparison.sources[key]
+            return self._comparison.retry(key) if source.get('error') else False
+        source = self._sources.get(key)
         if not source or not source.get('error'):
             return False
         source.pop('error', None)
@@ -500,6 +536,25 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._request_preview(key)  # also works for an inactive source, without activation
         self._refresh_ui()
         return True
+
+    def set_artifact_catalog_failure(self, project_id, line_id, message):
+        if (str(project_id), str(line_id)) != (self._project_id, self._line_id):
+            return
+        self._catalog_error_label.setText('成果列表加载失败：' + str(message or '未知错误'))
+        self._catalog_retry_button.setEnabled(True)
+        self._catalog_error_row.show()
+
+    def _retry_artifact_catalog(self):
+        if not self._project_id or not self._line_id:
+            return
+        self._catalog_error_label.setText('正在重新加载成果列表…')
+        self._catalog_retry_button.setEnabled(False)
+        self.artifact_catalog_retry_requested.emit(self._line_id)
+
+    def _clear_artifact_catalog_failure(self):
+        self._catalog_error_row.hide()
+        self._catalog_error_label.clear()
+        self._catalog_retry_button.setEnabled(True)
 
     def _request_preview(self, key):
         if self._suspend:
@@ -519,20 +574,39 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
     def close_artifact_tab(self, artifact_id):
         self._workspace.forget_source('artifact:' + str(artifact_id))
 
+    def forget_artifact_preview(self, line_id, artifact_id):
+        """Forget every view of one deleted artifact in its own line."""
+        line_id, artifact_id = str(line_id), str(artifact_id)
+        if line_id == self._line_id:
+            self._sources.pop('artifact:' + artifact_id, None)
+            self._artifacts_by_id.pop(artifact_id, None)
+            self._preview_requested.discard(artifact_id)
+            self.close_artifact_tab(artifact_id)
+        self._comparison.invalidate_line(line_id)
+        for key, source in list(self._comparison.sources.items()):
+            if source.get('line_id') == line_id and source.get('artifact_id') == artifact_id:
+                self._comparison.sources.pop(key)
+                self._comparison.pending.pop(key, None)
+                self._workspace.forget_source(key)
+        self._sync_sources()
+
     def release_deleted_previews(self, plan):
         """Drop mmap/array references before the deletion worker touches files."""
+        self._comparison.invalidate_deleted(plan)
         victims = []
         for key, source in list(self._sources.items()):
             affected = (plan.kind == 'project' or
                         (plan.kind == 'lines' and self._line_id in plan.targets) or
-                        (plan.kind == 'artifacts' and source.get('artifact_id') in plan.targets))
+                        (plan.kind == 'artifacts' and self._line_id == plan.line_id
+                         and source.get('artifact_id') in plan.targets))
             if affected:
                 source['bundle'] = None
                 victims.append(key)
         for key, source in list(self._comparison.sources.items()):
             affected = (plan.kind == 'project' or
                         (plan.kind == 'lines' and source.get('line_id') in plan.targets) or
-                        (plan.kind == 'artifacts' and source.get('artifact_id') in plan.targets))
+                        (plan.kind == 'artifacts' and source.get('line_id') == plan.line_id
+                         and source.get('artifact_id') in plan.targets))
             if affected:
                 self._comparison.sources.pop(key)
                 self._comparison.pending.pop(key, None)
@@ -581,8 +655,10 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._reset_step_tools()
         self._stash_draft()
         self._save_session()
+        self._clear_artifact_catalog_failure()
         self._suspend = True
         self._sources, self._artifacts_by_id = {}, {}
+        self._artifacts_loaded = False
         comparing = self._comparison.has_open()
         if comparing and line_id:
             self._sources['original'] = dict(key='original', title='原始输入',
@@ -596,7 +672,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
         self._raw_opened = False
         self._source_selected_this_line = False
         self._activation_epoch += 1
-        self._pending_layout = None if comparing else self._layouts.get((self._project_id, self._line_id))
+        self._pending_layout = self._layouts.get((self._project_id, self._line_id))
+        self._pending_layout_comparison = bool(comparing and self._pending_layout)
         self._suspend = False
         self._render_trees()
         if comparing and line_id:
@@ -653,6 +730,8 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
             self._tools_width_animation.deleteLater()
             self._tools_width_animation = None
             self._finish_tools_width(self._tools_btn.isChecked(), max(1, sum(self._body.sizes())))
+        self._layout_save_timer.stop()
+        self._save_session()
         super().hideEvent(event)
 
     def _on_run_clicked(self):
@@ -912,12 +991,17 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
     def _save_session(self):
         if self._suspend or not self._line_id:
             return
-        if not self._comparison.has_open():
-            self._layouts[(self._project_id, self._line_id)] = self._workspace.save_layout()
+        if self._pending_layout is None:
+            self._layouts[(self._project_id, self._line_id)] = persistent_layout(
+                self._workspace.save_layout(), set(self._sources))
         if self._sm is not None:
             self._sm.set('processing_workspace_sessions', {
                 'drafts': [{'key': list(k), 'value': v} for k, v in self._drafts.items()],
                 'layouts': [{'key': list(k), 'value': v} for k, v in self._layouts.items()]})
+
+    def _schedule_layout_save(self):
+        if not self._suspend and self._pending_layout is None:
+            self._layout_save_timer.start()
 
     def _restore_workspace(self):
         if self._pending_layout:
@@ -926,11 +1010,18 @@ class ProcessingPage(ProcessingGainPreview, ProcessingChainView, ProcessingSteps
             serialized = json.dumps(wanted, ensure_ascii=False)
             if 'original' in serialized and 'original' not in self._sources:
                 return
-            if 'artifact:' in serialized and not self._artifacts_by_id:
+            if 'artifact:' in serialized and not self._artifacts_loaded:
                 return
             self._pending_layout = None
             self._raw_opened = True  # even an intentionally empty saved layout is authoritative
-            self._workspace.restore_layout(wanted)
+            if self._pending_layout_comparison and self._comparison.has_open():
+                restored = merge_line_layout(self._workspace, wanted, set(self._sources),
+                                             set(self._comparison.sources))
+            else:
+                restored = self._workspace.restore_layout(wanted)
+            self._pending_layout_comparison = False
+            if restored:
+                self._activate_source(self._workspace.active_key())
 
 
     def set_progress(self, completed: int, total: int, message: str) -> None:

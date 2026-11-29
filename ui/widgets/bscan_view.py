@@ -92,6 +92,7 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
     # 用户手动切换轴单位时发射（'trace'/'distance'、'sample'/'elevation'）
     sig_x_axis_changed = pyqtSignal(str)
     sig_y_axis_changed = pyqtSignal(str)
+    sig_link_context_changed = pyqtSignal()
     # 用户手动改色阶（低/高百分位）时发射，供宿主写回设置
     sig_levels_changed = pyqtSignal(float, float)
     # 用户手动切换色标显隐时发射，供宿主写回设置
