@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 pytest.importorskip('PyQt6')
-from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -234,6 +234,118 @@ def test_explicit_make_input_is_required_and_reference_run_is_disabled(page):
     assert manager.make_input(key)
     assert page._line_id == 'L02'
     assert page._selected_source_key == 'original'
+
+
+@pytest.mark.parametrize('drop_succeeds', [False, True])
+def test_dragging_comparison_tab_does_not_select_it_as_input(page, qapp, monkeypatch, drop_succeeds):
+    from ui.widgets import bscan_source_tabs
+
+    assert drop(page)
+    workspace = page._workspace
+    source_group = workspace._active_group
+    target_group = next(gid for gid in workspace.group_ids() if gid != source_group)
+    bar = workspace.tab_bar(source_group)
+    target = workspace.tab_bar(target_group)
+    key = workspace.active_key()
+    selected = []
+    page.line_changed.connect(selected.append)
+    page.line_changed.connect(page.set_line_label)
+
+    class Drag:
+        def __init__(self, parent):
+            pass
+
+        def setMimeData(self, mime):
+            self.mime = mime
+
+        def setPixmap(self, pixmap):
+            pass
+
+        def exec(self, action):
+            assert page._line_id == 'L01' and page._selected_source_key == 'original'
+            if drop_succeeds:
+                point = QPoint(2, target.height() // 2)
+                enter = QDragEnterEvent(point, Qt.DropAction.MoveAction, self.mime,
+                                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(target, enter)
+                event = QDropEvent(QPointF(point), Qt.DropAction.MoveAction, self.mime,
+                                   Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+                QApplication.sendEvent(target, event)
+                assert enter.isAccepted() and event.isAccepted()
+                return Qt.DropAction.MoveAction
+            return Qt.DropAction.IgnoreAction
+
+    monkeypatch.setattr(bscan_source_tabs, 'QDrag', Drag)
+    point = bar.tabRect(bar.currentIndex()).center()
+    QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=point)
+    assert selected == [] and page._line_id == 'L01'
+    moved = QPointF(point.x() - 40, point.y())
+    event = QMouseEvent(QEvent.Type.MouseMove, moved, Qt.MouseButton.NoButton,
+                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(bar, event)
+    if not drop_succeeds:
+        QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=point)
+    qapp.processEvents()
+    assert selected == []
+    assert page._line_id == 'L01' and page._selected_source_key == 'original'
+    assert key in workspace.tab_keys(target_group if drop_succeeds else source_group)
+
+
+def test_clicking_comparison_tab_still_selects_it_as_input(page):
+    assert drop(page)
+    page.line_changed.connect(page.set_line_label)
+    bar = page._workspace.tab_bar()
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(bar.currentIndex()).center())
+    assert page._line_id == 'L02' and page._selected_source_key == 'original'
+
+
+def test_dragging_inactive_result_preserves_input_but_click_selects_it(page, monkeypatch):
+    from ui.widgets import bscan_source_tabs
+
+    page.set_artifacts([artifact('A'), artifact('B')])
+    page.select_artifact('A')
+    page.set_artifact_bundle('A', bundle(2))
+    page.select_artifact('B')
+    page.set_artifact_bundle('B', bundle(3))
+    page.select_artifact('A')
+    workspace = page._workspace
+    bar = workspace.tab_bar()
+    index = workspace.tab_keys().index('artifact:B')
+    point = bar.tabRect(index).center()
+    drags = []
+
+    class Drag:
+        def __init__(self, parent):
+            pass
+
+        def setMimeData(self, mime):
+            pass
+
+        def setPixmap(self, pixmap):
+            pass
+
+        def exec(self, action):
+            drags.append(True)
+            assert page._selected_source_key == 'artifact:A'
+            return Qt.DropAction.IgnoreAction
+
+    monkeypatch.setattr(bscan_source_tabs, 'QDrag', Drag)
+    QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=point)
+    assert page._selected_source_key == 'artifact:A'
+    # A preview or catalog update may synchronize the workspace mid-gesture.
+    page._sync_sources()
+    assert page._selected_source_key == 'artifact:A'
+    assert workspace.active_key() == 'artifact:A'
+    moved = QPointF(point.x() + 40, point.y())
+    event = QMouseEvent(QEvent.Type.MouseMove, moved, Qt.MouseButton.NoButton,
+                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(bar, event)
+    QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=point)
+    assert drags == [True] and page._selected_source_key == 'artifact:A'
+    assert workspace.active_key() == 'artifact:A'
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=point)
+    assert page._selected_source_key == 'artifact:B'
+    assert workspace.active_key() == 'artifact:B'
 
 
 def test_foreign_or_malformed_line_mime_is_rejected(page):

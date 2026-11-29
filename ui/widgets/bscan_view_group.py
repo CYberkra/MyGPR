@@ -69,8 +69,9 @@ class _ViewGroup(QWidget):
         self.hint_animation.finished.connect(self._finish_hint_fade)
         self.set_hint_visible(False)
         self.setFocusProxy(self.tabs)
-        self.tabs.currentChanged.connect(lambda _index: workspace._current_changed(self))
-        self.tabs.tabBarClicked.connect(lambda index: workspace._tab_clicked(self, index))
+        self.tabs.currentChanged.connect(
+            lambda _index: workspace._current_changed(self) if self.tabs._press is None else None)
+        self.tabs.confirmed_click.connect(lambda index: workspace._tab_clicked(self, index))
         self.tabs.tabMoved.connect(workspace._tab_moved)
         self.tabs.tabCloseRequested.connect(
             lambda index: workspace._user_close_tab(self.tabs.tabData(index), self.group_id))

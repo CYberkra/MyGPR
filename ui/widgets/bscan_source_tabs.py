@@ -1,5 +1,5 @@
 """Tab interaction shared by B-scan workspace groups."""
-from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt
+from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QDrag
 from PyQt6.QtWidgets import QApplication, QTabBar, QWidget
 from qfluentwidgets import FluentIcon as FIF, ToolButton
@@ -10,11 +10,15 @@ from ui.widgets.context_menus import bind_menu_keys
 class _SourceTabBar(QTabBar):
     """Real Qt drag source; the workspace handles tab/edge drop destinations."""
 
+    confirmed_click = pyqtSignal(int)
+
     def __init__(self, group):
         super().__init__(group)
         self.group = group
         self._press = None
         self._drag_key = ''
+        self._press_previous_key = ''
+        self._dragged = False
         self._hover_index = -1
         self.setObjectName('bscanWorkspaceTabs')
         self.setDrawBase(False)
@@ -108,9 +112,23 @@ class _SourceTabBar(QTabBar):
                 self.group.workspace.close_tab(self.tabData(index), self.group.group_id)
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton:
+            # QTabBar selects on press. Defer workspace activation until we
+            # know whether this gesture is a click or a drag.
+            self._press = event.position().toPoint()
+            self._drag_key = str(self.tabData(index) or '') if index >= 0 else ''
+            self._press_previous_key = self.group.current_key()
+            self._dragged = False
         super().mousePressEvent(event)
-        self._press = event.position().toPoint()
-        self._drag_key = str(self.tabData(index) or '') if index >= 0 else ''
+        if self._press is not None:
+            # The native press may select a new tab immediately. Keep the
+            # old selection authoritative while async updates can arrive.
+            self._restore_pressed_selection()
+
+    def _restore_pressed_selection(self):
+        index = self.group.index_of(self._press_previous_key)
+        if index >= 0:
+            self.setCurrentIndex(index)
 
     def mouseMoveEvent(self, event):
         hover = self.tabAt(event.position().toPoint())
@@ -122,7 +140,10 @@ class _SourceTabBar(QTabBar):
                 and (event.position().toPoint() - self._press).manhattanLength()
                 >= QApplication.startDragDistance()):
             key, self._drag_key = self._drag_key, ''
+            self._restore_pressed_selection()
+            self._dragged = True
             self._press = None
+            self._press_previous_key = ''
             drag = QDrag(self)
             drag.setMimeData(self.group.workspace.drag_mime_data(key, self.group.group_id))
             index = self.group.index_of(key)
@@ -134,9 +155,22 @@ class _SourceTabBar(QTabBar):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._dragged:
+            self._dragged = False
+            event.accept()
+            return
+        index = self.tabAt(event.position().toPoint())
+        click = (event.button() == Qt.MouseButton.LeftButton and self._press is not None
+                 and self._drag_key and index >= 0
+                 and str(self.tabData(index) or '') == self._drag_key)
+        super().mouseReleaseEvent(event)
+        if self._press is not None:
+            self._restore_pressed_selection()
         self._press = None
         self._drag_key = ''
-        super().mouseReleaseEvent(event)
+        self._press_previous_key = ''
+        if click:
+            self.confirmed_click.emit(index)
 
     def keyPressEvent(self, event):
         previous = self.currentIndex()
