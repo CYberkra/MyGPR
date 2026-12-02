@@ -687,10 +687,20 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
             lid = self._current_line_id
             self._selected_heading.setText(str(getattr(selected, 'name', '') or lid))
             quality = str(getattr(selected, 'data_quality', '') or '尚未检查')
+            data_format = str(getattr(selected, 'data_format', '') or '')
+            if data_format == 'gprmax-hdf5':
+                data_kind = '类型：gprMax 正演仿真（非实测）'
+                data_kind_tip = '由 gprMax 正演生成；不含 GPS、姿态与真实采集时间'
+            elif data_format:
+                data_kind = '类型：实测 / 外部导入'
+                data_kind_tip = f'来源格式：{data_format}'
+            else:
+                data_kind = data_kind_tip = ''
             self._line_detail.set_line(
                 lid, getattr(selected, 'sample_count', 0), getattr(selected, 'trace_count', 0),
                 quality, self._source_path_cache.get(lid), source_ready=lid in self._source_path_cache,
-                show_metrics=self._line_metrics_need_detail())
+                show_metrics=self._line_metrics_need_detail(),
+                data_kind=data_kind, data_kind_tip=data_kind_tip)
             self._sensor_detail.set_summary(lid, self._sensor_summary_cache.get(lid))
         self._sensor_detail.set_sync_result(self._sensor_sync_results.get(self._current_line_id))
         if getattr(self, '_last_workspace_state', None) != state:
