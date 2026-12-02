@@ -313,10 +313,23 @@ def load_gprmax_hdf5(
     block_rows = _DEFAULT_BLOCK_ROWS
     matrix = None
     path = Path(output_npy) if output_npy is not None else None
+    lazy = (
+        path is None and info["merged_output"] and not transposed
+        and len(info["available_receivers"]) == 1
+    )
     try:
         _check_cancel(cancel_requested)
-        matrix = _output_array(path, (samples, traces))
-        if info["merged_output"]:
+        if lazy:
+            # 单接收器合并文件本身就是 (采样点, 道)；直接按块读取，
+            # 不把整幅剖面复制进内存（与采集 HDF5 的代理策略一致）。
+            from core.hdf5_array_proxy import HDF5ArrayProxy
+
+            matrix = HDF5ArrayProxy(
+                source, f"/rxs/{info['receiver']}/{info['component']}", swmr=False,
+            )
+        else:
+            matrix = _output_array(path, (samples, traces))
+        if info["merged_output"] and not lazy:
             group = _hard_group(handle["rxs"], info["receiver"])
             dataset = _hard_dataset(group, info["component"])
             rows = samples
@@ -328,7 +341,7 @@ def load_gprmax_hdf5(
                 else:
                     matrix[start:end, :] = dataset[start:end, :]
                 _emit(progress_callback, "copy_gprmax", end * traces, samples * traces)
-        else:
+        elif not info["merged_output"]:
             for column, name in enumerate(info["available_receivers"]):
                 _check_cancel(cancel_requested)
                 group = _hard_group(handle["rxs"], name)

@@ -188,6 +188,16 @@ def test_project_import_marks_simulation_and_survives_reopen(tmp_path):
     assert metadata["model_relative_permittivity"] == pytest.approx(6.0)
 
 
+def test_direct_load_keeps_merged_matrix_lazy(tmp_path):
+    from core.hdf5_array_proxy import HDF5ArrayProxy
+
+    source = tmp_path / "model_merged.h5"
+    write_gprmax_merged(source)
+    dataset = load_gpr_dataset(source)
+    assert isinstance(dataset.matrix, HDF5ArrayProxy)
+    assert dataset.preview_matrix().shape[0] <= 900
+
+
 def test_staged_import_copies_into_memmap(tmp_path):
     source = tmp_path / "model_merged.h5"
     expected = write_gprmax_merged(source, traces=5, samples=32)
