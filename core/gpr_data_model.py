@@ -685,10 +685,18 @@ def load_gpr_dataset(
             raise RuntimeError("h5py is not available; cannot load HDF5 GPR data")
         with h5py.File(src, "r") as h5:
             from core.acquisition_hdf5 import inspect_acquisition_hdf5, load_acquisition_hdf5
+            from core.gprmax_hdf5 import inspect_gprmax_hdf5, load_gprmax_hdf5
             from core.processing_result_hdf5 import is_processing_result, load_processing_result
 
             if is_processing_result(h5):
                 return load_processing_result(h5, source=src, line_id=line_id)
+
+            simulation = inspect_gprmax_hdf5(h5)
+            if simulation is not None:
+                return load_gprmax_hdf5(
+                    h5, simulation, source=src, line_id=line_id,
+                    dielectric_constant=dielectric_constant,
+                )
 
             acquisition = inspect_acquisition_hdf5(h5)
             if acquisition is not None:
@@ -786,12 +794,20 @@ def load_gpr_dataset_for_import(
         if h5py is None:
             raise RuntimeError("h5py is not available; cannot load HDF5 GPR data")
         with h5py.File(src, "r") as h5:
+            from core.gprmax_hdf5 import inspect_gprmax_hdf5, load_gprmax_hdf5
             from core.processing_result_hdf5 import is_processing_result, load_processing_result
 
             if is_processing_result(h5):
                 return load_processing_result(
                     h5, source=src, line_id=line_id, output_npy=matrix_path,
                     cancel_requested=cancel_requested, progress_callback=progress_callback)
+            simulation = inspect_gprmax_hdf5(h5)
+            if simulation is not None:
+                return load_gprmax_hdf5(
+                    h5, simulation, source=src, line_id=line_id,
+                    dielectric_constant=dielectric_constant, output_npy=matrix_path,
+                    cancel_requested=cancel_requested, progress_callback=progress_callback,
+                )
             acquisition = inspect_acquisition_hdf5(h5)
             if acquisition is not None:
                 return load_acquisition_hdf5(

@@ -480,9 +480,13 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
             for line in self._lines:
                 row = self._lines_table.rowCount()
                 self._lines_table.insertRow(row)
+                name_text = str(getattr(line, 'name', '') or '--')
+                if str(getattr(line, 'data_format', '') or '') == 'gprmax-hdf5':
+                    # 仿真测线在列表中必须一眼可辨，避免当作实测成果引用。
+                    name_text = f'{name_text}（仿真）'
                 values = (
                     str(getattr(line, 'line_id', '') or '--'),
-                    str(getattr(line, 'name', '') or '--'),
+                    name_text,
                     str(getattr(line, 'trace_count', 0)),
                     str(getattr(line, 'sample_count', 0)),
                     ('%.2f' % float(line.length_m) if getattr(line, 'distance_override', '') != 'unknown'

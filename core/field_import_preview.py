@@ -288,8 +288,47 @@ def build_import_preflight(
                 low = high = 0.0
             else:
                 from core.acquisition_hdf5 import FORMAT_NAME, inspect_acquisition_hdf5
+                from core.gprmax_hdf5 import (
+                    FORMAT_NAME as GPRMAX_FORMAT_NAME,
+                    SOURCE_KIND as GPRMAX_SOURCE_KIND,
+                    inspect_gprmax_hdf5,
+                    read_input_sidecar_metadata,
+                )
 
                 if h5py is not None:
+                    with h5py.File(src, "r") as handle:
+                        simulation = inspect_gprmax_hdf5(handle)
+                    if simulation is not None:
+                        _emit(progress_callback, "inspect_header", size, size)
+                        model = read_input_sidecar_metadata(src)
+                        suggestions = [
+                            "仿真数据不含 GPS、姿态与真实采集时间，横轴由逐道接收器坐标推导",
+                            "深度换算使用导入时的介电常数，不等同于实测标定",
+                        ]
+                        if model.get("relative_permittivity"):
+                            suggestions.append(
+                                f"同目录 .in 声明背景相对介电常数 {model['relative_permittivity']:g}；如用于深度换算请在导入时确认"
+                            )
+                        if model.get("center_frequency_hz"):
+                            suggestions.append(f"激励波形中心频率约 {model['center_frequency_hz'] / 1e9:.3g} GHz")
+                        suggestions.append(f"已识别 gprMax {simulation['gprmax_version']} 输出，分量 {simulation['component']}")
+                        return ImportPreflightResult(
+                            path=str(src), exists=True, is_file=True, extension=suffix,
+                            format_name=GPRMAX_FORMAT_NAME, support="direct", can_import=True,
+                            message=(
+                                "可直接导入；已识别 gprMax 正演仿真 B-scan，"
+                                f"{simulation['sample_count']} 采样点 × {simulation['trace_count']} 道。"
+                                if simulation["merged_output"] else
+                                "可直接导入；已识别 gprMax 正演仿真结果（单次运行 / 多接收器）。"
+                            ),
+                            suggestions=tuple(suggestions),
+                            sample_count=simulation["sample_count"], trace_count=simulation["trace_count"],
+                            length_m=float(simulation["distance_axis_m"][-1]),
+                            time_window_ns=float(simulation["time_window_ns"]),
+                            dielectric_constant=float(dielectric_constant),
+                            source_kind=GPRMAX_SOURCE_KIND, has_trajectory=False,
+                            column_summary=f"dtype=float32; 分量={simulation['component']}; 接收器={simulation['receiver']}",
+                        )
                     with h5py.File(src, "r") as handle:
                         acquisition = inspect_acquisition_hdf5(handle)
                     if acquisition is not None:

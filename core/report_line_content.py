@@ -16,7 +16,9 @@ from mygpr.domain.reporting.models import ANALYSIS_FIELDS, MANUAL_ACQUISITION_FI
 
 def _acquisition_frequency(metadata, iczt, manual):
     frequency = str(manual.get('frequency') or '未记录')
-    if 'f_start' in iczt and 'f_stop' in iczt:
+    if metadata.get('simulation') and metadata.get('center_frequency_hz'):
+        frequency = f"{float(metadata['center_frequency_hz']) / 1e6:g} MHz（仿真激励）"
+    elif 'f_start' in iczt and 'f_stop' in iczt:
         frequency = f"{iczt['f_start'] / 1e6:g}–{iczt['f_stop'] / 1e6:g} MHz（采集配置）"
     elif metadata.get('nominal_frequency_mhz'):
         frequency = f"{metadata['nominal_frequency_mhz']:g} MHz（设备头标称）"
@@ -35,9 +37,14 @@ def acquisition_rows(dataset, line, project, manual):
         spacing = None
     recorded_power = metadata.get('tx_power_dbm')
     date = str(metadata.get('created') or '')[:10]
+    simulation = bool(metadata.get('simulation')) or str(getattr(line, 'data_format', '') or '') == 'gprmax-hdf5'
+    simulation_info = metadata.get('gprmax') if isinstance(metadata.get('gprmax'), dict) else {}
     return {
         '设备': project.get('device_model') or '未记录',
-        '天线': manual.get('antenna') or metadata.get('antenna_model') or '未记录',
+        '数据来源': ('gprMax 正演仿真（非实测）' if simulation else '实测采集'),
+        '仿真模型': (f"gprMax {simulation_info.get('version') or '?'} · {simulation_info.get('title') or '未命名'}"
+                     if simulation else ''),
+        '天线': manual.get('antenna') or metadata.get('antenna_model') or ('理想赫兹偶极子' if simulation else '未记录'),
         '平台／方式': manual.get('platform') or '未记录',
         '采集日期': manual.get('survey_date') or (f'{date}（采集文件创建日期）' if date else '未记录'),
         '频段／中心频率': frequency,
