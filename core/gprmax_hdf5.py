@@ -212,11 +212,23 @@ def inspect_gprmax_hdf5(
         raise ValueError("gprMax TimeSampleOffset 非有限值")
 
     dx_dy_dz = _vector_attr(handle, "dx_dy_dz")
+    spacing_source = "header" if dx_dy_dz is not None else ""
+    if dx_dy_dz is None:
+        neighbour = _neighbour_grid_spacing(Path(handle.filename or ""))
+        if neighbour is not None:
+            dx_dy_dz, spacing_file = neighbour
+            spacing_source = f"sidecar:{spacing_file}"
     rxsteps = _vector_attr(handle, "rxsteps")
     srcsteps = _vector_attr(handle, "srcsteps")
     steps_m = None
-    if dx_dy_dz is not None and rxsteps is not None:
-        steps_m = tuple(float(step * dx) for step, dx in zip(rxsteps, dx_dy_dz))
+    if rxsteps is not None:
+        raw_steps = np.asarray(handle.attrs.get("rxsteps"))
+        if dx_dy_dz is not None and np.issubdtype(raw_steps.dtype, np.integer):
+            # gprMax 4 在输出里存网格步数（整数），需要乘 dx 才是米。
+            steps_m = tuple(float(step * dx) for step, dx in zip(rxsteps, dx_dy_dz))
+        elif raw_steps.dtype.kind == "f":
+            # 旧版/自定义合并可能直接写米。
+            steps_m = tuple(float(step) for step in rxsteps)
 
     positions = _trace_positions(handle, receiver, trace_count) if merged else None
     distance, distance_status = _distance_axis(positions, steps_m, trace_count)
@@ -249,6 +261,7 @@ def inspect_gprmax_hdf5(
         "time_window_ns": float((max(sample_count - 1, 1) * dt) + offset) * 1e9,
         "nx_ny_nz": grid,
         "dx_dy_dz": dx_dy_dz,
+        "grid_spacing_source": spacing_source,
         "srcsteps": srcsteps,
         "rxsteps": rxsteps,
         "component": chosen,
@@ -380,6 +393,7 @@ def load_gprmax_hdf5(
                 "receiver_position_m": info["receiver_position_m"],
                 "nx_ny_nz": info["nx_ny_nz"],
                 "dx_dy_dz": info["dx_dy_dz"],
+                "grid_spacing_source": info.get("grid_spacing_source", ""),
                 "srcsteps": info["srcsteps"],
                 "rxsteps": info["rxsteps"],
             },
@@ -464,6 +478,35 @@ def read_input_sidecar_metadata(hdf5_path: str | Path) -> dict[str, Any]:
     return {}
 
 
+def _neighbour_grid_spacing(hdf5_path: Path) -> tuple[tuple[float, float, float], str] | None:
+    """h5 未写网格间距时，向上最多两级找同批次 ``.in``。
+
+    只有找到的模型全部声明同一组 ``#dx_dy_dz`` 才采用；互相矛盾时保持未知。
+    """
+    if not hdf5_path.name:
+        return None
+    folders = [hdf5_path.parent]
+    if hdf5_path.parent.parent != hdf5_path.parent:
+        folders.append(hdf5_path.parent.parent)
+    for folder in folders:
+        found: list[tuple[tuple[float, float, float], str]] = []
+        for candidate in sorted(folder.glob("*.in"))[:8]:
+            try:
+                text = candidate.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            spacing = _parse_input_text(text, candidate).get("grid_spacing_m")
+            if spacing:
+                found.append((spacing, candidate.name))
+        if not found:
+            continue
+        first = found[0][0]
+        if any(abs(a - b) > 1e-12 for spacing, _ in found for a, b in zip(first, spacing)):
+            return None
+        return first, found[0][1]
+    return None
+
+
 def _parse_input_text(text: str, path: Path) -> dict[str, Any]:
     result: dict[str, Any] = {"input_file": path.name}
     for raw in text.splitlines():
@@ -483,6 +526,8 @@ def _parse_input_text(text: str, path: Path) -> dict[str, Any]:
             elif name == "#waveform" and "center_frequency_hz" not in result and len(values) >= 3:
                 result["waveform"] = values[0]
                 result["center_frequency_hz"] = float(values[2])
+            elif name == "#dx_dy_dz" and "grid_spacing_m" not in result and len(values) >= 3:
+                result["grid_spacing_m"] = tuple(float(v) for v in values[:3])
         except (TypeError, ValueError):
             continue
     return result

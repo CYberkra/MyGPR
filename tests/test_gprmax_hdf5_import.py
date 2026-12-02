@@ -93,6 +93,55 @@ def test_detects_and_loads_merged_bscan(tmp_path):
     np.testing.assert_allclose(dataset.distance_axis_m, 0.02 * np.arange(12), atol=1e-6)
 
 
+def write_legacy_merged(path, *, traces=20, samples=64):
+    """模拟无 gprMax 版本号、无 dx_dy_dz、无逐道坐标的自定义合并文件。"""
+    values = np.arange(samples * traces, dtype=np.float32).reshape(samples, traces)
+    with h5py.File(path, "w") as handle:
+        handle.attrs.update(
+            Iterations=samples, Title="legacy merged", dt=DT, nrx=traces,
+            nx_ny_nz=(600, 1150, 1), srcsteps=(12, 7, 0), rxsteps=(12, 7, 0),
+        )
+        _receiver(handle, "rx1", values, merged=True)
+    return values
+
+
+def test_legacy_merged_without_version_or_grid_is_still_detected(tmp_path):
+    source = tmp_path / "Bscan_merged.h5"
+    expected = write_legacy_merged(source)
+    preview = build_import_preflight(source)
+    assert preview.can_import
+    assert preview.format_name == FORMAT_NAME
+    assert (preview.sample_count, preview.trace_count) == (64, 20)
+    assert preview.length_m == 0.0
+    dataset = load_gpr_dataset(source)
+    np.testing.assert_array_equal(dataset.matrix, expected)
+    assert dataset.metadata["distance_axis_status"] == "unknown"
+    assert dataset.metadata["simulation"] is True
+
+
+def test_grid_spacing_falls_back_to_sibling_input_file(tmp_path):
+    out = tmp_path / "cases" / "out"
+    out.mkdir(parents=True)
+    (out / "run_00.in").write_text(
+        "#domain: 12 8 16.4\n#dx_dy_dz: 0.02 0.02 0.02\n#rx_steps: 0.24 0.14 0\n",
+        encoding="utf-8",
+    )
+    target = out / "B扫合并"
+    target.mkdir()
+    source = target / "Bscan_merged.h5"
+    values = np.arange(32 * 5, dtype=np.float32).reshape(32, 5)
+    with h5py.File(source, "w") as handle:
+        handle.attrs.update(Iterations=32, Title="no grid", dt=DT, nrx=5,
+                            nx_ny_nz=(600, 1150, 1), rxsteps=(12, 7, 0))
+        _receiver(handle, "rx1", values, merged=True)
+
+    dataset = load_gpr_dataset(source)
+    assert dataset.metadata["distance_axis_status"] == "gprmax_rx_steps"
+    assert dataset.metadata["gprmax"]["grid_spacing_source"] == "sidecar:run_00.in"
+    step = float(np.hypot(0.24, 0.14))
+    np.testing.assert_allclose(dataset.distance_axis_m, step * np.arange(5), rtol=1e-5)
+
+
 def test_preflight_reports_simulation_without_matrix_expansion(tmp_path):
     source = tmp_path / "model_merged.h5"
     write_gprmax_merged(source)

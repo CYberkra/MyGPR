@@ -301,8 +301,16 @@ def build_import_preflight(
                     if simulation is not None:
                         _emit(progress_callback, "inspect_header", size, size)
                         model = read_input_sidecar_metadata(src)
+                        if simulation["distance_axis_status"] == "unknown":
+                            distance_hint = "文件未提供逐道坐标或网格间距，导入后横轴为未知；可在测线属性中补录长度"
+                        elif simulation["distance_axis_status"] == "gprmax_rx_steps":
+                            source = str(simulation.get("grid_spacing_source") or "")
+                            origin = f"（网格间距取自 {source.split(':', 1)[1]}）" if source.startswith("sidecar:") else ""
+                            distance_hint = f"横轴按 rxsteps × 网格间距推算{origin}，不是逐道实测坐标"
+                        else:
+                            distance_hint = "仿真数据不含 GPS、姿态与真实采集时间，横轴由逐道接收器坐标推导"
                         suggestions = [
-                            "仿真数据不含 GPS、姿态与真实采集时间，横轴由逐道接收器坐标推导",
+                            distance_hint,
                             "深度换算使用导入时的介电常数，不等同于实测标定",
                         ]
                         if model.get("relative_permittivity"):
@@ -311,7 +319,9 @@ def build_import_preflight(
                             )
                         if model.get("center_frequency_hz"):
                             suggestions.append(f"激励波形中心频率约 {model['center_frequency_hz'] / 1e9:.3g} GHz")
-                        suggestions.append(f"已识别 gprMax {simulation['gprmax_version']} 输出，分量 {simulation['component']}")
+                        version = str(simulation["gprmax_version"] or "")
+                        version_label = f"gprMax {version}" if version and version != "unknown" else "gprMax（未写入版本号）"
+                        suggestions.append(f"已识别 {version_label}，分量 {simulation['component']}")
                         return ImportPreflightResult(
                             path=str(src), exists=True, is_file=True, extension=suffix,
                             format_name=GPRMAX_FORMAT_NAME, support="direct", can_import=True,
