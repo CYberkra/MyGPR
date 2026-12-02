@@ -804,10 +804,11 @@ class ProjectChain:
         can_import = bool(getattr(result, 'can_import', False))
         message = str(getattr(result, 'message', '') or '')
         fmt = str(getattr(result, 'format_name', '') or '')
+        kind = str(getattr(result, 'source_kind', '') or '')
         samples = int(getattr(result, 'sample_count', 0) or 0)
         traces = int(getattr(result, 'trace_count', 0) or 0)
         size = f'{samples} 采样点 × {traces} 道' if samples and traces else ''
-        summary = ' · '.join(part for part in (fmt, size) if part)
+        summary = ' · '.join(part for part in (kind or fmt, size) if part)
         parts = [part for part in (summary, message) if part]
         suggestions = [str(s) for s in (getattr(result, 'suggestions', ()) or ())]
         parts.extend(suggestions)
