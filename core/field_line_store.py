@@ -186,16 +186,18 @@ class FieldLineStoreMixin:
                 cancel_requested=cancel_requested,
                 progress_callback=progress_callback,
             )
-            if dataset.format_name == "gprmax-hdf5" and "gprmax_input" not in dataset.metadata:
-                # 仿真模型的 .in 不随项目复制；从原始路径读取一次参数作为旁证。
-                from core.gprmax_hdf5 import read_input_sidecar_metadata
-                sidecar = read_input_sidecar_metadata(src)
-                if sidecar:
-                    dataset.metadata["gprmax_input"] = sidecar
-                    if sidecar.get("center_frequency_hz"):
-                        dataset.metadata["center_frequency_hz"] = float(sidecar["center_frequency_hz"])
-                    if sidecar.get("relative_permittivity"):
-                        dataset.metadata["model_relative_permittivity"] = float(sidecar["relative_permittivity"])
+            if dataset.format_name == "gprmax-hdf5":
+                from core.gprmax_hdf5 import apply_neighbour_grid_spacing, read_input_sidecar_metadata
+                # 项目内的副本不带邻接模型文件；横轴与模型参数都从原始路径取一次。
+                apply_neighbour_grid_spacing(dataset, src)
+                if "gprmax_input" not in dataset.metadata:
+                    sidecar = read_input_sidecar_metadata(src)
+                    if sidecar:
+                        dataset.metadata["gprmax_input"] = sidecar
+                        if sidecar.get("center_frequency_hz"):
+                            dataset.metadata["center_frequency_hz"] = float(sidecar["center_frequency_hz"])
+                        if sidecar.get("relative_permittivity"):
+                            dataset.metadata["model_relative_permittivity"] = float(sidecar["relative_permittivity"])
             if time_window_ns is not None or trace_interval_m is not None:
                 if dataset.format_name not in {'csv-matrix-chunked', 'npy-matrix-chunked', 'hdf5-matrix-chunked'}:
                     raise ValueError('手动轴参数仅适用于不含物理轴的纯矩阵文件。')

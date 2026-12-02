@@ -448,6 +448,35 @@ def load_gprmax_hdf5(
         raise
 
 
+def apply_neighbour_grid_spacing(dataset: Any, source_hdf5: str | Path) -> bool:
+    """导入到项目后，用原始路径旁的 ``.in`` 补算 rxsteps 横轴。
+
+    项目内的副本不带邻接模型文件，因此必须在原始路径上取一次网格间距。
+    """
+    metadata = getattr(dataset, "metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get("distance_axis_status") != "unknown":
+        return False
+    trace_count = int(getattr(dataset, "trace_count", 0) or 0)
+    if trace_count < 2:
+        return False
+    steps = (metadata.get("gprmax") or {}).get("rxsteps")
+    if not steps:
+        return False
+    neighbour = _neighbour_grid_spacing(Path(source_hdf5))
+    if neighbour is None:
+        return False
+    spacing, filename = neighbour
+    step = float(np.linalg.norm(np.asarray(steps, dtype=np.float64) * np.asarray(spacing, dtype=np.float64)))
+    if not np.isfinite(step) or step <= 0:
+        return False
+    dataset.distance_axis_m = (np.arange(trace_count, dtype=np.float64) * step).astype(np.float32)
+    metadata["distance_axis_status"] = "gprmax_rx_steps"
+    metadata.setdefault("gprmax", {})["grid_spacing_source"] = f"sidecar:{filename}"
+    return True
+
+
 def is_simulation_dataset(dataset: Any) -> bool:
     """判断已加载数据集是否来自正演仿真（兼容 NPZ 与线容器两种元数据层级）。"""
     if getattr(dataset, "format_name", "") == FORMAT_NAME:
@@ -537,6 +566,7 @@ __all__ = [
     "FORMAT_NAME",
     "SOURCE_KIND",
     "COMPONENT_ORDER",
+    "apply_neighbour_grid_spacing",
     "inspect_gprmax_hdf5",
     "is_gprmax_hdf5",
     "is_simulation_dataset",

@@ -142,6 +142,27 @@ def test_grid_spacing_falls_back_to_sibling_input_file(tmp_path):
     np.testing.assert_allclose(dataset.distance_axis_m, step * np.arange(5), rtol=1e-5)
 
 
+def test_project_import_derives_spacing_from_source_neighbour(tmp_path):
+    out = tmp_path / "cases" / "out"
+    out.mkdir(parents=True)
+    (out / "run_00.in").write_text("#dx_dy_dz: 0.02 0.02 0.02\n", encoding="utf-8")
+    folder = out / "B扫合并"
+    folder.mkdir()
+    source = folder / "Bscan_merged.h5"
+    values = np.arange(32 * 5, dtype=np.float32).reshape(32, 5)
+    with h5py.File(source, "w") as handle:
+        handle.attrs.update(Iterations=32, Title="moved", dt=DT, nrx=5,
+                            nx_ny_nz=(600, 1150, 1), rxsteps=(12, 7, 0))
+        _receiver(handle, "rx1", values, merged=True)
+
+    store = FieldProjectStore.create_empty(tmp_path / "project", name="legacy")
+    line = import_line_data(store, source, line_id="L01", name="测试-1")
+    assert line.length_m == pytest.approx(float(np.hypot(0.24, 0.14)) * 4, abs=0.01)
+    reopened = FieldProjectStore.open(store.root)
+    dataset = reopened.load_gpr_dataset("L01")
+    assert dataset.metadata["distance_axis_status"] == "gprmax_rx_steps"
+
+
 def test_preflight_reports_simulation_without_matrix_expansion(tmp_path):
     source = tmp_path / "model_merged.h5"
     write_gprmax_merged(source)
