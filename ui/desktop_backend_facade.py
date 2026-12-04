@@ -141,6 +141,10 @@ def apply_display_agc(matrix, window: int, max_db: float):
 
 def manual_gain_preview_bundle(matrix, header):
     """Keep every row/trace; use only the stored, matching physical axes."""
+    return _preview_with_physical_axes(matrix, header, full_resolution=True)
+
+
+def _preview_with_physical_axes(matrix, header, *, full_resolution=False):
     import numpy as np
     from core.gui_rendering import make_preview_bundle
     def axis(key, count):
@@ -157,9 +161,9 @@ def manual_gain_preview_bundle(matrix, header):
         sample, label = time, "时间 (ns)"
     else:
         sample, label = None, "采样点"
+    limits = {"max_samples": ns, "max_traces": nt} if full_resolution else {}
     return make_preview_bundle(matrix, trace_axis_m=axis("distance_axis_m", nt), sample_axis=sample,
-                         sample_axis_label=label, depth_axis_m=depth,
-                         max_samples=ns, max_traces=nt)
+                               sample_axis_label=label, depth_axis_m=depth, **limits)
 
 
 def trace_quality_preview_mask(metadata, trace_count):
@@ -446,3 +450,38 @@ __all__ = [
     "InterpretationZone",
     "BoreholeRecord",
 ]
+
+
+def live_capture_reader(path):
+    from core.live_acquisition import LiveCaptureReader
+
+    return LiveCaptureReader(path)
+
+
+def live_raw_preview(snapshot):
+    from dataclasses import replace
+
+    bundle = _preview_with_physical_axes(snapshot.matrix, snapshot.header)
+    trace_ids = snapshot.trace_metadata["trace_id"][bundle.trace_indices]
+    return replace(bundle, source_trace_ids=trace_ids)
+
+
+def submit_live_processing(backend, snapshot, ui_pipeline):
+    """Compute a single snapshot on the backend and retain only its preview."""
+
+    from dataclasses import replace
+
+    pipeline = pipeline_to_raw(ui_pipeline)
+
+    def process(context):
+        result = backend.processing.execute_pipeline(
+            snapshot.matrix, pipeline, header_info=snapshot.header,
+            trace_metadata=snapshot.trace_metadata, context=context,
+        )
+        bundle = _preview_with_physical_axes(result.data, result.header_info)
+        trace_ids = result.trace_metadata.get("trace_id")
+        if trace_ids is not None and trace_ids.shape == (bundle.trace_count,):
+            bundle = replace(bundle, source_trace_ids=trace_ids[bundle.trace_indices])
+        return bundle
+
+    return backend.jobs.submit("实时处理", process)

@@ -8,6 +8,7 @@
 随后以退出码 0 退出。
 """
 import argparse
+from pathlib import Path
 import logging
 import os
 import platform
@@ -198,7 +199,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=constants.APP_NAME)
     parser.add_argument('--smoke', action='store_true',
                         help='offscreen 验收：3s 后截图各页面到临时目录（可由 MYGPR_SMOKE_SHOTS_DIR 覆盖）并退出')
+    parser.add_argument('--live-session', type=Path, help='打开当前 CDUT 采集的临时实时会话')
     args, _ = parser.parse_known_args()
+    if args.smoke and args.live_session is not None:
+        parser.error('--smoke 与 --live-session 不能同时使用')
 
     # 高 DPI 自适应：125%/150% 等系统缩放下按真实比例换算逻辑像素，
     # 避免默认取整策略（150%→200%）把可用逻辑空间减半、按钮被挤出屏幕。
@@ -222,7 +226,12 @@ def main() -> int:
     settings = SettingsManager()
     apply_theme(settings.get('theme', constants.THEME_LIGHT))
 
-    window = MyGPRMainWindow(settings=settings)
+    if args.live_session is None:
+        window = MyGPRMainWindow(settings=settings)
+    else:
+        from ui.live_acquisition_window import LiveAcquisitionWindow
+
+        window = LiveAcquisitionWindow(args.live_session)
     # Pages/signals can retain a closed window beyond main's local reference.
     # Qt must destroy an accepted close while QApplication/styles still live;
     # an ignored close keeps the window and backend intact.
