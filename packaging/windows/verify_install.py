@@ -24,6 +24,8 @@ def parse_args(argv=None):
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--expected-version', required=True,
                         help='Required installed application, report and About version')
+    parser.add_argument('--batch-sha256',
+                        help='Require the installed batch executable to match build provenance')
     parser.add_argument('--previous-installer', type=Path,
                         help='Install this older release first, then verify an in-place upgrade')
     return parser.parse_args(argv)
@@ -104,6 +106,7 @@ def main():
         evidence['checks'][name] = result.returncode
         print(name, result.returncode, flush=True)
         assert result.returncode == expected, (name, result.returncode)
+        return result
 
     setup = [args.installer.resolve(), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
              '/CURRENTUSER', '/NOICONS', f'/DIR={install}']
@@ -129,6 +132,16 @@ def main():
             evidence['checks']['upgrade-data-and-settings-preserved'] = True
         executable = install / 'MyGPR.exe'
         assert executable.exists()
+        batch = install / 'mygpr-batch.exe'
+        if batch.is_file() or args.batch_sha256:
+            batch_sha256 = file_sha256(batch)
+            if args.batch_sha256:
+                assert batch_sha256 == args.batch_sha256.lower(), 'Installed batch executable differs from the build'
+            batch_check = run('installed-batch-capabilities', [batch, 'capabilities'])
+            capabilities = json.loads(batch_check.stdout.decode('utf-8'))
+            assert capabilities['version'] == args.expected_version
+            assert 'cdut_quick_process_v1' in capabilities['capabilities']
+            evidence['checks']['installed-batch-sha256'] = batch_sha256
         run('installed-package', [executable, '--package-check', output / 'installed-package.json',
                                   '--hdf5', source])
         package = json.loads((output / 'installed-package.json').read_text(encoding='utf-8'))

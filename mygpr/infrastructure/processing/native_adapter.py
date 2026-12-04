@@ -201,7 +201,10 @@ def _normalize_rtm_aliases(params: dict[str, Any]) -> None:
 
 def prepare_native_params(request: ProcessingRequest) -> dict[str, Any]:
     from mygpr.domain.processing.timebase import require_time_axis
-    require_time_axis(request.method_id, request.header_info)
+    # The native cone filter computes angles in normalized FFT-bin space.
+    # Only an explicit caller can opt in to this uncalibrated interpretation.
+    if request.method_id != "fk_filter" or not request.index_space_fk:
+        require_time_axis(request.method_id, request.header_info)
     if request.method_id == 'kirchhoff_migration' and int((request.params or {}).get('topo_cor', 0)) == 2:
         raise ValueError('预地形校正的绝对高程网格尚不可验证，请选择后校正 topo_cor=1')
     params = dict(request.params or {})

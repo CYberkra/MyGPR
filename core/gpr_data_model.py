@@ -413,6 +413,15 @@ def detect_mygpr_airborne_sidecar_csv(path: str | Path) -> dict[str, float] | No
     return None
 
 
+def read_mygpr_airborne_sidecar_header(path: Path) -> tuple[dict[str, float], int]:
+    """Return the verified acquisition header and the number of consumed lines."""
+    header, header_lines = _parse_mygpr_sidecar_header(path)
+    if not {"sample_count", "time_window_ns", "trace_count", "trace_interval_m"}.issubset(header):
+        raise ValueError(f"Not a MyGPR airborne sidecar CSV: {path}")
+    _validate_mygpr_sidecar_header(header)
+    return header, header_lines
+
+
 def _validate_mygpr_sidecar_header(header: dict[str, float]) -> None:
     """Reject declarations that would truncate counts or invent physical axes."""
     for key in ("sample_count", "trace_count"):
@@ -483,10 +492,7 @@ def _load_mygpr_airborne_sidecar_csv(path: Path, *, line_id: str, dielectric_con
     from core.chunked_gpr_io import check_cancel, emit_progress
 
     check_cancel(cancel_requested)
-    header, header_lines = _parse_mygpr_sidecar_header(path)
-    if not {"sample_count", "time_window_ns", "trace_count", "trace_interval_m"}.issubset(header):
-        raise ValueError(f"Not a MyGPR airborne sidecar CSV: {path}")
-    _validate_mygpr_sidecar_header(header)
+    header, header_lines = read_mygpr_airborne_sidecar_header(path)
     sample_count = int(header["sample_count"])
     trace_count = int(header["trace_count"])
     time_window_ns = float(header["time_window_ns"])
@@ -828,4 +834,4 @@ def apply_time_window_override(dataset: GPRDataSet, window_ns: float) -> None:
                             time_step_s=window_ns * 1e-9 / max(dataset.sample_count - 1, 1))
 
 
-__all__ = ["GPR_DATA_SCHEMA", "GPRDataSet", "apply_time_window_override", "detect_mygpr_airborne_sidecar_csv", "load_gpr_dataset", "load_gpr_dataset_for_import", "time_to_depth_axis"]
+__all__ = ["GPR_DATA_SCHEMA", "GPRDataSet", "apply_time_window_override", "detect_mygpr_airborne_sidecar_csv", "load_gpr_dataset", "load_gpr_dataset_for_import", "read_mygpr_airborne_sidecar_header", "time_to_depth_axis"]

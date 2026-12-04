@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -25,6 +26,7 @@ import traceback
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -33,14 +35,21 @@ import pandas as pd
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Package/root discovery is handled by Python; do not mutate sys.path.
 from core.benchmark_registry import list_benchmark_sample_ids
+from core.cdut_batch_input import (
+    CDUT_BATCH_CAPABILITY,
+    CDUT_BATCH_INPUT,
+    CDUT_BATCH_SUFFIXES,
+    load_cdut_batch_input,
+)
 from core.evidence_export import export_motion_compensation_benchmark
 from core.gpr_io import auto_load_data, extract_airborne_csv_payload, savecsv, save_image
 from core.processing_engine import (
     merge_result_header_info,
     merge_result_trace_metadata,
 )
-from mygpr.domain.processing.models import ProcessingRequest
+from mygpr.domain.processing.models import ProcessingRequest, ResourceEstimate
 from mygpr.infrastructure.processing.native_adapter import NativeProcessingExecutor
+from mygpr.infrastructure.system.resource_policy import LocalProcessingResourcePolicy
 
 # 使用统一的方法注册表
 from core.methods_registry import (
@@ -271,6 +280,18 @@ def _validate_trace_timestamps(value: Any) -> str | None:
     return None
 
 
+def _validate_input_format(job: Dict[str, Any]) -> None:
+    input_format = job.get("input_format")
+    if input_format is None:
+        return
+    if input_format != CDUT_BATCH_INPUT:
+        raise ValueError(f"unsupported input_format: {input_format!r}")
+    if job.get("benchmark_sample") or Path(str(job.get("input", ""))).suffix.lower() not in CDUT_BATCH_SUFFIXES:
+        raise ValueError("CDUT input_format requires a streaming CSV or HDF5")
+    if any(job.get(key) is not None for key in ("rtk_path", "imu_path", "altimeter_path", "trace_timestamps_s")):
+        raise ValueError("CDUT input_format uses acquisition metadata from the input and its native companions")
+
+
 def validate_config(cfg: Dict[str, Any], repo_root: str) -> ValidationResult:
     errors: List[str] = []
     warnings: List[str] = []
@@ -284,6 +305,11 @@ def validate_config(cfg: Dict[str, Any], repo_root: str) -> ValidationResult:
         jid = job.get("id", f"job#{i}")
         input_path = job.get("input")
         benchmark_sample = job.get("benchmark_sample")
+        try:
+            _validate_input_format(job)
+        except ValueError as exc:
+            errors.append(f"[{jid}] {exc}")
+            continue
         if job.get("recommended_profile") is not None:
             errors.append(
                 f"[{jid}] recommended_profile 已在 0.9.38 移除：请改用 methods 列表"
@@ -352,7 +378,14 @@ def _sanitize_for_native(data: np.ndarray) -> np.ndarray:
     return np.nan_to_num(arr, nan=fill, posinf=fill, neginf=fill)
 
 
+def _check_cdut_batch_memory(required_bytes: int) -> None:
+    LocalProcessingResourcePolicy().validate(
+        ResourceEstimate(memory_bytes=required_bytes), operation="CDUT batch",
+    )
+
+
 def run_job(job: Dict[str, Any], repo_root: str, output_dir: str) -> Dict[str, Any]:
+    _validate_input_format(job)
     benchmark_sample = job.get("benchmark_sample")
     if benchmark_sample:
         if benchmark_sample != "motion_compensation_v1":
@@ -395,6 +428,16 @@ def run_job(job: Dict[str, Any], repo_root: str, output_dir: str) -> Dict[str, A
     job_out_dir = os.path.join(output_dir, jid)
     os.makedirs(job_out_dir, exist_ok=True)
 
+    if job.get("input_format") == CDUT_BATCH_INPUT:
+        output_count = len(_resolve_job_methods(job)) + 1
+        with load_cdut_batch_input(
+            Path(abs_input), Path(job_out_dir), output_count, check_memory=_check_cdut_batch_memory,
+        ) as capture:
+            return _run_matrix(
+                job, jid, job_out_dir, repo_root, capture.matrix, capture.header,
+                capture.trace_metadata, input_read=capture.evidence,
+            )
+
     if os.path.splitext(abs_input)[1].lower() in {".h5", ".hdf5"}:
         if _build_sidecar_loader_kwargs(job, repo_root):
             raise ValueError("HDF5 uses embedded trace metadata; external sensor sidecars require explicit synchronization")
@@ -405,40 +448,59 @@ def run_job(job: Dict[str, Any], repo_root: str, output_dir: str) -> Dict[str, A
             abs_input,
             **_build_sidecar_loader_kwargs(job, repo_root),
         )
+    return _run_matrix(job, jid, job_out_dir, repo_root, data, header_info, trace_metadata)
+
+
+def _run_matrix(
+    job: Dict[str, Any],
+    jid: str,
+    job_out_dir: str,
+    repo_root: str,
+    data: np.ndarray,
+    header_info: dict[str, Any] | None,
+    trace_metadata: dict[str, Any] | None,
+    *,
+    input_read: dict[str, Any] | None = None,
+) -> Dict[str, Any]:
     current = data
     current_header_info = merge_result_header_info(header_info, None, current.shape)
     current_trace_metadata = trace_metadata
     steps_summary: List[Dict[str, Any]] = []
+    axis_labels = {"x_label": "Trace index", "y_label": "Sample index"} if input_read else {}
 
     methods = _resolve_job_methods(job)
     for idx, step in enumerate(methods):
         key = step["key"]
         params = _merge_params(key, step.get("params"))
+        index_space_fk = input_read is not None and key == "fk_filter"
 
-        result = _NATIVE_EXECUTOR.execute(
+        step_result = _NATIVE_EXECUTOR.execute(
             ProcessingRequest(
                 data=_sanitize_for_native(current),
                 method_id=key,
                 params=params,
                 header_info=current_header_info,
-                trace_metadata=current_trace_metadata,
+                trace_metadata=current_trace_metadata or {},
+                index_space_fk=index_space_fk,
             )
         )
-        new_data = np.asarray(result.data)
+        new_data = np.asarray(step_result.data)
+        if input_read is not None and not np.isfinite(new_data).all():
+            raise ValueError(f"CDUT batch step {key} produced non-finite output")
         current_header_info = merge_result_header_info(
             current_header_info,
-            result.metadata,
+            step_result.metadata,
             new_data.shape,
         )
         current_trace_metadata = merge_result_trace_metadata(
             current_trace_metadata,
-            result.metadata,
+            step_result.metadata,
         )
 
         step_csv = os.path.join(job_out_dir, f"{idx:02d}_{key}.csv")
         step_png = os.path.join(job_out_dir, f"{idx:02d}_{key}.png")
         savecsv(new_data, step_csv)
-        save_image(np.nan_to_num(new_data), step_png, title=f"{jid}:{key}", cmap="gray")
+        save_image(np.nan_to_num(new_data), step_png, title=f"{jid}:{key}", cmap="gray", **axis_labels)
 
         steps_summary.append(
             {
@@ -450,22 +512,26 @@ def run_job(job: Dict[str, Any], repo_root: str, output_dir: str) -> Dict[str, A
                 "shape": list(np.asarray(new_data).shape),
             }
         )
+        if index_space_fk:
+            steps_summary[-1]["coordinate_system"] = "sample_trace_index"
         current = np.asarray(new_data)
 
     final_csv = os.path.join(job_out_dir, "final.csv")
     final_png = os.path.join(job_out_dir, "final.png")
     savecsv(current, final_csv)
-    save_image(np.nan_to_num(current), final_png, title=f"{jid}:final", cmap="gray")
+    save_image(np.nan_to_num(current), final_png, title=f"{jid}:final", cmap="gray", **axis_labels)
 
     result = {
         "job_id": jid,
-        "input": input_path,
+        "input": job["input"],
         "status": "ok",
         "steps": steps_summary,
         "final_csv": _safe_relpath(final_csv, repo_root),
         "final_png": _safe_relpath(final_png, repo_root),
         "final_shape": list(current.shape),
     }
+    if input_read is not None:
+        result["input_read"] = input_read
     return result
 
 
@@ -683,9 +749,20 @@ def cmd_resume(args) -> int:
     return 0 if fail_count == 0 else 2
 
 
+def cmd_capabilities(_args) -> int:
+    version_file = Path(BASE_DIR) / "VERSION"
+    version = (version_file.read_text(encoding="utf-8-sig").strip()
+               if version_file.is_file() else importlib.metadata.version("mygpr"))
+    print(json.dumps({"capabilities": [CDUT_BATCH_CAPABILITY], "version": version}))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="GPR CLI batch MVP (phase-1)")
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("capabilities", help="report supported integration contracts as JSON").set_defaults(
+        func=cmd_capabilities
+    )
 
     p_validate = sub.add_parser("validate", help="validate config and inputs")
     p_validate.add_argument("--config", required=True, help="path to batch config JSON")
