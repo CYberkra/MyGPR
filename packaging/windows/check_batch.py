@@ -234,7 +234,8 @@ def verify_installed_batch(build_output: Path) -> None:
     ensure_clean_installation()
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
-    env["PATH"] = os.pathsep.join([str(Path(env["SystemRoot"]) / "System32"), env["SystemRoot"]])
+    system_root = Path(os.environ["SystemRoot"])
+    env["PATH"] = os.pathsep.join([str(system_root / "System32"), str(system_root)])
     with TemporaryDirectory(prefix="mygpr-batch-install-") as working:
         directory = Path(working)
         install = directory / "MyGPR"
