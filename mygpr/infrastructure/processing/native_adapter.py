@@ -114,6 +114,9 @@ class NativeProcessingExecutor(ProcessingExecutorPort):
     def supports(self, method_id: str) -> bool:
         return str(method_id) in _native_algorithms()
 
+    def __init__(self, *, index_space_fk: bool = False) -> None:
+        self._index_space_fk = index_space_fk
+
     def execute(
         self,
         request: ProcessingRequest,
@@ -127,7 +130,7 @@ class NativeProcessingExecutor(ProcessingExecutorPort):
         from mygpr.domain.markers.continuity import require_continuity
         from mygpr.infrastructure.processing.marker_mapping import update_mapping
         require_continuity(request)
-        params = prepare_native_params(request)
+        params = prepare_native_params(request, index_space_fk=self._index_space_fk)
         params["_execution_context"] = execution_context
         params.setdefault("cancel_checker", execution_context.is_cancelled)
         output, metadata = algorithm.function(request.data, params)
@@ -199,11 +202,11 @@ def _normalize_rtm_aliases(params: dict[str, Any]) -> None:
         params[canonical] = params[alias]
 
 
-def prepare_native_params(request: ProcessingRequest) -> dict[str, Any]:
+def prepare_native_params(request: ProcessingRequest, *, index_space_fk: bool = False) -> dict[str, Any]:
     from mygpr.domain.processing.timebase import require_time_axis
     # The native cone filter computes angles in normalized FFT-bin space.
     # Only an explicit caller can opt in to this uncalibrated interpretation.
-    if request.method_id != "fk_filter" or not request.index_space_fk:
+    if request.method_id != "fk_filter" or not index_space_fk:
         require_time_axis(request.method_id, request.header_info)
     if request.method_id == 'kirchhoff_migration' and int((request.params or {}).get('topo_cor', 0)) == 2:
         raise ValueError('预地形校正的绝对高程网格尚不可验证，请选择后校正 topo_cor=1')

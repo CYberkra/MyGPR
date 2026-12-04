@@ -366,6 +366,7 @@ def validate_config(cfg: Dict[str, Any], repo_root: str) -> ValidationResult:
 
 # ---------- Run pipeline ----------
 _NATIVE_EXECUTOR = NativeProcessingExecutor()
+_CDUT_EXECUTOR = NativeProcessingExecutor(index_space_fk=True)
 
 
 def _sanitize_for_native(data: np.ndarray) -> np.ndarray:
@@ -467,6 +468,7 @@ def _run_matrix(
     current_trace_metadata = trace_metadata
     steps_summary: List[Dict[str, Any]] = []
     axis_labels = {"x_label": "Trace index", "y_label": "Sample index"} if input_read else {}
+    executor = _CDUT_EXECUTOR if input_read is not None else _NATIVE_EXECUTOR
 
     methods = _resolve_job_methods(job)
     for idx, step in enumerate(methods):
@@ -474,14 +476,13 @@ def _run_matrix(
         params = _merge_params(key, step.get("params"))
         index_space_fk = input_read is not None and key == "fk_filter"
 
-        step_result = _NATIVE_EXECUTOR.execute(
+        step_result = executor.execute(
             ProcessingRequest(
                 data=_sanitize_for_native(current),
                 method_id=key,
                 params=params,
                 header_info=current_header_info,
                 trace_metadata=current_trace_metadata or {},
-                index_space_fk=index_space_fk,
             )
         )
         new_data = np.asarray(step_result.data)

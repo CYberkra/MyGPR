@@ -64,7 +64,6 @@ class ProcessingRequest:
     params: dict[str, Any] = field(default_factory=dict)
     header_info: dict[str, Any] = field(default_factory=dict)
     trace_metadata: dict[str, np.ndarray] = field(default_factory=dict)
-    index_space_fk: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         array = np.asarray(self.data)
