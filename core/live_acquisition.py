@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-SCHEMA = "cdut.mygpr.live.v1"
+SCHEMA = "cdut.mygpr.live.v2"
 _FIELDS = ("timestamp_ms", "longitude", "latitude", "altitude_m", "flight_height_m",
            "roll_deg", "pitch_deg", "yaw_deg", "accel_x_g", "accel_y_g", "accel_z_g",
            "angular_rate_x_dps", "angular_rate_y_dps", "angular_rate_z_dps")
@@ -48,7 +48,10 @@ class LiveCaptureReader:
         return self._path.is_dir()
 
     def _read_manifest(self):
-        with (self._path / "session.json").open("r", encoding="utf-8") as stream:
+        latest = max(self._path.glob("session.*.json"), default=None)
+        if latest is None:
+            raise FileNotFoundError("实时会话进度尚未发布")
+        with latest.open("r", encoding="utf-8") as stream:
             body = stream.read(8193)
         if len(body) > 8192:
             raise ValueError("实时会话描述超过大小限制")

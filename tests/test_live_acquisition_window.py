@@ -17,11 +17,11 @@ from ui.live_acquisition_window import LiveAcquisitionWindow  # noqa: E402
 def _commit(root, count):
     pending = root / ".session.tmp"
     pending.write_text(json.dumps({
-        "schema": "cdut.mygpr.live.v1", "session_id": "ui-test", "state": "recording",
+        "schema": "cdut.mygpr.live.v2", "session_id": "ui-test", "state": "recording",
         "committed_traces": count, "segment_traces": 10, "sample_count": 16, "time_window_ns": 32,
         "time_axis_endpoint": False, "store_component": "real",
     }), encoding="utf-8")
-    pending.replace(root / "session.json")
+    pending.replace(root / f"session.{count:010d}.json")
 
 
 def _append(root, start, end):

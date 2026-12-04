@@ -16,8 +16,8 @@ def _record(seq, samples):
 
 
 def _commit(root, count, *, status="recording", width=10):
-    (root / "session.json").write_text(json.dumps({
-        "schema": "cdut.mygpr.live.v1", "session_id": "recorded-test",
+    (root / f"session.{count:010d}.json").write_text(json.dumps({
+        "schema": "cdut.mygpr.live.v2", "session_id": "recorded-test",
         "state": status, "committed_traces": count, "segment_traces": width, "sample_count": 3,
         "time_window_ns": 40, "time_axis_endpoint": True, "store_component": "real",
     }), encoding="utf-8")
