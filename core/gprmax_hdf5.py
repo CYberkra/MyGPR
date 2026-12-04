@@ -147,6 +147,84 @@ def _distance_axis(positions: np.ndarray | None, steps_m: tuple[float, ...] | No
     return np.zeros(count, dtype=np.float32), "unknown"
 
 
+def _shape_fields(
+    dataset: h5py.Dataset, iterations: int, receiver_count: int, label: str,
+) -> tuple[int, int, bool, str, bool]:
+    """归一化数据维度，返回 ``(采样点, 道数, 是否合并, 存储方向, 是否转置)``。"""
+    if dataset.ndim == 1:
+        return int(dataset.shape[0]), receiver_count, False, "samples_by_traces", False
+    if dataset.ndim != 2:
+        raise ValueError(f"gprMax 接收器数据集必须是一维或二维，当前 {dataset.ndim} 维")
+    # 二维数据集本身就以道为列；MergedOutput 只是合并工具的标记，
+    # 不作为是否多道的必要条件。
+    if dataset.shape[0] == iterations:
+        return int(dataset.shape[0]), int(dataset.shape[1]), True, "samples_by_traces", False
+    if dataset.shape[1] == iterations:
+        # 防御性兼容：若某一版本按 (道, 采样) 写出，明确记录并转置。
+        return int(dataset.shape[1]), int(dataset.shape[0]), True, "traces_by_samples", True
+    raise ValueError(
+        f"gprMax 数据集 {label} 的维度与 Iterations={iterations} 不匹配：{dataset.shape}"
+    )
+
+
+def _timing_fields(dataset: h5py.Dataset, handle: h5py.File) -> tuple[float, float]:
+    try:
+        dt = float(dataset.attrs.get("SampleInterval", handle.attrs.get("dt")))
+    except (TypeError, ValueError):
+        raise ValueError("gprMax 输出缺少可用的采样间隔 dt / SampleInterval") from None
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError(f"gprMax 采样间隔非正：{dt!r}")
+    offset = float(dataset.attrs.get("TimeSampleOffset", 0.0) or 0.0)
+    if not np.isfinite(offset):
+        raise ValueError("gprMax TimeSampleOffset 非有限值")
+    return dt, offset
+
+
+def _resolve_spacing(handle: h5py.File) -> tuple[tuple[float, ...] | None, str]:
+    """优先用文件头 ``dx_dy_dz``；缺失时向上找同批次模型的 ``.in``。"""
+    spacing = _vector_attr(handle, "dx_dy_dz")
+    if spacing is not None:
+        return spacing, "header"
+    neighbour = _neighbour_grid_spacing(Path(handle.filename or ""))
+    if neighbour is None:
+        return None, ""
+    spacing, filename = neighbour
+    return spacing, f"sidecar:{filename}"
+
+
+def _steps_in_metres(
+    handle: h5py.File, spacing: tuple[float, ...] | None, rxsteps: tuple[float, ...] | None,
+) -> tuple[float, ...] | None:
+    if rxsteps is None:
+        return None
+    raw = np.asarray(handle.attrs.get("rxsteps"))
+    if spacing is not None and np.issubdtype(raw.dtype, np.integer):
+        # gprMax 4 在输出里存网格步数（整数），需要乘 dx 才是米。
+        return tuple(float(step * dx) for step, dx in zip(rxsteps, spacing))
+    if raw.dtype.kind == "f":
+        # 旧版/自定义合并可能直接写米。
+        return tuple(float(step) for step in rxsteps)
+    return None
+
+
+def _receiver_position(group: h5py.Group) -> tuple[float, float, float] | None:
+    attr = group.attrs.get("Position")
+    if attr is None:
+        return None
+    try:
+        values = np.asarray(attr, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return None
+    if values.size != 3 or not np.all(np.isfinite(values)):
+        return None
+    return tuple(float(v) for v in values)
+
+
+def _component_names(group: h5py.Group) -> list[str]:
+    return [name for name in COMPONENT_ORDER
+            if name in group and isinstance(group[name], h5py.Dataset)]
+
+
 def inspect_gprmax_hdf5(
     handle: h5py.File,
     *,
@@ -173,62 +251,16 @@ def inspect_gprmax_hdf5(
     if iterations <= 0:
         iterations = int(dataset.shape[0])
 
-    if dataset.ndim == 1:
-        sample_count = int(dataset.shape[0])
-        merged = False
-        trace_count = len(names)
-        order = "samples_by_traces"
-        transposed = False
-    elif dataset.ndim == 2:
-        # 二维数据集本身就以道为列；MergedOutput 只是合并工具的标记，
-        # 不作为是否多道的必要条件。
-        merged = True
-        if dataset.shape[0] == iterations:
-            sample_count, trace_count = int(dataset.shape[0]), int(dataset.shape[1])
-            order, transposed = "samples_by_traces", False
-        elif dataset.shape[1] == iterations:
-            # 防御性兼容：若某一版本按 (道, 采样) 写出，明确记录并转置。
-            sample_count, trace_count = int(dataset.shape[1]), int(dataset.shape[0])
-            order, transposed = "traces_by_samples", True
-        else:
-            raise ValueError(
-                f"gprMax 数据集 {group.name}/{chosen} 的维度与 Iterations={iterations} 不匹配：{dataset.shape}"
-            )
-    else:
-        raise ValueError(f"gprMax 接收器数据集必须是一维或二维，当前 {dataset.ndim} 维")
-
+    sample_count, trace_count, merged, order, transposed = _shape_fields(
+        dataset, iterations, len(names), f"{group.name}/{chosen}")
     if sample_count <= 0 or trace_count <= 0:
         raise ValueError(f"gprMax 输出为空：{sample_count} 采样点 × {trace_count} 道")
 
-    sample_interval = dataset.attrs.get("SampleInterval", handle.attrs.get("dt"))
-    try:
-        dt = float(sample_interval)
-    except (TypeError, ValueError):
-        raise ValueError("gprMax 输出缺少可用的采样间隔 dt / SampleInterval") from None
-    if not np.isfinite(dt) or dt <= 0:
-        raise ValueError(f"gprMax 采样间隔非正：{dt!r}")
-    offset = float(dataset.attrs.get("TimeSampleOffset", 0.0) or 0.0)
-    if not np.isfinite(offset):
-        raise ValueError("gprMax TimeSampleOffset 非有限值")
-
-    dx_dy_dz = _vector_attr(handle, "dx_dy_dz")
-    spacing_source = "header" if dx_dy_dz is not None else ""
-    if dx_dy_dz is None:
-        neighbour = _neighbour_grid_spacing(Path(handle.filename or ""))
-        if neighbour is not None:
-            dx_dy_dz, spacing_file = neighbour
-            spacing_source = f"sidecar:{spacing_file}"
+    dt, offset = _timing_fields(dataset, handle)
+    dx_dy_dz, spacing_source = _resolve_spacing(handle)
     rxsteps = _vector_attr(handle, "rxsteps")
     srcsteps = _vector_attr(handle, "srcsteps")
-    steps_m = None
-    if rxsteps is not None:
-        raw_steps = np.asarray(handle.attrs.get("rxsteps"))
-        if dx_dy_dz is not None and np.issubdtype(raw_steps.dtype, np.integer):
-            # gprMax 4 在输出里存网格步数（整数），需要乘 dx 才是米。
-            steps_m = tuple(float(step * dx) for step, dx in zip(rxsteps, dx_dy_dz))
-        elif raw_steps.dtype.kind == "f":
-            # 旧版/自定义合并可能直接写米。
-            steps_m = tuple(float(step) for step in rxsteps)
+    steps_m = _steps_in_metres(handle, dx_dy_dz, rxsteps)
 
     positions = _trace_positions(handle, receiver, trace_count) if merged else None
     distance, distance_status = _distance_axis(positions, steps_m, trace_count)
@@ -237,15 +269,7 @@ def inspect_gprmax_hdf5(
     if grid is not None and all(float(v).is_integer() for v in grid):
         grid = tuple(int(v) for v in grid)
 
-    position_attr = group.attrs.get("Position")
-    receiver_position = None
-    if position_attr is not None:
-        try:
-            values = np.asarray(position_attr, dtype=np.float64).reshape(-1)
-            if values.size == 3 and np.all(np.isfinite(values)):
-                receiver_position = tuple(float(v) for v in values)
-        except (TypeError, ValueError):
-            receiver_position = None
+    receiver_position = _receiver_position(group)
 
     info: dict[str, Any] = {
         "format_name": FORMAT_NAME,
@@ -265,9 +289,7 @@ def inspect_gprmax_hdf5(
         "srcsteps": srcsteps,
         "rxsteps": rxsteps,
         "component": chosen,
-        "component_names": [
-            name for name in COMPONENT_ORDER if name in group and isinstance(group[name], h5py.Dataset)
-        ],
+        "component_names": _component_names(group),
         "available_receivers": names,
         "receiver": receiver,
         "receiver_name": str(_decoded(group.attrs.get("Name", ""))),
@@ -306,6 +328,106 @@ def _output_array(output_npy: Path | None, shape: tuple[int, int]):
     return np.lib.format.open_memmap(output_npy, mode="w+", dtype=np.float32, shape=shape)
 
 
+def _allocate_matrix(handle: h5py.File, info: dict[str, Any], source: Path,
+                     path: Path | None):
+    """返回 ``(矩阵, 是否惰性代理)``；单接收器合并文件不复制进内存。"""
+    lazy = (path is None and info["merged_output"] and not info["transposed"]
+            and len(info["available_receivers"]) == 1)
+    if lazy:
+        from core.hdf5_array_proxy import HDF5ArrayProxy
+
+        return HDF5ArrayProxy(
+            source, f"/rxs/{info['receiver']}/{info['component']}", swmr=False,
+        ), True
+    return _output_array(path, (int(info["sample_count"]), int(info["trace_count"]))), False
+
+
+def _copy_waveforms(handle, info, matrix, cancel_requested, progress_callback) -> None:
+    samples = int(info["sample_count"])
+    traces = int(info["trace_count"])
+    block_rows = _DEFAULT_BLOCK_ROWS
+    if info["merged_output"]:
+        group = _hard_group(handle["rxs"], info["receiver"])
+        dataset = _hard_dataset(group, info["component"])
+        for start in range(0, samples, block_rows):
+            _check_cancel(cancel_requested)
+            end = min(start + block_rows, samples)
+            if info["transposed"]:
+                matrix[start:end, :] = dataset[:, start:end].T
+            else:
+                matrix[start:end, :] = dataset[start:end, :]
+            _emit(progress_callback, "copy_gprmax", end * traces, samples * traces)
+        return
+    for column, name in enumerate(info["available_receivers"]):
+        _check_cancel(cancel_requested)
+        group = _hard_group(handle["rxs"], name)
+        chosen = _receiver_component(group, info["component"])
+        dataset = _hard_dataset(group, chosen)
+        if dataset.ndim != 1:
+            raise ValueError(f"未合并的 gprMax 接收器 {name} 必须是一维时间序列")
+        if int(dataset.shape[0]) != samples:
+            raise ValueError(f"gprMax 接收器 {name} 的采样点数与其他接收器不一致")
+        for start in range(0, samples, block_rows):
+            _check_cancel(cancel_requested)
+            end = min(start + block_rows, samples)
+            matrix[start:end, column] = dataset[start:end]
+        _emit(progress_callback, "copy_gprmax", (column + 1) * samples, samples * traces)
+
+
+def _build_metadata(info: dict[str, Any], source: Path, traces: int,
+                    path: Path | None) -> dict[str, Any]:
+    metadata: dict[str, Any] = {
+        "source_name": source.name,
+        "source_format": FORMAT_NAME,
+        "source_kind": SOURCE_KIND,
+        "simulation": True,
+        "gprmax": {
+            "version": info["gprmax_version"],
+            "title": info["title"],
+            "merged_output": info["merged_output"],
+            "component": info["component"],
+            "receiver": info["receiver"],
+            "receiver_name": info["receiver_name"],
+            "receiver_position_m": info["receiver_position_m"],
+            "nx_ny_nz": info["nx_ny_nz"],
+            "dx_dy_dz": info["dx_dy_dz"],
+            "grid_spacing_source": info.get("grid_spacing_source", ""),
+            "srcsteps": info["srcsteps"],
+            "rxsteps": info["rxsteps"],
+        },
+        "simulation_component": info["component"],
+        "simulation_ntraces": traces,
+        "time_axis_status": "known",
+        "time_axis_endpoint": False,
+        "time_step_s": info["dt_s"],
+        "time_sample_offset_s": info["time_sample_offset_s"],
+        "time_axis_convention": "gprmax_sample_interval",
+        "distance_axis_status": info["distance_axis_status"],
+    }
+    if path is not None:
+        metadata["staging_matrix_path"] = str(path)
+    if traces > 1 and info["distance_axis_status"] != "unknown":
+        step = float(np.median(np.diff(np.asarray(info["distance_axis_m"], dtype=np.float64))))
+        if np.isfinite(step) and step > 0:
+            metadata["trace_interval_m"] = step
+    sidecar = read_input_sidecar_metadata(source)
+    if sidecar:
+        metadata["gprmax_input"] = sidecar
+        if sidecar.get("center_frequency_hz"):
+            metadata["center_frequency_hz"] = float(sidecar["center_frequency_hz"])
+        if sidecar.get("relative_permittivity"):
+            metadata["model_relative_permittivity"] = float(sidecar["relative_permittivity"])
+    positions = info.get("trace_positions_m")
+    if positions is not None:
+        if len(positions) <= _MAX_INLINE_POSITIONS:
+            metadata["trace_positions_m"] = np.asarray(positions, dtype=np.float64).tolist()
+        else:
+            metadata["trace_positions_m_first"] = np.asarray(positions[0], dtype=np.float64).tolist()
+            metadata["trace_positions_m_last"] = np.asarray(positions[-1], dtype=np.float64).tolist()
+            metadata["trace_positions_m_truncated"] = True
+    return metadata
+
+
 def load_gprmax_hdf5(
     handle: h5py.File,
     info: dict[str, Any],
@@ -322,116 +444,26 @@ def load_gprmax_hdf5(
 
     samples = int(info["sample_count"])
     traces = int(info["trace_count"])
-    transposed = bool(info["transposed"])
-    block_rows = _DEFAULT_BLOCK_ROWS
-    matrix = None
     path = Path(output_npy) if output_npy is not None else None
-    lazy = (
-        path is None and info["merged_output"] and not transposed
-        and len(info["available_receivers"]) == 1
-    )
+    matrix = None
     try:
         _check_cancel(cancel_requested)
-        if lazy:
-            # 单接收器合并文件本身就是 (采样点, 道)；直接按块读取，
-            # 不把整幅剖面复制进内存（与采集 HDF5 的代理策略一致）。
-            from core.hdf5_array_proxy import HDF5ArrayProxy
-
-            matrix = HDF5ArrayProxy(
-                source, f"/rxs/{info['receiver']}/{info['component']}", swmr=False,
-            )
-        else:
-            matrix = _output_array(path, (samples, traces))
-        if info["merged_output"] and not lazy:
-            group = _hard_group(handle["rxs"], info["receiver"])
-            dataset = _hard_dataset(group, info["component"])
-            rows = samples
-            for start in range(0, rows, block_rows):
-                _check_cancel(cancel_requested)
-                end = min(start + block_rows, rows)
-                if transposed:
-                    matrix[start:end, :] = dataset[:, start:end].T
-                else:
-                    matrix[start:end, :] = dataset[start:end, :]
-                _emit(progress_callback, "copy_gprmax", end * traces, samples * traces)
-        elif not info["merged_output"]:
-            for column, name in enumerate(info["available_receivers"]):
-                _check_cancel(cancel_requested)
-                group = _hard_group(handle["rxs"], name)
-                chosen = _receiver_component(group, info["component"])
-                dataset = _hard_dataset(group, chosen)
-                if dataset.ndim != 1:
-                    raise ValueError(f"未合并的 gprMax 接收器 {name} 必须是一维时间序列")
-                if int(dataset.shape[0]) != samples:
-                    raise ValueError(f"gprMax 接收器 {name} 的采样点数与其他接收器不一致")
-                for start in range(0, samples, block_rows):
-                    _check_cancel(cancel_requested)
-                    end = min(start + block_rows, samples)
-                    matrix[start:end, column] = dataset[start:end]
-                _emit(progress_callback, "copy_gprmax", (column + 1) * samples, samples * traces)
+        matrix, lazy = _allocate_matrix(handle, info, source, path)
+        if not lazy:
+            _copy_waveforms(handle, info, matrix, cancel_requested, progress_callback)
         if path is not None:
             matrix.flush()
 
         dt = float(info["dt_s"])
         offset = float(info["time_sample_offset_s"])
         time_axis = ((np.arange(samples, dtype=np.float64) * dt) + offset).astype(np.float32) * 1e9
-        distance = np.asarray(info["distance_axis_m"], dtype=np.float32)
         window_ns = float(time_axis[-1]) if samples > 1 else float(dt * 1e9)
-
-        metadata: dict[str, Any] = {
-            "source_name": source.name,
-            "source_format": FORMAT_NAME,
-            "source_kind": SOURCE_KIND,
-            "simulation": True,
-            "gprmax": {
-                "version": info["gprmax_version"],
-                "title": info["title"],
-                "merged_output": info["merged_output"],
-                "component": info["component"],
-                "receiver": info["receiver"],
-                "receiver_name": info["receiver_name"],
-                "receiver_position_m": info["receiver_position_m"],
-                "nx_ny_nz": info["nx_ny_nz"],
-                "dx_dy_dz": info["dx_dy_dz"],
-                "grid_spacing_source": info.get("grid_spacing_source", ""),
-                "srcsteps": info["srcsteps"],
-                "rxsteps": info["rxsteps"],
-            },
-            "simulation_component": info["component"],
-            "simulation_ntraces": traces,
-            "time_axis_status": "known",
-            "time_axis_endpoint": False,
-            "time_step_s": dt,
-            "time_sample_offset_s": offset,
-            "time_axis_convention": "gprmax_sample_interval",
-            "distance_axis_status": info["distance_axis_status"],
-        }
-        if path is not None:
-            metadata["staging_matrix_path"] = str(path)
-        if traces > 1 and info["distance_axis_status"] != "unknown":
-            step = float(np.median(np.diff(np.asarray(info["distance_axis_m"], dtype=np.float64))))
-            if np.isfinite(step) and step > 0:
-                metadata["trace_interval_m"] = step
-        sidecar = read_input_sidecar_metadata(source)
-        if sidecar:
-            metadata["gprmax_input"] = sidecar
-            if sidecar.get("center_frequency_hz"):
-                metadata["center_frequency_hz"] = float(sidecar["center_frequency_hz"])
-            if sidecar.get("relative_permittivity"):
-                metadata["model_relative_permittivity"] = float(sidecar["relative_permittivity"])
-        positions = info.get("trace_positions_m")
-        if positions is not None:
-            if len(positions) <= _MAX_INLINE_POSITIONS:
-                metadata["trace_positions_m"] = np.asarray(positions, dtype=np.float64).tolist()
-            else:
-                metadata["trace_positions_m_first"] = np.asarray(positions[0], dtype=np.float64).tolist()
-                metadata["trace_positions_m_last"] = np.asarray(positions[-1], dtype=np.float64).tolist()
-                metadata["trace_positions_m_truncated"] = True
+        metadata = _build_metadata(info, source, traces, path)
 
         return GPRDataSet(
             line_id=line_id,
             matrix=matrix,
-            distance_axis_m=distance,
+            distance_axis_m=np.asarray(info["distance_axis_m"], dtype=np.float32),
             time_axis_ns=time_axis,
             depth_axis_m=time_to_depth_axis(time_axis, dielectric_constant),
             source_path=str(source),
@@ -446,8 +478,6 @@ def load_gprmax_hdf5(
         if path is not None:
             path.unlink(missing_ok=True)
         raise
-
-
 def apply_neighbour_grid_spacing(dataset: Any, source_hdf5: str | Path) -> bool:
     """导入到项目后，用原始路径旁的 ``.in`` 补算 rxsteps 横轴。
 

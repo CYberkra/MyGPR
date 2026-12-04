@@ -726,6 +726,35 @@ def load_gpr_dataset(
     )
 
 
+def _load_hdf5_variant(h5, src, *, line_id, matrix_path, length_m, dielectric_constant,
+                       cancel_requested, progress_callback):
+    """成果 / gprMax 仿真 / CDUT 采集三条专用分支；都不匹配时返回 None。"""
+    from core.acquisition_hdf5 import inspect_acquisition_hdf5, load_acquisition_hdf5
+    from core.gprmax_hdf5 import inspect_gprmax_hdf5, load_gprmax_hdf5
+    from core.processing_result_hdf5 import is_processing_result, load_processing_result
+
+    if is_processing_result(h5):
+        return load_processing_result(
+            h5, source=src, line_id=line_id, output_npy=matrix_path,
+            cancel_requested=cancel_requested, progress_callback=progress_callback)
+    simulation = inspect_gprmax_hdf5(h5)
+    if simulation is not None:
+        return load_gprmax_hdf5(
+            h5, simulation, source=src, line_id=line_id,
+            dielectric_constant=dielectric_constant, output_npy=matrix_path,
+            cancel_requested=cancel_requested, progress_callback=progress_callback,
+        )
+    acquisition = inspect_acquisition_hdf5(h5)
+    if acquisition is not None:
+        return load_acquisition_hdf5(
+            h5, acquisition, source=src, line_id=line_id,
+            length_m=length_m, dielectric_constant=dielectric_constant,
+            output_npy=matrix_path, cancel_requested=cancel_requested,
+            progress_callback=progress_callback,
+        )
+    return None
+
+
 def load_gpr_dataset_for_import(
     path: str | Path,
     *,
@@ -789,33 +818,15 @@ def load_gpr_dataset_for_import(
                 matrix._mmap.close()
                 matrix_path.unlink(missing_ok=True)
     elif suffix in {".h5", ".hdf5"}:
-        from core.acquisition_hdf5 import inspect_acquisition_hdf5, load_acquisition_hdf5
-
         if h5py is None:
             raise RuntimeError("h5py is not available; cannot load HDF5 GPR data")
         with h5py.File(src, "r") as h5:
-            from core.gprmax_hdf5 import inspect_gprmax_hdf5, load_gprmax_hdf5
-            from core.processing_result_hdf5 import is_processing_result, load_processing_result
-
-            if is_processing_result(h5):
-                return load_processing_result(
-                    h5, source=src, line_id=line_id, output_npy=matrix_path,
-                    cancel_requested=cancel_requested, progress_callback=progress_callback)
-            simulation = inspect_gprmax_hdf5(h5)
-            if simulation is not None:
-                return load_gprmax_hdf5(
-                    h5, simulation, source=src, line_id=line_id,
-                    dielectric_constant=dielectric_constant, output_npy=matrix_path,
-                    cancel_requested=cancel_requested, progress_callback=progress_callback,
-                )
-            acquisition = inspect_acquisition_hdf5(h5)
-            if acquisition is not None:
-                return load_acquisition_hdf5(
-                    h5, acquisition, source=src, line_id=line_id,
-                    length_m=length_m, dielectric_constant=dielectric_constant,
-                    output_npy=matrix_path, cancel_requested=cancel_requested,
-                    progress_callback=progress_callback,
-                )
+            loaded = _load_hdf5_variant(
+                h5, src, line_id=line_id, matrix_path=matrix_path, length_m=length_m,
+                dielectric_constant=dielectric_constant, cancel_requested=cancel_requested,
+                progress_callback=progress_callback)
+            if loaded is not None:
+                return loaded
         matrix = load_hdf5_for_import(src, matrix_path, cancel_requested=cancel_requested, progress_callback=progress_callback)
         fmt = "hdf5-matrix-chunked"
     else:

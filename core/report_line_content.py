@@ -25,39 +25,63 @@ def _acquisition_frequency(metadata, iczt, manual):
     return frequency
 
 
+def _origin_rows(line, metadata, manual):
+    """数据来源三行：仿真与实测必须一眼可分。"""
+    simulation = (bool(metadata.get('simulation'))
+                  or str(getattr(line, 'data_format', '') or '') == 'gprmax-hdf5')
+    antenna = manual.get('antenna') or metadata.get('antenna_model')
+    if not simulation:
+        return {'数据来源': '实测采集', '天线': antenna or '未记录'}
+    info = metadata.get('gprmax') if isinstance(metadata.get('gprmax'), dict) else {}
+    return {
+        '数据来源': 'gprMax 正演仿真（非实测）',
+        '仿真模型': f"gprMax {info.get('version') or '?'} · {info.get('title') or '未命名'}",
+        '天线': antenna or '理想赫兹偶极子',
+    }
+
+
+def _row_power(metadata, manual):
+    value = metadata.get('tx_power_dbm')
+    if isinstance(value, (int, float)) and np.isfinite(value):
+        return f'{value:g} dBm（设备设定）'
+    return manual.get('power') or '未记录'
+
+
+def _row_spacing(metadata):
+    spacing = metadata.get('trace_interval_m')
+    if isinstance(spacing, (int, float)) and np.isfinite(spacing) and spacing > 0:
+        return f'{spacing:g} m'
+    return '未记录'
+
+
+def _row_length(line):
+    length = getattr(line, 'length_m', 0) or 0
+    if (np.isfinite(length) and length > 0
+            and getattr(line, 'distance_override', '') != 'unknown'):
+        return f'{length:g} m'
+    return '未知'
+
+
 def acquisition_rows(dataset, line, project, manual):
     metadata = dataset.metadata if dataset is not None else {}
     metadata = {**(metadata.get('metadata') or {}), **metadata}
     iczt = (metadata.get('sfcw') or {}).get('iczt') or {}
     frequency = _acquisition_frequency(metadata, iczt, manual)
     time_known = dataset is not None and metadata.get('time_axis_status') == 'known' and dataset.time_window_ns > 0
-    length = getattr(line, 'length_m', 0) or 0
-    spacing = metadata.get('trace_interval_m')
-    if not isinstance(spacing, (int, float)) or not np.isfinite(spacing) or spacing <= 0:
-        spacing = None
-    recorded_power = metadata.get('tx_power_dbm')
     date = str(metadata.get('created') or '')[:10]
-    simulation = bool(metadata.get('simulation')) or str(getattr(line, 'data_format', '') or '') == 'gprmax-hdf5'
-    simulation_info = metadata.get('gprmax') if isinstance(metadata.get('gprmax'), dict) else {}
     return {
         '设备': project.get('device_model') or '未记录',
-        '数据来源': ('gprMax 正演仿真（非实测）' if simulation else '实测采集'),
-        '仿真模型': (f"gprMax {simulation_info.get('version') or '?'} · {simulation_info.get('title') or '未命名'}"
-                     if simulation else ''),
-        '天线': manual.get('antenna') or metadata.get('antenna_model') or ('理想赫兹偶极子' if simulation else '未记录'),
+        **_origin_rows(line, metadata, manual),
         '平台／方式': manual.get('platform') or '未记录',
         '采集日期': manual.get('survey_date') or (f'{date}（采集文件创建日期）' if date else '未记录'),
         '频段／中心频率': frequency,
-        '功率': (f'{recorded_power:g} dBm（设备设定）'
-                 if isinstance(recorded_power, (int, float)) and np.isfinite(recorded_power)
-                 else manual.get('power') or '未记录'),
+        '功率': _row_power(metadata, manual),
         '频点／转换窗': (f"{iczt['n_freq']} 点 · {iczt.get('window') or '矩形窗'}" if 'n_freq' in iczt else ''),
         '存储分量': metadata.get('store_component') or '未记录',
         '时窗': f'{dataset.time_window_ns:g} ns' if time_known else '未记录',
         '采样点／道数': f'{dataset.sample_count} × {dataset.trace_count}' if dataset is not None else '未记录',
-        '长度': (f'{length:g} m' if np.isfinite(length) and length > 0
-                 and getattr(line, 'distance_override', '') != 'unknown' else '未知'),
-        '道间距': f'{spacing:g} m' if spacing is not None else '未记录',
+        '长度': _row_length(line),
+        '道间距': _row_spacing(metadata),
         '定位': getattr(line, 'rtk_status', '') or '未定位',
         '补录依据': (manual.get('source') or '人工补录') if any(manual.get(key) for key in MANUAL_ACQUISITION_FIELDS if key != 'source') else '',
     }
