@@ -29,8 +29,16 @@ for path in (source / "config").rglob("*"):
         datas.append((str(path), relative.as_posix()))
 datas.append((os.environ["MYGPR_FREEZE_ICON"], "."))
 
+gui_script = recipe / "launcher.py"
+batch_script = recipe / "batch_launcher.py"
+batch_enabled = (source / "core/cdut_batch_input.py").is_file()
+entries = [str(gui_script)]
+if batch_enabled:
+    entries.append(str(batch_script))
+    hiddenimports.append("matplotlib.backends.backend_agg")
+
 a = Analysis(
-    [str(recipe / "launcher.py")],
+    entries,
     pathex=[str(source)],
     binaries=update_binaries,
     datas=datas,
@@ -57,12 +65,23 @@ for name, origin, kind in a.binaries:
     if not any(Path(origin).resolve().is_relative_to(root) for root in allowed):
         raise ValueError(f'Native dependency outside the build environment: {name}: {origin}')
 pyz = PYZ(a.pure)
+gui_scripts = [entry for entry in a.scripts if Path(entry[1]).resolve() != batch_script]
 exe = EXE(
-    pyz, a.scripts, [], exclude_binaries=True,
+    pyz, gui_scripts, [], exclude_binaries=True,
     name="MyGPR", debug=False, bootloader_ignore_signals=False,
     strip=False, upx=False, console=False,
     icon=os.environ["MYGPR_FREEZE_ICON"],
     version=os.environ["MYGPR_FREEZE_VERSION_INFO"],
     contents_directory="_internal",
 )
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="MyGPR")
+executables = [exe]
+if batch_enabled:
+    # Both entries need the bootloader and runtime hooks, and each EXE must
+    # run only its own application script.
+    batch_scripts = [entry for entry in a.scripts if Path(entry[1]).resolve() != gui_script]
+    executables.append(EXE(
+        pyz, batch_scripts, [], exclude_binaries=True,
+        name="mygpr-batch", debug=False, bootloader_ignore_signals=False,
+        strip=False, upx=False, console=True, contents_directory="_internal",
+    ))
+coll = COLLECT(*executables, a.binaries, a.datas, strip=False, upx=False, name="MyGPR")

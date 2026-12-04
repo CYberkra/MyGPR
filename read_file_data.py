@@ -146,7 +146,8 @@ def savecsv(data, path: str):
 
 
 def save_image(data, outimagename: str, title: str = '',
-               time_range=None, distance_range=None, cmap='gray', **imshow_kwargs):
+               time_range=None, distance_range=None, cmap='gray', *,
+               x_label='Distance (m)', y_label='Time (ns)', **imshow_kwargs):
     """Save B-scan image with backward-compatible colormap kwargs.
 
     Notes:
@@ -167,8 +168,8 @@ def save_image(data, outimagename: str, title: str = '',
             extent = [distance_range[0], distance_range[1], time_range[1], time_range[0]]
         ax.imshow(arr, cmap=cmap, aspect='auto', extent=extent, **imshow_kwargs)
         ax.set_title(title)
-        ax.set_xlabel('Distance (m)')
-        ax.set_ylabel('Time (ns)')
+        ax.set_xlabel(x_label)
+        ax.set_ylabel(y_label)
         try:
             fig.tight_layout()
         except MemoryError:

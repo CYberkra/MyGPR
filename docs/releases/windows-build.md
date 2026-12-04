@@ -28,7 +28,12 @@ output/windows-build-env/Scripts/python.exe -m pip install "./mygpr-0.12.0-py3-n
 `packaging/windows/MyGPR.spec` 显式收集动态算法、配置、VERSION 和包元数据；
 `MyGPR.iss` 为安装器配方。`launcher.py` 提供 `--package-check <report.json> --hdf5 <file>`，
 检查冻结环境版本、处理/自动调参、GIS 驱动、真实 HDF5 矩阵与源文件不变性。
-普通 GUI 启动沿用发行版 `app_qt.py`。
+普通 GUI 启动沿用发行版 `app_qt.py`。含采集批处理接口的版本同时构建 `mygpr-batch.exe`。
+构建时用冻结入口执行 CSV、HDF5 和错误输入作业，并记录三档 HDF5 的峰值工作集与输出空间。
+结果见 `frozen-batch-check.json`。Windows 打包工作流的安装检查见 `installed-batch-check.json`。
+快捷 F-K 在样点、道号坐标运行。源文件未提供物理时窗时，批处理摘要保留时轴未知。
+验证独立安装包时，可将构建记录里的 `batch_executable_sha256` 传给
+`verify_install.py --batch-sha256`，核对已安装批处理文件和版本。
 
 ## 安装验证
 

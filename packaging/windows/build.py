@@ -174,6 +174,17 @@ def main():
                              MYGPR_SETTINGS_FILE=str(output / 'build-check/config/settings.json'))
     run([dist / 'MyGPR.exe', '--package-check', output / 'frozen-build-check.json'],
         cwd=output, env=check_environment, timeout=120)
+    executables = [dist / 'MyGPR.exe']
+    batch_executable = dist / 'mygpr-batch.exe'
+    if (source / 'core/cdut_batch_input.py').is_file():
+        from check_batch import verify_frozen_batch
+
+        batch_environment = check_environment | {"PATH": os.pathsep.join([
+            str(Path(os.environ['SystemRoot']) / 'System32'), os.environ['SystemRoot'],
+        ])}
+        verify_frozen_batch(batch_executable, version, output / 'frozen-batch-check.json',
+                            env=batch_environment)
+        executables.append(batch_executable)
     signing = []
     if args.certificate_thumbprint:
         import re
@@ -181,8 +192,9 @@ def main():
             raise ValueError('Certificate thumbprint must be 40 hexadecimal characters')
         command = ['signtool.exe', 'sign', '/sha1', args.certificate_thumbprint,
                    '/fd', 'SHA256', '/td', 'SHA256', '/tr', 'https://timestamp.digicert.com']
-        run([*command, dist / 'MyGPR.exe'])
-        run(['signtool.exe', 'verify', '/pa', dist / 'MyGPR.exe'])
+        for executable in executables:
+            run([*command, executable])
+            run(['signtool.exe', 'verify', '/pa', executable])
         signing = ['/DMyGPRSigned', '/SMyGPRSigner=' + subprocess.list2cmdline(command) + ' $f']
     # Only hashed files shipped by an earlier package can be removed on upgrade.
     managed = []
@@ -192,6 +204,9 @@ def main():
                 digest = hashlib.file_digest(stream, 'sha256').hexdigest()
             managed.append(f'{digest}|{path.relative_to(dist).as_posix()}')
     (dist / 'mygpr-managed-files.txt').write_text('\n'.join(managed) + '\n', encoding='utf-8')
+    if batch_executable in executables:
+        with batch_executable.open('rb') as stream:
+            provenance['batch_executable_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
     run([args.inno.resolve(), f'/DAppVersion={version}', f'/DAppFileVersion={".".join(map(str, version_tuple))}',
          f'/DDistDir={dist}', f'/DOutputDir={output / "assets"}', f'/DIconPath={icon}',
          *signing, RECIPE / 'MyGPR.iss'])

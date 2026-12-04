@@ -9,7 +9,17 @@ on:
       - 'packaging/windows/MyGPR.spec'
       - 'packaging/windows/MyGPR.iss'
       - 'packaging/windows/launcher.py'
+      - 'packaging/windows/batch_launcher.py'
+      - 'packaging/windows/check_batch.py'
       - 'packaging/windows/runtime_hook.py'
+      - 'cli_batch.py'
+      - 'core/acquisition_hdf5.py'
+      - 'core/cdut_acquisition_import.py'
+      - 'core/cdut_batch_input.py'
+      - 'core/gpr_data_model.py'
+      - 'mygpr/domain/processing/models.py'
+      - 'mygpr/infrastructure/processing/native_adapter.py'
+      - 'read_file_data.py'
       - 'packaging/windows/update_tools.py'
       - 'config/windows_updates.json'
       - 'ui/resources/mygpr_logo.png'
@@ -86,6 +96,9 @@ jobs:
           if ($env:MYGPR_PACKAGE_VARIANT -eq 'release') {
             Copy-Item -Path 'output/release-wheels/*.whl' -Destination 'output/windows-release/assets/'
           }
+      - name: Verify installed batch entry
+        shell: pwsh
+        run: python packaging/windows/check_batch.py "output/windows-$env:MYGPR_PACKAGE_VARIANT"
       - name: Upload complete package and provenance
         if: always()
         uses: actions/upload-artifact@v4
@@ -95,5 +108,7 @@ jobs:
             output/windows-${{ matrix.variant }}/assets/
             output/windows-${{ matrix.variant }}/build-provenance.json
             output/windows-${{ matrix.variant }}/frozen-build-check.json
+            output/windows-${{ matrix.variant }}/frozen-batch-check.json
+            output/windows-${{ matrix.variant }}/installed-batch-check.json
           if-no-files-found: error
           retention-days: 7
