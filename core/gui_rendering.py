@@ -352,6 +352,10 @@ def bundle_from_dataset(dataset: Any, **kw: Any) -> PreviewBundle:
         depth_axis = sample_axis
 
     title = kw.pop("title", "") or str(getattr(dataset, "line_id", "") or "")
+    from core.gprmax_hdf5 import is_simulation_dataset
+    if title and is_simulation_dataset(dataset):
+        # 仿真数据必须在图内就自证来源，不能与实测成果混读。
+        title = f"仿真 · {title}"
     elevation = kw.pop("trace_elevation_m", None)
     if elevation is None:
         elevation = _dataset_elevation(dataset, trace_count)

@@ -27,6 +27,47 @@ from core.trajectory_model import TrajectoryModel, TrajectoryPoint
 from core.field_data_quality import LineDataQualityReport, evaluate_line_data_quality
 
 
+def _attach_source_metadata(dataset, source) -> None:
+    """项目副本旁没有 .in：横轴与模型参数从原始路径补一次。"""
+    if dataset.format_name != "gprmax-hdf5":
+        return
+    from core.gprmax_hdf5 import apply_neighbour_grid_spacing, read_input_sidecar_metadata
+
+    apply_neighbour_grid_spacing(dataset, source)
+    if "gprmax_input" in dataset.metadata:
+        return
+    sidecar = read_input_sidecar_metadata(source)
+    if not sidecar:
+        return
+    dataset.metadata["gprmax_input"] = sidecar
+    if sidecar.get("center_frequency_hz"):
+        dataset.metadata["center_frequency_hz"] = float(sidecar["center_frequency_hz"])
+    if sidecar.get("relative_permittivity"):
+        dataset.metadata["model_relative_permittivity"] = float(sidecar["relative_permittivity"])
+
+
+def _apply_manual_axes(dataset, time_window_ns, trace_interval_m) -> None:
+    if time_window_ns is None and trace_interval_m is None:
+        return
+    if dataset.format_name not in {'csv-matrix-chunked', 'npy-matrix-chunked', 'hdf5-matrix-chunked'}:
+        raise ValueError('手动轴参数仅适用于不含物理轴的纯矩阵文件。')
+    if dataset.sample_count < 2:
+        raise ValueError('至少需要两个采样点才能设置首末采样跨度。')
+    if (time_window_ns is None or trace_interval_m is None or
+            not np.isfinite(time_window_ns) or not np.isfinite(trace_interval_m) or
+            time_window_ns <= 0 or trace_interval_m <= 0):
+        raise ValueError('时间窗和道间距必须为有限正数。')
+    dataset.time_window_ns = float(time_window_ns)
+    dataset.time_axis_ns = np.linspace(0, time_window_ns, dataset.sample_count, dtype=np.float32)
+    from core.gpr_data_model import time_to_depth_axis
+    dataset.depth_axis_m = time_to_depth_axis(dataset.time_axis_ns, dataset.dielectric_constant)
+    dataset.distance_axis_m = np.arange(dataset.trace_count, dtype=np.float32) * float(trace_interval_m)
+    dataset.metadata.update(physical_axes_source='user_input', time_axis_endpoint=True,
+                            time_axis_status='known',
+                            time_step_s=float(time_window_ns) * 1e-9 / max(dataset.sample_count - 1, 1),
+                            trace_interval_m=float(trace_interval_m), distance_axis_status='provided_length')
+
+
 class FieldLineStoreMixin:
     """Manage measurement-line records and normalized raw artifacts."""
 
@@ -186,24 +227,8 @@ class FieldLineStoreMixin:
                 cancel_requested=cancel_requested,
                 progress_callback=progress_callback,
             )
-            if time_window_ns is not None or trace_interval_m is not None:
-                if dataset.format_name not in {'csv-matrix-chunked', 'npy-matrix-chunked', 'hdf5-matrix-chunked'}:
-                    raise ValueError('手动轴参数仅适用于不含物理轴的纯矩阵文件。')
-                if dataset.sample_count < 2:
-                    raise ValueError('至少需要两个采样点才能设置首末采样跨度。')
-                if (time_window_ns is None or trace_interval_m is None or
-                    not np.isfinite(time_window_ns) or not np.isfinite(trace_interval_m) or
-                    time_window_ns <= 0 or trace_interval_m <= 0):
-                    raise ValueError('时间窗和道间距必须为有限正数。')
-                dataset.time_window_ns = float(time_window_ns)
-                dataset.time_axis_ns = np.linspace(0, time_window_ns, dataset.sample_count, dtype=np.float32)
-                from core.gpr_data_model import time_to_depth_axis
-                dataset.depth_axis_m = time_to_depth_axis(dataset.time_axis_ns, dataset.dielectric_constant)
-                dataset.distance_axis_m = np.arange(dataset.trace_count, dtype=np.float32) * float(trace_interval_m)
-                dataset.metadata.update(physical_axes_source='user_input', time_axis_endpoint=True,
-                                        time_axis_status='known',
-                                        time_step_s=float(time_window_ns) * 1e-9 / max(dataset.sample_count - 1, 1),
-                                        trace_interval_m=float(trace_interval_m), distance_axis_status='provided_length')
+            _attach_source_metadata(dataset, src)
+            _apply_manual_axes(dataset, time_window_ns, trace_interval_m)
             trajectory_rows = dataset.metadata.pop("trajectory_rows", None) if isinstance(dataset.metadata, dict) else None
             dataset.metadata["acquisition_companion_files"] = companion_files
             dataset.metadata["marker_source_version"] = str(uuid.uuid4())
