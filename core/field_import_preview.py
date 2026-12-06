@@ -228,6 +228,72 @@ def _sidecar_preflight(src, suffix, sidecar, dielectric_constant, size, progress
     )
 
 
+def _gprmax_distance_hint(simulation) -> str:
+    status = simulation["distance_axis_status"]
+    if status == "unknown":
+        return "文件未提供逐道坐标或网格间距，导入后横轴为未知；可在测线属性中补录长度"
+    if status == "gprmax_rx_steps":
+        source = str(simulation.get("grid_spacing_source") or "")
+        origin = (f"（网格间距取自 {source.split(':', 1)[1]}）"
+                  if source.startswith("sidecar:") else "")
+        return f"横轴按 rxsteps × 网格间距推算{origin}，不是逐道实测坐标"
+    return "仿真数据不含 GPS、姿态与真实采集时间，横轴由逐道接收器坐标推导"
+
+
+def _gprmax_preflight(src, suffix, size, dielectric_constant, progress_callback):
+    """gprMax 4.x 仿真分支；不是仿真文件时返回 None，交回 CDUT / 矩阵分支。"""
+    if h5py is None:
+        return None
+    from core.gprmax_hdf5 import (
+        FORMAT_NAME as GPRMAX_FORMAT_NAME,
+        SOURCE_KIND as GPRMAX_SOURCE_KIND,
+        inspect_gprmax_hdf5,
+        read_input_sidecar_metadata,
+    )
+
+    with h5py.File(src, "r") as handle:
+        simulation = inspect_gprmax_hdf5(handle)
+    if simulation is None:
+        return None
+
+    _emit(progress_callback, "inspect_header", size, size)
+    model = read_input_sidecar_metadata(src)
+    suggestions = [
+        _gprmax_distance_hint(simulation),
+        "深度换算使用导入时的介电常数，不等同于实测标定",
+    ]
+    if model.get("relative_permittivity"):
+        suggestions.append(
+            f"同目录 .in 声明背景相对介电常数 {model['relative_permittivity']:g}；"
+            "如用于深度换算请在导入时确认")
+    if model.get("center_frequency_hz"):
+        suggestions.append(f"激励波形中心频率约 {model['center_frequency_hz'] / 1e9:.3g} GHz")
+    version = str(simulation["gprmax_version"] or "")
+    version_label = (f"gprMax {version}" if version and version != "unknown"
+                     else "gprMax（未写入版本号）")
+    suggestions.append(f"已识别 {version_label}，分量 {simulation['component']}")
+
+    if simulation["merged_output"]:
+        message = ("可直接导入；已识别 gprMax 正演仿真 B-scan，"
+                   f"{simulation['sample_count']} 采样点 × {simulation['trace_count']} 道。")
+    else:
+        message = "可直接导入；已识别 gprMax 正演仿真结果（单次运行 / 多接收器）。"
+
+    return ImportPreflightResult(
+        path=str(src), exists=True, is_file=True, extension=suffix,
+        format_name=GPRMAX_FORMAT_NAME, support="direct", can_import=True,
+        message=message,
+        suggestions=tuple(suggestions),
+        sample_count=simulation["sample_count"], trace_count=simulation["trace_count"],
+        length_m=float(simulation["distance_axis_m"][-1]),
+        time_window_ns=float(simulation["time_window_ns"]),
+        dielectric_constant=float(dielectric_constant),
+        source_kind=GPRMAX_SOURCE_KIND, has_trajectory=False,
+        column_summary=(f"dtype=float32; 分量={simulation['component']}; "
+                        f"接收器={simulation['receiver']}"),
+    )
+
+
 def build_import_preflight(
     source: str | Path,
     *,
@@ -290,6 +356,10 @@ def build_import_preflight(
                 from core.acquisition_hdf5 import FORMAT_NAME, inspect_acquisition_hdf5
 
                 if h5py is not None:
+                    handled = _gprmax_preflight(
+                        src, suffix, size, dielectric_constant, progress_callback)
+                    if handled is not None:
+                        return handled
                     with h5py.File(src, "r") as handle:
                         acquisition = inspect_acquisition_hdf5(handle)
                     if acquisition is not None:

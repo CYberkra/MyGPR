@@ -36,11 +36,11 @@ GPR_FORMAT_SPECS: tuple[GPRFormatSpec, ...] = (
     ),
     GPRFormatSpec(
         key="gprmax_out",
-        display_name="gprMax output",
+        display_name="gprMax 3.x output",
         extensions=("out",),
         sidecars=("in",),
-        support="native",
-        notes="gprMax HDF5 .out；同目录 .in 用于补充道间距。",
+        support="recognized",
+        notes="gprMax 3.x HDF5 .out 需先转换；gprMax 4.x 原生 .h5 由导入预检按内容自动识别。",
     ),
     GPRFormatSpec(
         key="numpy_array",
@@ -54,7 +54,7 @@ GPR_FORMAT_SPECS: tuple[GPRFormatSpec, ...] = (
         display_name="CDUT acquisition / matrix HDF5",
         extensions=("h5", "hdf5"),
         support="native",
-        notes="CDUT traces 道×采样点采集格式，或通用采样点×道二维矩阵。",
+        notes="CDUT traces 道×采样点采集格式、gprMax 4.x 仿真输出，或通用采样点×道二维矩阵；预检按内容分流。",
     ),
     GPRFormatSpec(
         key="mala_rd",
