@@ -231,7 +231,7 @@ def _sidecar_preflight(src, suffix, sidecar, dielectric_constant, size, progress
 def _gprmax_distance_hint(simulation) -> str:
     status = simulation["distance_axis_status"]
     if status == "unknown":
-        return "文件未提供逐道坐标或网格间距，导入后横轴为未知；可在测线属性中补录长度"
+        return "文件中的信息不足以确定横轴距离；可在测线属性中补录长度"
     if status == "gprmax_rx_steps":
         source = str(simulation.get("grid_spacing_source") or "")
         origin = (f"（网格间距取自 {source.split(':', 1)[1]}）"

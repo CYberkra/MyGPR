@@ -132,12 +132,8 @@ def _trace_positions(handle, receiver: str, count: int) -> np.ndarray | None:
 def _distance_axis(positions: np.ndarray | None, steps_m: tuple[float, ...] | None,
                    count: int) -> tuple[np.ndarray, str]:
     if positions is not None and count > 1:
-        spread = positions.max(axis=0) - positions.min(axis=0)
-        if spread[1] <= 1e-9 and spread[2] <= 1e-9 and spread[0] > 1e-9:
-            axis = positions[:, 0] - positions[0, 0]
-        else:
-            deltas = np.linalg.norm(np.diff(positions, axis=0), axis=1)
-            axis = np.concatenate(([0.0], np.cumsum(deltas)))
+        deltas = np.linalg.norm(np.diff(positions, axis=0), axis=1)
+        axis = np.concatenate(([0.0], np.cumsum(deltas)))
         if np.all(np.isfinite(axis)) and axis[-1] > 0:
             return axis.astype(np.float32), "gprmax_trace_positions"
     if steps_m is not None and count > 1:
@@ -220,6 +216,13 @@ def _receiver_position(group: h5py.Group) -> tuple[float, float, float] | None:
     return tuple(float(v) for v in values)
 
 
+def _receiver_positions(group: h5py.Group, names: list[str]) -> np.ndarray | None:
+    positions = [_receiver_position(group[name]) for name in names]
+    if any(position is None for position in positions):
+        return None
+    return np.asarray(positions, dtype=np.float64)
+
+
 def _component_names(group: h5py.Group) -> list[str]:
     return [name for name in COMPONENT_ORDER
             if name in group and isinstance(group[name], h5py.Dataset)]
@@ -260,9 +263,9 @@ def inspect_gprmax_hdf5(
     dx_dy_dz, spacing_source = _resolve_spacing(handle)
     rxsteps = _vector_attr(handle, "rxsteps")
     srcsteps = _vector_attr(handle, "srcsteps")
-    steps_m = _steps_in_metres(handle, dx_dy_dz, rxsteps)
-
-    positions = _trace_positions(handle, receiver, trace_count) if merged else None
+    steps_m = _steps_in_metres(handle, dx_dy_dz, rxsteps) if merged else None
+    positions = (_trace_positions(handle, receiver, trace_count) if merged
+                 else _receiver_positions(handle["rxs"], names))
     distance, distance_status = _distance_axis(positions, steps_m, trace_count)
 
     grid = _vector_attr(handle, "nx_ny_nz")
@@ -491,8 +494,9 @@ def apply_neighbour_grid_spacing(dataset: Any, source_hdf5: str | Path) -> bool:
     trace_count = int(getattr(dataset, "trace_count", 0) or 0)
     if trace_count < 2:
         return False
-    steps = (metadata.get("gprmax") or {}).get("rxsteps")
-    if not steps:
+    gprmax = metadata.get("gprmax") or {}
+    steps = gprmax.get("rxsteps")
+    if not (gprmax.get("merged_output") and steps):
         return False
     neighbour = _neighbour_grid_spacing(Path(source_hdf5))
     if neighbour is None:
@@ -503,7 +507,7 @@ def apply_neighbour_grid_spacing(dataset: Any, source_hdf5: str | Path) -> bool:
         return False
     dataset.distance_axis_m = (np.arange(trace_count, dtype=np.float64) * step).astype(np.float32)
     metadata["distance_axis_status"] = "gprmax_rx_steps"
-    metadata.setdefault("gprmax", {})["grid_spacing_source"] = f"sidecar:{filename}"
+    gprmax["grid_spacing_source"] = f"sidecar:{filename}"
     return True
 
 

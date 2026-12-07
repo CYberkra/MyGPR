@@ -118,13 +118,16 @@ class _LiveSteps(QWidget):
         self._form.blockSignals(True)
         try:
             self._form.set_schema(entry.parameter_schema)
-            defaults = {item["name"]: item["default"] for item in entry.parameter_schema
-                        if "default" in item}
-            if entry.method_id == "time_to_depth" and self._time_step_ns > 0:
-                defaults["dt"] = self._time_step_ns
-            self._form.set_values(values or defaults)
+            self._form.set_values(self._parameters(entry, values))
         finally:
             self._form.blockSignals(False)
+
+    def _parameters(self, entry, values):
+        params = {item["name"]: item["default"] for item in entry.parameter_schema if "default" in item}
+        if entry.method_id == "time_to_depth" and self._time_step_ns > 0:
+            params["dt"] = self._time_step_ns
+        params.update(values)
+        return params
 
     def _store(self):
         item = self._list.currentItem()
@@ -143,7 +146,7 @@ class _LiveSteps(QWidget):
         choices = [self._steps[self._list.item(row).data(Qt.ItemDataRole.UserRole)]
                    for row in range(self._list.count())]
         self.applied.emit(pipeline_from_dicts([
-            {"method_id": entry.method_id, "params": values, "label": entry.display_name}
+            {"method_id": entry.method_id, "params": self._parameters(entry, values), "label": entry.display_name}
             for entry, values in choices
         ], name="实时处理"))
 
