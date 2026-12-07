@@ -167,12 +167,17 @@ class Desktop:
             button = self.button('^检查更新$')
             if button is not None:
                 return button
-            navigation = self.button('^设置$')
-            if navigation is not None:
+            category = self.button('^关于与更新$')
+            if category is not None:
+                category.click_input()
+            else:
+                navigation = self.button('^(设置|系统设置)$')
+                if navigation is None:
+                    return None
                 navigation.click_input()
-                rectangle = self.main.rectangle()
-                scroll(coords=(rectangle.left + rectangle.width() * 2 // 3,
-                               rectangle.top + rectangle.height() // 2), wheel_dist=-35)
+            rectangle = self.main.rectangle()
+            scroll(coords=(rectangle.left + rectangle.width() * 2 // 3,
+                           rectangle.top + rectangle.height() // 2), wheel_dist=-35)
             return None
 
         self.main.set_focus()

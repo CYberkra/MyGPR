@@ -155,8 +155,17 @@ def main():
             else:
                 raise AssertionError('Settings navigation not exposed by UIA')
             from pywinauto.mouse import scroll
-            rectangle = window.rectangle()
-            scroll(coords=(rectangle.right - 300, rectangle.top + rectangle.height() // 2), wheel_dist=-20)
+            from pywinauto.timings import TimeoutError as UIATimeoutError
+
+            about = window.child_window(title='关于与更新', control_type='Button')
+            try:
+                about.wait('visible enabled', timeout=5)
+            except UIATimeoutError:
+                # In older installers the About block is on the settings scroll page.
+                rectangle = window.rectangle()
+                scroll(coords=(rectangle.right - 300, rectangle.top + rectangle.height() // 2), wheel_dist=-20)
+            else:
+                about.click_input()
             window.child_window(title=args.expected_version, control_type='Text').wait('visible', timeout=20)
             window.capture_as_image().save(output / 'installed-settings.png')
             evidence['checks']['native-settings-version'] = args.expected_version
