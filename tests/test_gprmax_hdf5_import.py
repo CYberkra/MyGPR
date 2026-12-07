@@ -93,6 +93,25 @@ def test_detects_and_loads_merged_bscan(tmp_path):
     np.testing.assert_allclose(dataset.distance_axis_m, 0.02 * np.arange(12), atol=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("x_positions", "expected_distances"),
+    [([1.0, 0.7, 0.1], [0.0, 0.3, 0.9]), ([0.0, 0.4, 0.2], [0.0, 0.4, 0.6])],
+)
+def test_merged_scan_uses_cumulative_distance_in_trace_order(tmp_path, x_positions, expected_distances):
+    source = tmp_path / "study_merged.h5"
+    write_gprmax_merged(source, traces=len(x_positions))
+    with h5py.File(source, "r+") as handle:
+        handle["trace_metadata/rxs/rx1/Position"][:, 0] = x_positions
+
+    preview = build_import_preflight(source)
+    assert preview.length_m == pytest.approx(expected_distances[-1])
+    store = FieldProjectStore.create_empty(tmp_path / "project", name="study")
+    import_line_data(store, source, line_id="L01", name="Study")
+    imported = FieldProjectStore.open(store.root).load_gpr_dataset("L01")
+    assert imported.metadata["distance_axis_status"] == "gprmax_trace_positions"
+    np.testing.assert_allclose(imported.distance_axis_m, expected_distances, atol=1e-6)
+
+
 def write_legacy_merged(path, *, traces=20, samples=64):
     """模拟无 gprMax 版本号、无 dx_dy_dz、无逐道坐标的自定义合并文件。"""
     values = np.arange(samples * traces, dtype=np.float32).reshape(samples, traces)
@@ -200,13 +219,36 @@ def test_multiple_receivers_become_columns(tmp_path):
     first = np.arange(16, dtype=np.float32)
     second = first + 100
     with h5py.File(source, "w") as handle:
-        handle.attrs.update(gprMax="4.0.2", Title="multi", Iterations=16, dt=DT)
+        handle.attrs.update(
+            gprMax="4.0.2", Title="multi", Iterations=16, dt=DT,
+            dx_dy_dz=(0.01, 0.01, 0.01), rxsteps=(2, 0, 0),
+        )
         _receiver(handle, "rx1", first, merged=False, position=(0.1, 0.3, 0.0))
         _receiver(handle, "rx2", second, merged=False, position=(0.2, 0.3, 0.0))
     dataset = load_gpr_dataset(source)
     assert dataset.matrix.shape == (16, 2)
     np.testing.assert_array_equal(dataset.matrix[:, 0], first)
     np.testing.assert_array_equal(dataset.matrix[:, 1], second)
+    np.testing.assert_allclose(dataset.distance_axis_m, [0.0, 0.1], atol=1e-6)
+    assert build_import_preflight(source).length_m == pytest.approx(0.1)
+
+
+def test_project_import_does_not_infer_receiver_spacing_from_model_run_steps(tmp_path):
+    source = tmp_path / "multi_rx.h5"
+    (tmp_path / "multi_rx.in").write_text("#dx_dy_dz: 0.01 0.01 0.01\n", encoding="utf-8")
+    values = np.arange(16, dtype=np.float32)
+    with h5py.File(source, "w") as handle:
+        handle.attrs.update(gprMax="4.0.2", Iterations=16, dt=DT, rxsteps=(2, 0, 0))
+        _receiver(handle, "rx1", values, merged=False)
+        receiver = _receiver(handle, "rx2", values, merged=False)
+        del receiver.attrs["Position"]
+
+    assert build_import_preflight(source).length_m == 0.0
+    store = FieldProjectStore.create_empty(tmp_path / "project", name="multi")
+    import_line_data(store, source, line_id="L01", name="Receivers")
+    dataset = FieldProjectStore.open(store.root).load_gpr_dataset("L01")
+    assert dataset.metadata["distance_axis_status"] == "unknown"
+    np.testing.assert_array_equal(dataset.distance_axis_m, [0.0, 0.0])
 
 
 def test_component_selection_requires_existing_dataset(tmp_path):

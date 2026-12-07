@@ -65,3 +65,27 @@ def test_window_shows_new_data_and_runs_pipeline_before_capture_stops(tmp_path, 
     finally:
         window.close()
         qapp.processEvents()
+
+
+def test_chained_depth_conversion_uses_live_sampling_interval(tmp_path, qapp):
+    _append(tmp_path, 0, 3)
+    window = LiveAcquisitionWindow(tmp_path)
+    window.show()
+    try:
+        _until(lambda: window._steps._apply.isEnabled())
+        steps = window._steps
+        for method_id in ("time_to_depth", "sec_gain"):
+            method = next(i for i, entry in enumerate(steps._methods) if entry.method_id == method_id)
+            steps._method.setCurrentIndex(method)
+            steps._add()
+
+        applied = []
+        steps.applied.connect(applied.append)
+        steps._apply.click()
+        assert applied[0].steps[0].params.get("dt") == pytest.approx(2.0)
+
+        _until(lambda: "已处理第 1–3 道" in window._processing_status.text())
+        assert window._result._depth_axis_m[-1] == pytest.approx(1.5)
+    finally:
+        window.close()
+        qapp.processEvents()
