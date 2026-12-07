@@ -157,7 +157,7 @@ def main():
             from pywinauto.mouse import scroll
             from pywinauto.timings import TimeoutError as UIATimeoutError
 
-            about = window.child_window(title='关于与更新', control_type='Button')
+            about = window.child_window(title='关于与更新', control_type='CheckBox')
             try:
                 about.wait('visible enabled', timeout=5)
             except UIATimeoutError:

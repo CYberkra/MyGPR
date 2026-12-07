@@ -147,10 +147,10 @@ class Desktop:
         self.main_handle = self.main.handle
         self.main = self.app.window(handle=self.main_handle)
 
-    def button(self, expression, *, native=False):
+    def button(self, expression, *, native=False, control_type='Button'):
         windows = self.native_windows() if native else [self.main]
         for window in windows:
-            for button in window.descendants(control_type='Button'):
+            for button in window.descendants(control_type=control_type):
                 if (re.search(expression, button.window_text(), re.I)
                         and button.is_visible() and button.is_enabled()):
                     return button
@@ -167,7 +167,7 @@ class Desktop:
             button = self.button('^检查更新$')
             if button is not None:
                 return button
-            category = self.button('^关于与更新$')
+            category = self.button('^关于与更新$', control_type='CheckBox')
             if category is not None:
                 category.click_input()
             else:

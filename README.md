@@ -62,7 +62,7 @@ Python **3.12–3.13**（钉版 `numpy==2.5.1` 要求 ≥3.12；CI 矩阵与 `re
 
 Windows 用户从 [最新正式版](https://github.com/CYberkra/MyGPR/releases/latest) 下载 `MyGPR-<版本>-Windows-x64-Setup.exe`。安装包面向 Windows 10 1809 及以上 / Windows 11 x64，内置 Python 和 Qt，SHA-256 见发行附件。
 
-从未内置更新器的旧版升级时，请手动运行新安装包。v0.13.0 安装版可从 **设置 → 关于 → 检查更新** 获取后续版本。源码及 wheel 用户可在同一位置打开发布页。见 [安装与升级说明](docs/releases/v0.13.0.md)。
+从未内置更新器的旧版升级时，请手动运行新安装包。v0.13.0 安装版可从 **设置 → 关于与更新 → 检查更新** 获取后续版本。源码及 wheel 用户可在同一位置打开发布页。见 [安装与升级说明](docs/releases/v0.13.0.md)。
 
 源码开发与 Python 包安装：
 
