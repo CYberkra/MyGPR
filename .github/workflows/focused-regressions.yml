@@ -112,6 +112,9 @@ jobs:
           $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
           [System.IO.File]::WriteAllText("$pwd/output/update-tls/server.key", $rsa.ExportPkcs8PrivateKeyPem())
       - name: Run selected regressions
+        env:
+          # Git Bash otherwise interprets a leading slash in a Base64 signature as a path.
+          MSYS2_ENV_CONV_EXCL: MYGPR_CI_INSTALLER_SIGNATURE
         shell: bash
         run: python scripts/run_ci_regressions.py --suite "$MYGPR_REGRESSION_SUITE"
       - name: Upload regression evidence
