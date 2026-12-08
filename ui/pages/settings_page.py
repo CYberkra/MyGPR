@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.settings_preview_bridge import SettingsPreviewBridge
 from qfluentwidgets import (
     CheckBox,
     ComboBox,
@@ -75,7 +76,7 @@ def _column(parent: QWidget) -> QVBoxLayout:
     return layout
 
 
-class SettingsPage(QWidget):
+class SettingsPage(SettingsPreviewBridge, QWidget):
     """Display preferences without owning writes or project data."""
 
     theme_changed = pyqtSignal(str)
@@ -697,14 +698,6 @@ class SettingsPage(QWidget):
 
     def focus_bscan_settings(self) -> None:
         self._go_to_target(SettingTarget('颜色映射', 'bscan', self._bscan_cmap_combo))
-
-    def set_preview_bundle(self, bundle) -> None:
-        """Receive the processing page's current input without owning file I/O."""
-        self._preview.set_preview_bundle(bundle)
-
-    def set_original_preview_bundle(self, bundle) -> None:
-        """Receive the raw input independently of the processing selection."""
-        self._preview.set_original_preview_bundle(bundle)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

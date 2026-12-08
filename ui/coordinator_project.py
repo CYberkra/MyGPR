@@ -1,25 +1,14 @@
 # -*- coding: utf-8 -*-
-"""ProjectChain — 项目/测线/成果/预览/导入/删除链 的子接线器。
+"""ProjectChain — 项目/测线/成果/预览/导入/删除链的子接线器。
 
-域归属（PageCoordinator 拆分的三段之一）：
-- 项目生命周期（打开/关闭/失败）与全页项目态重置；
-- 测线/成果/预览扇出（lines_updated、line_selected、artifacts_updated、
-  dataset/artifact 预览、预览失效）；
-- 导入 / 预检 / 传感器同步；
-- 成果删除链（后代闭包查询 → 级联确认框 → 提交删除）；
-- 成果（交付）页与备份/恢复/报告链、空间页"设为当前测线"。
-
-运行态（当前测线、导入后待选测线）的本类是唯一所有者；
-处理域状态（velocity token 等）经 ``coordinator.processing`` 公共属性访问，
-不得跨类读私有属性。
-
-本模块不得创建 QWidget（与 controllers 同一纪律）；级联确认框
-经 ``ui.dialogs.ask_artifact_delete`` 函数式 API（按需导入，保持本模块
-无 Qt 依赖，可独立单测）。
+域归属：项目生命周期、测线/成果/预览扇出、导入/预检/传感器同步、成果删除、
+交付/备份/恢复/报告与空间页联动。当前测线等运行态由本类独有；处理域状态经
+``coordinator.processing`` 访问。本模块不创建 QWidget，级联确认框走函数式 API。
 """
 from __future__ import annotations
 
 from ui import constants
+from ui import settings_preview_bridge as preview_bridge
 
 
 class ProjectChain:
@@ -96,10 +85,7 @@ class ProjectChain:
         project.quality_check_requested.connect(self.on_quality_check_requested)
         project.quality_refresh_requested.connect(self.on_quality_refresh_requested)
         project.quality_location_requested.connect(self.on_quality_location_requested)
-        processing = co.page('processingInterface')
-        current_preview = getattr(processing, 'current_preview_changed', None)
-        if hasattr(current_preview, 'connect'):
-            current_preview.connect(self.on_processing_preview_changed)
+        preview_bridge.connect_processing_preview(co, self)
         # 测线表右键"复制路径/打开所在文件夹"：异步路径查询回包缓存进页面
         pc0 = co.project_controller
         if pc0 is not None:
@@ -317,7 +303,7 @@ class ProjectChain:
         # 项目时 lines_updated([]) 不触发新预览，不清则旧 B-Scan 永久残留。
         processing = co.page('processingInterface')
         home.set_preview_bundle(None)
-        self._clear_settings_preview()
+        preview_bridge.clear_preview(co)
         processing.set_original_bundle(None)
         name = getattr(summary, 'name', '')
         co.infobar('success', '项目', f'项目已打开：{name}')
@@ -346,7 +332,7 @@ class ProjectChain:
         delivery = co.page('spatialInterface').delivery_tools
         home.set_current_project(None)
         home.set_preview_bundle(None)
-        self._clear_settings_preview()
+        preview_bridge.clear_preview(co)
         project.set_project_info(None)
         if co.file_tree() is not None:
             co.file_tree().set_project_info(None)
@@ -394,29 +380,8 @@ class ProjectChain:
         page.set_velocity_failed('')
 
     # ============================================================ 测线 / 成果 / 预览
-    def _set_settings_preview(self, bundle) -> None:
-        settings = self._co.page('settingsInterface')
-        setter = getattr(settings, 'set_preview_bundle', None)
-        if callable(setter):
-            setter(bundle)
-
-    def _set_settings_original_preview(self, bundle) -> None:
-        settings = self._co.page('settingsInterface')
-        setter = getattr(settings, 'set_original_preview_bundle', None)
-        if callable(setter):
-            setter(bundle)
-
-    def _clear_settings_preview(self) -> None:
-        self._set_settings_preview(None)
-        self._set_settings_original_preview(None)
-
     def on_processing_preview_changed(self, project_id, line_id, bundle) -> None:
-        """Only the processing input in the active project and line owns the settings preview."""
-        if (not self.current_line_id
-                or str(project_id) != str(self._co.current_project_id() or '')
-                or str(line_id) != self.current_line_id):
-            return
-        self._set_settings_preview(bundle)
+        preview_bridge.on_processing_preview_changed(self._co, self, project_id, line_id, bundle)
 
     def update_line_labels(self) -> None:
         """当前测线标签：处理页 / 解释页 / 文件树共用。"""
@@ -493,7 +458,7 @@ class ProjectChain:
             project.set_artifacts([])
             co.page('homeInterface').set_preview_bundle(None)
             processing.set_original_bundle(None)
-            self._clear_settings_preview()
+            preview_bridge.clear_preview(co)
             processing.set_artifacts([])
 
     def _refresh_line_sources(self, lines) -> None:
@@ -522,7 +487,7 @@ class ProjectChain:
                 self.update_line_labels()
                 return False
             # 新测线回包到达前不保留旧测线图；无数据时仍显示理想剖面。
-            self._clear_settings_preview()
+            preview_bridge.clear_preview(co)
             # ProcessingPage saves the full session before switching its context.
             # 在飞速度分析回调带旧测线，会被 line 守卫丢弃；
             # 同步失效 token 并复位解释页，避免新测线永久停留在"拟合中"
@@ -665,12 +630,11 @@ class ProjectChain:
         if not self.current_line_id:
             return  # late raw preview after the final line was removed
         co.page('homeInterface').set_preview_bundle(bundle)
-        self._set_settings_original_preview(bundle)
+        preview_bridge.set_original_preview(co, bundle)
         processing = co.page('processingInterface')
         processing.set_original_bundle(bundle)
-        current_preview = getattr(processing, 'current_preview_changed', None)
-        if not hasattr(current_preview, 'connect'):
-            self._set_settings_preview(bundle)
+        if not hasattr(getattr(processing, 'current_preview_changed', None), 'connect'):
+            preview_bridge.set_preview(co, bundle)
         if self._pending_job_config and not self._pending_job_config['input_artifact_id']:
             self._apply_job_configuration()
         pending = self._quality_focus

@@ -186,6 +186,7 @@ class SettingsBScanPreview(QFrame):
         self._caption.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         # All three modes reserve the same four-line area; short hints never steal plot height.
         self._caption.setMinimumHeight(self._caption.fontMetrics().lineSpacing() * 4 + 4)
+        self._caption.setMaximumHeight(self._caption.minimumHeight())
         self._layout.addWidget(self._caption)
         self._update_caption()
         self.apply_theme(False)
