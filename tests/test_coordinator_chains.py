@@ -362,13 +362,13 @@ class TestArtifactDeleteChain:
         assert asked == []  # 空闭包不弹确认框
 
 
-# ====================================================== 项目直切三页清空（P0-1）
+# ====================================================== 项目直切四页清空（P0-1）
 class TestProjectSwitchClearsPreviews:
     """A→B 直切：on_project_opened 必须与 on_project_closed 对称地清空
-    三页预览（主页 / 处理页原始 / 解释页剖面）。
+    四页预览（主页 / 处理页原始 / 解释页剖面 / 设置页剖面）。
 
     回归背景：新建/打开无测线项目时 lines_updated([]) 不触发新预览，
-    旧项目的 B-Scan 会永久残留在三页上。
+    旧项目的 B-Scan 会永久残留在页面上。
     """
 
     @staticmethod
@@ -379,6 +379,7 @@ class TestProjectSwitchClearsPreviews:
     @staticmethod
     def _harness():
         window, pages, _views = _make_window()
+        pages['settingsInterface'] = _StubPage()
         window.project_controller = _StubPage(
             refresh_all_artifacts=lambda: None,
             refresh_spatial=lambda *_a: None,
@@ -387,7 +388,7 @@ class TestProjectSwitchClearsPreviews:
         window.delivery_controller = _StubPage()
         return PageCoordinator(window).project, pages
 
-    def test_opened_clears_three_pages(self):
+    def test_opened_clears_four_pages(self):
         project, pages = self._harness()
 
         project.on_project_opened(self._summary())
@@ -397,9 +398,10 @@ class TestProjectSwitchClearsPreviews:
             pages['processingInterface'].calls
         assert ('set_bundle', (None,)) in \
             pages['interpretationInterface'].calls
+        assert ('set_preview_bundle', (None,)) in pages['settingsInterface'].calls
 
     def test_closed_clears_previews_unchanged(self):
-        """回归锁：on_project_closed 原有的三页清空语义不变。"""
+        """回归锁：on_project_closed 清空工作区和设置页预览。"""
         project, pages = self._harness()
 
         project.on_project_closed()
@@ -407,9 +409,10 @@ class TestProjectSwitchClearsPreviews:
         assert ('set_preview_bundle', (None,)) in pages['homeInterface'].calls
         assert ('set_original_bundle', (None,)) in \
             pages['processingInterface'].calls
+        assert ('set_preview_bundle', (None,)) in pages['settingsInterface'].calls
 
     def test_opened_then_lines_updates_previews(self):
-        """选定新测线后预览正常到达：on_dataset_preview 三页全量刷新。"""
+        """选定新测线后预览正常到达：on_dataset_preview 四页全量刷新。"""
         project, pages = self._harness()
         project.on_project_opened(self._summary())
         project.on_line_selected('L01')
@@ -419,12 +422,75 @@ class TestProjectSwitchClearsPreviews:
         home_calls = pages['homeInterface'].calls
         processing_calls = pages['processingInterface'].calls
         interpretation_calls = pages['interpretationInterface'].calls
+        settings_calls = pages['settingsInterface'].calls
         assert any(name == 'set_preview_bundle' and args != (None,)
                    for name, args in home_calls)
         assert any(name == 'set_original_bundle' and args != (None,)
                    for name, args in processing_calls)
         assert any(name == 'set_bundle' and args != (None,)
                    for name, args in interpretation_calls)
+        assert any(name == 'set_preview_bundle' and args != (None,)
+                   for name, args in settings_calls)
+        assert any(name == 'set_original_preview_bundle' and args != (None,)
+                   for name, args in settings_calls)
+
+    def test_line_change_clears_settings_preview_before_new_data(self):
+        project, pages = self._harness()
+        project.on_line_selected('L01')
+        project.on_dataset_preview(object())
+        settings = pages['settingsInterface']
+        settings.calls.clear()
+
+        project.on_line_selected('L02')
+
+        assert settings.calls[:2] == [
+            ('set_preview_bundle', (None,)),
+            ('set_original_preview_bundle', (None,)),
+        ]
+
+    def test_no_lines_restores_ideal_settings_preview(self):
+        project, pages = self._harness()
+        project.on_line_selected('L01')
+        project.on_dataset_preview(object())
+        settings = pages['settingsInterface']
+        settings.calls.clear()
+
+        project.on_lines_updated([])
+
+        assert ('set_preview_bundle', (None,)) in settings.calls
+        assert ('set_original_preview_bundle', (None,)) in settings.calls
+
+    def test_processing_selection_does_not_replace_original_preview(self):
+        project, pages = self._harness()
+        project.on_line_selected('L01')
+        raw, processed = object(), object()
+        project.on_dataset_preview(raw)
+        settings = pages['settingsInterface']
+        settings.calls.clear()
+
+        project.on_processing_preview_changed('P-001', 'L01', processed)
+
+        assert settings.calls == [('set_preview_bundle', (processed,))]
+
+    def test_settings_preview_follows_current_processing_context_only(self):
+        project, pages = self._harness()
+        project.on_line_selected('L01')
+        settings = pages['settingsInterface']
+        settings.calls.clear()
+        raw, processed = object(), object()
+
+        project.on_processing_preview_changed('P-001', 'L01', processed)
+        project.on_processing_preview_changed('P-001', 'L01', raw)
+
+        assert settings.calls == [
+            ('set_preview_bundle', (processed,)),
+            ('set_preview_bundle', (raw,)),
+        ]
+        project.on_processing_preview_changed('P-001', 'L02', object())
+        project.on_processing_preview_changed('OTHER', 'L01', object())
+        project.current_line_id = ''
+        project.on_processing_preview_changed('P-001', '', object())
+        assert len(settings.calls) == 2
 
 
 # ====================================================== 空间轨迹加载去重

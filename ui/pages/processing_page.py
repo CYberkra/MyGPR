@@ -53,6 +53,7 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
     project_resources_toggled = pyqtSignal(bool)
     bscan_view_created = pyqtSignal(object)
     input_activated = pyqtSignal(str, str)
+    current_preview_changed = pyqtSignal(str, str, object)
     comparison_preview_requested = pyqtSignal(str, str, str)
     comparison_artifacts_requested = pyqtSignal(str, str, str)
     comparison_artifact_preview_requested = pyqtSignal(str, str, str, str)
@@ -213,6 +214,12 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         self._refresh_ui()
         self._save_session()
         self.input_activated.emit(self._line_id if self._selected_source_key else '', self._input_artifact_id())
+        self._emit_current_preview()
+
+    def _emit_current_preview(self):
+        source = self._sources.get(self._selected_source_key)
+        bundle = source.get('bundle') if source else None
+        self.current_preview_changed.emit(self._project_id, self._line_id, bundle)
 
     def _activate_comparison_source(self, key):
         # Only an explicit tab action supersedes a pending layout restore.
@@ -325,6 +332,8 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         self._preview_requested.discard(str(artifact_id))
         self._sync_sources()  # update existing views only; never reopen/activate
         self._refresh_ui()
+        if key == self._selected_source_key:
+            self._emit_current_preview()
         return True
 
     def set_focus_artifact_bundle(self, artifact_id, bundle):

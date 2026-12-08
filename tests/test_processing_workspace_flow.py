@@ -46,6 +46,29 @@ def test_activated_result_is_the_next_pipeline_input(page):
     assert page.current_pipeline()['input_artifact_id'] == 'A'
 
 
+def test_current_preview_signal_follows_only_active_input(page):
+    emitted = []
+    page.current_preview_changed.connect(lambda *args: emitted.append(args))
+    processed_a, processed_b, updated_raw = bundle(), bundle(), bundle()
+
+    assert page.select_artifact('A')
+    assert emitted[-1][:2] == ('', 'L01')
+    assert emitted[-1][2] is None
+    page.set_artifact_bundle('A', processed_a)
+    assert emitted[-1][2] is processed_a
+
+    page.set_original_bundle(updated_raw)
+    assert emitted[-1][2] is processed_a
+    count = len(emitted)
+    page.set_artifact_bundle('B', processed_b)
+    assert len(emitted) == count
+
+    assert page.select_original()
+    assert emitted[-1][2] is updated_raw
+    assert page.select_artifact('A')
+    assert emitted[-1][2] is processed_a
+
+
 def test_empty_artifact_catalog_finishes_restoring_saved_layout(page):
     page.select_artifact('A')
     layout = page._workspace.save_layout()

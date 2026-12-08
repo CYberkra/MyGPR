@@ -372,7 +372,7 @@ class SettingsPage(QWidget):
         form = _column(self._bscan_controls)
         self._build_bscan_direct(form, key)
         self._preview = SettingsBScanPreview()
-        self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._bscan_advanced = QWidget()
         advanced = _column(self._bscan_advanced)
         self._build_bscan_levels(advanced, key)
@@ -697,6 +697,14 @@ class SettingsPage(QWidget):
 
     def focus_bscan_settings(self) -> None:
         self._go_to_target(SettingTarget('颜色映射', 'bscan', self._bscan_cmap_combo))
+
+    def set_preview_bundle(self, bundle) -> None:
+        """Receive the processing page's current input without owning file I/O."""
+        self._preview.set_preview_bundle(bundle)
+
+    def set_original_preview_bundle(self, bundle) -> None:
+        """Receive the raw input independently of the processing selection."""
+        self._preview.set_original_preview_bundle(bundle)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
