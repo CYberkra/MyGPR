@@ -41,15 +41,23 @@ def on_processing_preview_changed(
     set_preview(co, bundle)
 
 
+def _settings_page(co: Any) -> Any | None:
+    try:
+        return co.page('settingsInterface')
+    except KeyError:
+        # Focused test harnesses may not register the settings page.
+        return None
+
+
 def set_preview(co: Any, bundle: Any) -> None:
-    settings = co.page('settingsInterface')
+    settings = _settings_page(co)
     setter = getattr(settings, 'set_preview_bundle', None)
     if callable(setter):
         setter(bundle)
 
 
 def set_original_preview(co: Any, bundle: Any) -> None:
-    settings = co.page('settingsInterface')
+    settings = _settings_page(co)
     setter = getattr(settings, 'set_original_preview_bundle', None)
     if callable(setter):
         setter(bundle)
