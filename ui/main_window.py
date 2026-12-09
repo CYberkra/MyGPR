@@ -272,7 +272,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         # 互相覆盖（共享实例是唯一写者）
         if hasattr(page, 'set_settings_manager'):
             page.set_settings_manager(self.settings)
-        # 设置页的合成预览独立管理显示参数和基准切换。
+        # 设置页的当前测线/理想剖面预览独立管理显示参数和基准切换。
         if object_name != 'settingsInterface':
             self._wire_bscan_preferences(page)
             from ui.widgets.bscan_view import BScanView

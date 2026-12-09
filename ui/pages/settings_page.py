@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.settings_preview_bridge import SettingsPreviewBridge
 from qfluentwidgets import (
     CheckBox,
     ComboBox,
@@ -75,7 +76,7 @@ def _column(parent: QWidget) -> QVBoxLayout:
     return layout
 
 
-class SettingsPage(QWidget):
+class SettingsPage(SettingsPreviewBridge, QWidget):
     """Display preferences without owning writes or project data."""
 
     theme_changed = pyqtSignal(str)
@@ -372,7 +373,7 @@ class SettingsPage(QWidget):
         form = _column(self._bscan_controls)
         self._build_bscan_direct(form, key)
         self._preview = SettingsBScanPreview()
-        self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._bscan_advanced = QWidget()
         advanced = _column(self._bscan_advanced)
         self._build_bscan_levels(advanced, key)
