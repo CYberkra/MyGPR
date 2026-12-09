@@ -147,10 +147,10 @@ class Desktop:
         self.main_handle = self.main.handle
         self.main = self.app.window(handle=self.main_handle)
 
-    def button(self, expression, *, native=False):
+    def button(self, expression, *, native=False, control_type='Button'):
         windows = self.native_windows() if native else [self.main]
         for window in windows:
-            for button in window.descendants(control_type='Button'):
+            for button in window.descendants(control_type=control_type):
                 if (re.search(expression, button.window_text(), re.I)
                         and button.is_visible() and button.is_enabled()):
                     return button
@@ -167,12 +167,17 @@ class Desktop:
             button = self.button('^检查更新$')
             if button is not None:
                 return button
-            navigation = self.button('^设置$')
-            if navigation is not None:
+            category = self.button('^关于与更新$', control_type='CheckBox')
+            if category is not None:
+                category.click_input()
+            else:
+                navigation = self.button('^(设置|系统设置)$')
+                if navigation is None:
+                    return None
                 navigation.click_input()
-                rectangle = self.main.rectangle()
-                scroll(coords=(rectangle.left + rectangle.width() * 2 // 3,
-                               rectangle.top + rectangle.height() // 2), wheel_dist=-35)
+            rectangle = self.main.rectangle()
+            scroll(coords=(rectangle.left + rectangle.width() * 2 // 3,
+                           rectangle.top + rectangle.height() // 2), wheel_dist=-35)
             return None
 
         self.main.set_focus()

@@ -66,6 +66,11 @@ class LineDetailsPanel(QWidget):
         source_row.addWidget(self._copy_path)
         source_column.addWidget(self._source_caption)
         source_column.addLayout(source_row)
+        self._source_kind = self._label('', self._source, selectable=True)
+        self._source_kind.setObjectName('lineSourceKind')
+        self._source_kind.hide()
+        self._source_kind_simulation = False
+        source_column.addWidget(self._source_kind)
         column.addWidget(self._source)
         self.set_message('选择一条测线')
 
@@ -89,11 +94,14 @@ class LineDetailsPanel(QWidget):
         self._source_name.clear()
         self._source_path = ''
         self._source_name.setToolTip('')
+        self._source_kind.clear()
+        self._source_kind.setToolTip('')
+        self._source_kind.hide()
         for widget in (self._metrics, self._separator, self._source):
             widget.hide()
 
     def set_line(self, line_id, samples, traces, quality, source, *, source_ready: bool,
-                 show_metrics: bool = True) -> None:
+                 show_metrics: bool = True, data_kind: str = '', data_kind_tip: str = '') -> None:
         self._message.hide()
         self._source.show()
         self.show_metrics(show_metrics)
@@ -106,6 +114,11 @@ class LineDetailsPanel(QWidget):
         self._source_path = path
         self._source_name.setToolTip(path)
         self._copy_path.setVisible(bool(path))
+        kind = str(data_kind or '')
+        self._source_kind.setText(kind)
+        self._source_kind_simulation = '仿真' in kind
+        self._source_kind.setToolTip(str(data_kind_tip or ''))
+        self._source_kind.setVisible(bool(kind))
 
     def show_metrics(self, visible: bool) -> None:
         self._metrics.setVisible(visible and not self._source.isHidden())
@@ -121,6 +134,10 @@ class LineDetailsPanel(QWidget):
         self._source_name.setFont(ui_font(constants.FONT_SIZE_BODY, QFont.Weight.DemiBold))
         self._source_name.setStyleSheet(
             f'color: {color("text_primary", dark)}; background: transparent;')
+        self._source_kind.setFont(ui_font(constants.FONT_SIZE_SECONDARY, QFont.Weight.DemiBold))
+        self._source_kind.setStyleSheet(
+            f'color: {color("primary" if self._source_kind_simulation else "text_secondary", dark)};'
+            ' background: transparent;')
         self._separator.setStyleSheet(f'background: {color("border_default", dark)};')
 
 

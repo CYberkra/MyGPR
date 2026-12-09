@@ -46,6 +46,71 @@ def test_activated_result_is_the_next_pipeline_input(page):
     assert page.current_pipeline()['input_artifact_id'] == 'A'
 
 
+def test_current_preview_signal_follows_only_active_input(page):
+    emitted = []
+    page.current_preview_changed.connect(lambda *args: emitted.append(args))
+    processed_a, processed_b, updated_raw = bundle(), bundle(), bundle()
+
+    assert page.select_artifact('A')
+    assert emitted[-1][:2] == ('', 'L01')
+    assert emitted[-1][2] is None
+    page.set_artifact_bundle('A', processed_a)
+    assert emitted[-1][2] is processed_a
+
+    page.set_original_bundle(updated_raw)
+    assert emitted[-1][2] is processed_a
+    count = len(emitted)
+    page.set_artifact_bundle('B', processed_b)
+    assert len(emitted) == count
+
+    assert page.select_original()
+    assert emitted[-1][2] is updated_raw
+    assert page.select_artifact('A')
+    assert emitted[-1][2] is processed_a
+
+
+def test_refresh_line_previews_clears_settings_before_failed_reload(page):
+    from ui.settings_preview_bridge import connect_processing_preview
+
+    class SettingsStub:
+        def __init__(self):
+            self.calls = []
+
+        def set_preview_bundle(self, value):
+            self.calls.append(('current', value))
+
+        def set_original_preview_bundle(self, value):
+            self.calls.append(('original', value))
+
+    class CoordinatorStub:
+        def __init__(self, processing, settings):
+            self.processing = processing
+            self.settings = settings
+
+        def page(self, name):
+            return self.processing if name == 'processingInterface' else self.settings
+
+        def current_project_id(self):
+            return 'P'
+
+    settings = SettingsStub()
+    chain = SimpleNamespace(current_line_id='L01')
+    page.set_project_context('P')
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page.set_artifacts([artifact('A'), artifact('B')])
+    connect_processing_preview(CoordinatorStub(page, settings), chain)
+    assert page.select_artifact('A')
+    page.set_artifact_bundle('A', bundle())
+    settings.calls.clear()
+
+    page.refresh_line_previews('L01')
+
+    assert settings.calls == [('current', None), ('original', None)]
+    page.set_preview_failure('P', 'L01', 'A', '文件无法读取')
+    assert settings.calls == [('current', None), ('original', None)]
+
+
 def test_empty_artifact_catalog_finishes_restoring_saved_layout(page):
     page.select_artifact('A')
     layout = page._workspace.save_layout()

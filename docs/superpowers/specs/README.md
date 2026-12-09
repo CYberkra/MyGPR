@@ -1,6 +1,6 @@
 # 设计规格与现行合同索引
 
-本索引按 v0.12.0 区分现行合同和历史设计。发行与安装验证见 [v0.12.0 说明](../../releases/v0.12.0.md)。
+本索引按 v0.13.0 区分现行合同和历史设计。发行与安装验证见 [v0.13.0 说明](../../releases/v0.13.0.md)。
 
 ## 现行实现与合同
 
@@ -14,6 +14,7 @@
 | 当前能力与安装依赖 | [CURRENT_STATE.md](../../../CURRENT_STATE.md)、[README.md](../../../README.md) |
 | 后端 API | [API 说明](../../architecture/BACKEND_API_V1.md)、`config/backend_api_v1.json` |
 | 项目数据与持久化 | [Hybrid Store](../../developer/HYBRID_PROJECT_STORE_V1.md)、[数据协议](../../developer/project_data_contract.md) |
+| CDUT 采集中实时处理 | [会话和处理合同](2026-12-04-cdut-live-acquisition.md) |
 | 输入格式与采集 HDF5 | [格式参考](../../user/reference/数据格式参考.md) |
 | 点标记、事件区间与显式选道 | [实现合同](2026-11-11-marker-event-contract.md)、[使用指南](../../user/how-to/标记与事件区间.md) |
 | 质量检查与证据范围 | [测试策略](../../developer/TESTING_STRATEGY.md) |
