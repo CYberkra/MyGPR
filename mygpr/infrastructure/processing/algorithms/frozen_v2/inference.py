@@ -205,7 +205,7 @@ def _assemble(field, actions, select, dt, dx, line9, check_cancel, progress, rej
     pending = np.ones(field.shape, dtype=bool)
     factors = None
     pcp_remaining = STANDARD_PCP_BUDGET_S
-    certified_pcp = {}
+    certified_pcp: dict[int, np.ndarray] = {}
 
     def reject(idx, reason):
         available[idx] = False
@@ -275,7 +275,7 @@ def encoding_workspace(torch, model, shape):
             yield torch.from_numpy(storage)
         finally:
             storage.flush()
-            storage._mmap.close()
+            storage._mmap.close()  # type: ignore[attr-defined]
 
 
 def run_frozen_v2(field, time_s, distance_m, blob, profile, check_cancel, progress):
@@ -304,7 +304,7 @@ def run_frozen_v2(field, time_s, distance_m, blob, profile, check_cancel, progre
     features = view.pop("features")
     observation_shape = features.shape[-2:]
     rows = min(32, max(1, QUERY_CELL_LIMIT // field.shape[1]))
-    reasons = {}
+    reasons: dict[str, str] = {}
     with torch.inference_mode(), encoding_workspace(torch, model, observation_shape) as workspace:
         check_cancel()
         progress(10, "正在编码原始 B-scan")
