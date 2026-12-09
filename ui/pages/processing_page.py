@@ -54,6 +54,7 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
     bscan_view_created = pyqtSignal(object)
     input_activated = pyqtSignal(str, str)
     current_preview_changed = pyqtSignal(str, str, object)
+    line_previews_invalidated = pyqtSignal(str, str)
     comparison_preview_requested = pyqtSignal(str, str, str)
     comparison_artifacts_requested = pyqtSignal(str, str, str)
     comparison_artifact_preview_requested = pyqtSignal(str, str, str, str)
@@ -295,6 +296,8 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
                 keys.append(key)
         self._workspace._pending.difference_update(keys)
         self._sync_sources()
+        if keys:
+            self.line_previews_invalidated.emit(self._project_id, line_id)
         for key in keys:
             self._request_preview(key)
         if resume_catalog:

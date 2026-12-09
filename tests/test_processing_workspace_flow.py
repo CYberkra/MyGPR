@@ -69,6 +69,48 @@ def test_current_preview_signal_follows_only_active_input(page):
     assert emitted[-1][2] is processed_a
 
 
+def test_refresh_line_previews_clears_settings_before_failed_reload(page):
+    from ui.settings_preview_bridge import on_line_previews_invalidated
+
+    class SettingsStub:
+        def __init__(self):
+            self.calls = []
+
+        def set_preview_bundle(self, value):
+            self.calls.append(('current', value))
+
+        def set_original_preview_bundle(self, value):
+            self.calls.append(('original', value))
+
+    class CoordinatorStub:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def page(self, _name):
+            return self.settings
+
+        def current_project_id(self):
+            return 'P'
+
+    settings = SettingsStub()
+    co = CoordinatorStub(settings)
+    chain = SimpleNamespace(current_line_id='L01')
+    page.set_project_context('P')
+    page.line_previews_invalidated.connect(
+        lambda project_id, line_id: on_line_previews_invalidated(
+            co, chain, project_id, line_id
+        )
+    )
+    assert page.select_artifact('A')
+    page.set_artifact_bundle('A', bundle())
+
+    page.refresh_line_previews('L01')
+
+    assert settings.calls == [('current', None), ('original', None)]
+    page.set_preview_failure('P', 'L01', 'A', '文件无法读取')
+    assert settings.calls == [('current', None), ('original', None)]
+
+
 def test_empty_artifact_catalog_finishes_restoring_saved_layout(page):
     page.select_artifact('A')
     layout = page._workspace.save_layout()

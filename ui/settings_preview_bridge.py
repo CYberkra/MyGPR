@@ -29,16 +29,33 @@ def connect_processing_preview(co: Any, chain: Any) -> None:
                 co, chain, project_id, line_id, bundle
             )
         )
+    invalidated = getattr(processing, 'line_previews_invalidated', None)
+    if hasattr(invalidated, 'connect'):
+        invalidated.connect(
+            lambda project_id, line_id: on_line_previews_invalidated(
+                co, chain, project_id, line_id
+            )
+        )
+
+
+def _is_active_context(co: Any, chain: Any, project_id: Any, line_id: Any) -> bool:
+    return (bool(chain.current_line_id)
+            and str(project_id) == str(co.current_project_id() or '')
+            and str(line_id) == chain.current_line_id)
 
 
 def on_processing_preview_changed(
     co: Any, chain: Any, project_id: Any, line_id: Any, bundle: Any
 ) -> None:
-    if (not chain.current_line_id
-            or str(project_id) != str(co.current_project_id() or '')
-            or str(line_id) != chain.current_line_id):
-        return
-    set_preview(co, bundle)
+    if _is_active_context(co, chain, project_id, line_id):
+        set_preview(co, bundle)
+
+
+def on_line_previews_invalidated(
+    co: Any, chain: Any, project_id: Any, line_id: Any
+) -> None:
+    if _is_active_context(co, chain, project_id, line_id):
+        clear_preview(co)
 
 
 def _settings_page(co: Any) -> Any | None:
