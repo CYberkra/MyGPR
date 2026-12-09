@@ -1,13 +1,14 @@
 # CDUT-UavGPR 平台对接说明
 
-核查日期：2026-10-30。本文记录组件定位、已支持边界和后续对齐事项；表中待办尚未实现。
-主仓库参考快照：1.1.15 [`104bcda`](https://github.com/MuseLinn/CDUT-UavGPR-Controller/commit/104bcda638629a8e41f678a690f8c3587b8ba528)。
+核查日期：2026-12-09。本文区分当前 MyGPR 源码能力与主仓库参考快照；待对齐事项只在各自注明的范围内成立。
+主仓库文件协议历史参考快照：1.1.15 [`104bcda`](https://github.com/MuseLinn/CDUT-UavGPR-Controller/commit/104bcda638629a8e41f678a690f8c3587b8ba528)。
+当前总平台发行参考：[v1.1.19 说明](https://github.com/MuseLinn/CDUT-UavGPR-Controller/blob/8bd0f8e8fe7b6af0da7d5ff0a1712c5bcec72f1a/docs/releases/1.1.19.md)，内置 MyGPR v0.13.0（发行提交 `b6bcef4`）；发布记录包含统一安装包布局、MyGPR 版本/来源和 CDUT HDF5 样本核验，未覆盖真实设备采集。
 
 ## 2026-12-04 实时对接实现
 
-采集页「处理最新数据」由采集端启动同一轮采集的 MyGPR 实时窗口，工作状态和暂存会话协议见
+总平台 v1.1.19 发布说明记录采集页「处理最新数据」可在同一轮采集中打开内置 MyGPR。MyGPR 通过 `--live-session` 读取本机已提交的暂存会话；TCP 接收和正式采集文件仍由采集端管理。会话协议见
 [CDUT 采集中实时处理](../superpowers/specs/2026-12-04-cdut-live-acquisition.md)。
-下文保留 1.1.15 历史快照。父仓库还需固定支持此协议的 MyGPR 提交并进行统一安装验收。
+发布记录验证了统一安装包布局、MyGPR 版本/来源和一个 CDUT HDF5 样本；真实仪器数据和现场实时链路仍未验证。下文标注为 1.1.15 的内容是历史参考快照。
 
 ## 组件定位
 
@@ -17,8 +18,8 @@ MyGPR 面向无人机探地雷达实测项目，组织项目与测线、数据�
 | 组件 | 维护位置 | 职责与当前边界 |
 | --- | --- | --- |
 | 采集控制与机载服务 | [CDUT-UavGPR-Controller](https://github.com/MuseLinn/CDUT-UavGPR-Controller) | VNA/SFCW 控制、RTK/姿态/高度传感器、本地存储、远程控制与 A-Scan 传输 |
-| 处理工作台与无头后端 | [MyGPR](https://github.com/CYberkra/MyGPR) | 完成文件导入与预检、处理成像、解释和成果交付；当前没有对接父仓库 TCP 接收的实时处理入口 |
-| 总平台启动与发行 | 主仓库 `launcher.py`、子模块及统一安装器 | 组织采集端、处理端和机载服务端的启动及交付；需分别验证集成后的版本和路径 |
+| 处理工作台与无头后端 | [MyGPR](https://github.com/CYberkra/MyGPR) | 完成文件导入与预检、处理成像、解释和成果交付；另有读取本地暂存会话的实时窗口，不直接接收父仓库 TCP 数据 |
+| 总平台启动与发行 | 主仓库 `launcher.py`、子模块及统一安装器 | v1.1.19 已发布内置 MyGPR v0.13.0 的统一包并记录发布级安装核验；真实设备采集仍待验证 |
 
 主仓库以 `MyGPR/` Git 子模块固定处理端提交。主仓库具有的硬件控制或通信功能，须与 MyGPR 中
 实际实现的入口分别核验；本仓库 `mygpr/application/acquisition` 服务的存在不代表已接通 VNA 现场采集。
@@ -41,9 +42,9 @@ MyGPR 当前可读 schema 以 [数据格式参考](../user/reference/数据格�
 - 生产端协议将机载文件作为成像事实源；地面文件供备份与实时显示。
   同一布局或逐道元数据推送不证明两端文件逐字节相同，处理前需核对完整性和测次来源。
 
-## 待对齐事项
+## 完成文件兼容与协议核对基线
 
-1.1.15 已完成文件兼容：
+以下完成文件判断以 1.1.15 协议参考和对应夹具为基线；它们不构成总平台统一安装或实机采集验收：
 
 - H5 `/markers` schema1 与 CSV `*_markers.json` schema1 保留开始／一般／结束类型、标签、时间和位置。`trace_no` 是原文件内1基道序，不是 `trace_meta/trace_id`。旧 JSON 缺类型按一般标记读取。无 `data_file` 的分散采集标记不能关联到单道文件，本轮不猜测关联。
 - 原始数据预览用小旗标和悬停文字显示标记；最多显示前200个，完整记录均保存。缩略图横向位置为显示近似，精确道号见悬停文字。处理成果的原标记只作为输入溯源保留，不投影到裁剪／重采样后的当前道序。
@@ -60,23 +61,17 @@ MyGPR 当前可读 schema 以 [数据格式参考](../user/reference/数据格�
 | --- | --- | --- |
 | `fdata` 和历史 HDF5 | MyGPR 可读取显式 `fdata` 并保留显示采样语义；新增 `mag` 幅值标签兼容，缺分量标记仍拒绝 | 已有 1.1.10 合成生产文件验证；1.1.11 维护记录见下文，真实野外文件及仪器显示轴仍需核对 |
 | 时间轴端点 | 显式布尔属性 `time_axis_endpoint=true` 或经同测次验证的 1.1.11 SFCW 配置采用 `window/(N-1)`；两者冲突拒绝。无证据时仍沿用 `window/N` 并提示 | 地面备份可能没有原配置，应保留机载 companion；处理端不回写源文件，也不因 `input_domain=frequency` 对已变换矩阵再次 ICZT |
-| 实时接收与处理 | 父仓库有 TCP A-Scan 推送、落盘和断点补传；MyGPR 当前导入已完成文件 | 如需联动，独立定义接收、完整性、元数据及处理刷新接口，保留父仓库原有本地存储和传输路径 |
+| 实时接收与处理 | 采集端负责 TCP A-Scan 接收、正式落盘和断点补传；MyGPR 的 `--live-session` 窗口读取 `cdut.mygpr.live.v2` 本机提交会话，并与普通已完成文件导入分开 | v1.1.19 已记录发布包布局和版本核验；仍需使用真实设备验证现场数据流、实时窗口和处理行为；MyGPR 不接管 TCP 或正式存储 |
 | 原始 S21 与溯源 | 1.1.11 SFCW 自治路径保存原频谱和完整 ICZT 配置；H5 主矩阵仍是所选时域分量，旧路径能力不变 | MyGPR 保留两类 companion，配置按 UUID/轴/分量核对；S21 日志仅标为存在但未校验，不宣称原始频谱、标定或实机验证已经完成 |
 
 这些是协议核对事项，不构成新的功能验收结论或已排期实施承诺。
 
 ## 发行与启动入口
 
-**后续待办（本轮不实施）**：适配上位机按钮启动／跳转 MyGPR。1.1.15 `launcher.py:181–184` 仍优先找 `GPR_GUI/GPR_GUI.exe`，源码回退 `MyGPR/app_qt.py`；需要另行对齐本机独立开发目录、安装路径及传参协议。数据导入兼容不代表该按钮已联动。
+采集页「处理最新数据」的 `--live-session` 路径与总平台独立处理端启动按钮分开：前者打开当前测次的项目外实时窗口，后者启动常规 MyGPR 工作台。总平台主分支源码（核对提交 [`8bd0f8e`](https://github.com/MuseLinn/CDUT-UavGPR-Controller/tree/8bd0f8e8fe7b6af0da7d5ff0a1712c5bcec72f1a)）中，`_launch_gpr` 调用 `_launch_component(..., 'MyGPR/app_qt.py')`；冻结环境按 `gpr/MyGPR.exe`、`gpr/GPR_GUI.exe`、`GPR_GUI/MyGPR.exe`、`GPR_GUI/GPR_GUI.exe` 顺序查找，再回退到源码脚本。1.1.15 参考快照仍是旧的 `GPR_GUI/GPR_GUI.exe` 路径，不能代表当前启动器实现。
 
-本仓库发布的 `MyGPR-0.11.0-Windows-x64-Setup.exe` 安装处理端 `MyGPR.exe`。
+当前独立发行版为 `MyGPR-0.13.0-Windows-x64-Setup.exe`，安装处理端 `MyGPR.exe`；发行细节见 [v0.13.0 说明](../releases/v0.13.0.md)。
 源码入口仍为 `app_qt.py`；Python 包还提供 `mygpr` / `mygpr-batch` 命令。
 
-主仓库参考快照中的 [`launcher.py`](https://github.com/MuseLinn/CDUT-UavGPR-Controller/blob/8cf89c2caa9cdd6551efd47e43a8aaa6986df5e0/launcher.py)
-冻结启动路径为 `GPR_GUI/GPR_GUI.exe`，源码回退路径为 `MyGPR/app_qt.py`。
-独立安装包与该冻结路径需要另行对齐；仅在 MyGPR 发布 Release 不会更新主仓库子模块或统一安装包。
-
-后续总平台集成需完成：固定所需 MyGPR 子模块提交、核对两端 Python/原生依赖环境、对齐启动路径和安装布局，
-再验证从统一启动器启动、采集文件导入与版本显示。两仓库的依赖声明分别维护，不直接互相覆盖。
-主仓库快照 README 声明 Python 3.10；本仓库当前源码依赖 Python 3.12–3.13，统一环境不能据此默认兼容。
-MyGPR 独立 Windows 包内置 Python，构建和验证方法见 [Windows 构建说明](../releases/windows-build.md)。
+后续总平台版本仍须固定 MyGPR 子模块提交并重新核对安装器清单、启动路径与样本导入。v1.1.19 的发布核验不自动覆盖后续版本，也不证明现场采集链路或所有方法的科学适用性。两仓库的依赖声明分别维护，不直接互相覆盖。
+1.1.15 历史参考快照的 README 声明 Python 3.10；本仓库源码支持 Python 3.12–3.13，不能把该旧快照的解释器要求套用于当前发布版。独立 Windows 包内置 Python，构建和验证方法见 [Windows 构建说明](../releases/windows-build.md)。
