@@ -4,13 +4,11 @@ from dataclasses import replace
 
 import numpy as np
 from scipy.signal import hilbert
+from .field_time_band_constants import BASELINE_M, C_M_PER_NS, F0_GHZ
 
 WINDOWS = ((-1.25, -.55), (-.55, -.15), (-.15, .35), (.35, .95),
            (.95, 1.65), (1.65, 2.65), (2.65, 3.65), (3.65, 5.))
 CYCLES = np.array([(start, end) for start in (.5, 1., 1.5, 2., 2.5) for end in (3.5, 4., 4.5, 5.)])
-C_M_PER_NS = .299792458
-F0_GHZ = .095
-BASELINE_M = 1.3
 PERIOD_NS = 1 / F0_GHZ
 MIN_MARGIN = -.2
 ACTION = "experimental_halfspace_time_band"

@@ -83,8 +83,8 @@ def _cached_legacy_csv_height(source, sample_count, trace_count, source_version)
 
 def _legacy_airborne_trace_height(store, record, dataset):
     metadata = dataset.metadata or {}
-    if isinstance(metadata.get("metadata"), dict):
-        metadata = {**metadata, **metadata["metadata"]}
+    while isinstance(metadata.get("metadata"), dict):
+        metadata = {**{key: value for key, value in metadata.items() if key != "metadata"}, **metadata["metadata"]}
     if "height_m" not in metadata.get("columns", ()) or not dataset.sample_count or not dataset.trace_count:
         return {}
     height = metadata.get("embedded_flight_height_m")

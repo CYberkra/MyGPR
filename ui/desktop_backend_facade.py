@@ -42,6 +42,11 @@ from core.method_registry_metadata import (
 from mygpr.domain.acquisition.models import SensorSyncSettings
 from mygpr.domain.interpretation.models import BoreholeRecord, InterpretationZone
 from mygpr.domain.processing.models import PipelineDefinition, PipelineStep
+from mygpr.domain.processing.automatic_background import (
+    BACKGROUND_HINTS as BACKGROUND_HINTS,
+    BACKGROUND_MODES as BACKGROUND_MODES,
+    DEFAULT_BACKGROUND_MODE as DEFAULT_BACKGROUND_MODE,
+)
 from mygpr.domain.markers.models import (
     EventInterval as EventInterval, MarkerAnchor as MarkerAnchor,
     MarkerRecord as MarkerRecord, PURPOSES as PURPOSES,

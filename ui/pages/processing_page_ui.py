@@ -6,7 +6,7 @@ from qfluentwidgets import (
 )
 from qfluentwidgets import FluentIcon as FIF
 
-from mygpr.domain.processing.automatic_background import BACKGROUND_HINTS, BACKGROUND_MODES
+from ui.desktop_backend_facade import BACKGROUND_HINTS, BACKGROUND_MODES
 from ui import constants
 from ui.page_scaffold import make_form_row
 from ui.widgets import PipelineList
@@ -115,7 +115,7 @@ class ProcessingPageUI:
         self._estimate_label.setWordWrap(True)
         execution.addWidget(self._estimate_label)
         options.addWidget(self._execution_card)
-        self._autotune_card, tune = make_collapsible_card('自动选参', collapsed=False)
+        self._autotune_card, tune = make_collapsible_card('自动选参', collapsed=True)
         self._auto_background_mode = ComboBox(self._autotune_card)
         self._auto_background_mode.setAccessibleName('自动选参模型')
         for mode, name in BACKGROUND_MODES.items():

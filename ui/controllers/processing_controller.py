@@ -8,9 +8,9 @@ from typing import Any, Callable, Mapping
 
 import numpy as np
 from PyQt6.QtCore import QObject, pyqtSignal
-from mygpr.domain.processing.automatic_background import BACKGROUND_MODES, DEFAULT_BACKGROUND_MODE
 
 from ui.desktop_backend_facade import (
+    BACKGROUND_MODES, DEFAULT_BACKGROUND_MODE,
     CancellationTokenSource,
     ExecutionContext,
     UiMethodEntry,

@@ -5,7 +5,7 @@ from numpy.polynomial.legendre import leggauss
 from scipy.fft import irfft, next_fast_len, rfft, rfftfreq
 from scipy.special import hankel1
 
-from .field_time_band import BASELINE_M, C_M_PER_NS, F0_GHZ
+from .field_time_band_constants import BASELINE_M, C_M_PER_NS, F0_GHZ
 
 EPS0 = 8.8541878128e-12
 EPS_GRID = np.arange(5., 10.)
