@@ -70,7 +70,7 @@ def test_current_preview_signal_follows_only_active_input(page):
 
 
 def test_refresh_line_previews_clears_settings_before_failed_reload(page):
-    from ui.settings_preview_bridge import on_line_previews_invalidated
+    from ui.settings_preview_bridge import connect_processing_preview
 
     class SettingsStub:
         def __init__(self):
@@ -83,26 +83,23 @@ def test_refresh_line_previews_clears_settings_before_failed_reload(page):
             self.calls.append(('original', value))
 
     class CoordinatorStub:
-        def __init__(self, settings):
+        def __init__(self, processing, settings):
+            self.processing = processing
             self.settings = settings
 
-        def page(self, _name):
-            return self.settings
+        def page(self, name):
+            return self.processing if name == 'processingInterface' else self.settings
 
         def current_project_id(self):
             return 'P'
 
     settings = SettingsStub()
-    co = CoordinatorStub(settings)
     chain = SimpleNamespace(current_line_id='L01')
     page.set_project_context('P')
-    page.line_previews_invalidated.connect(
-        lambda project_id, line_id: on_line_previews_invalidated(
-            co, chain, project_id, line_id
-        )
-    )
+    connect_processing_preview(CoordinatorStub(page, settings), chain)
     assert page.select_artifact('A')
     page.set_artifact_bundle('A', bundle())
+    settings.calls.clear()
 
     page.refresh_line_previews('L01')
 
