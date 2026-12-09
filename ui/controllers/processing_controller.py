@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping
 
 import numpy as np
 from PyQt6.QtCore import QObject, pyqtSignal
+from mygpr.domain.processing.automatic_background import BACKGROUND_MODES, DEFAULT_BACKGROUND_MODE
 
 from ui.desktop_backend_facade import (
     CancellationTokenSource,
@@ -250,6 +251,30 @@ class ProcessingController(QObject):
             self.run_finished.emit(False, message)
             return None
         self.log_message.emit(f"处理链已提交：{line_id}（{len(ui_pipeline.steps)} 步）")
+        return self._watch_processing_job(job_id, context, f"处理流水线 {line_id}")
+
+    def run_auto_background(self, project_id: str, line_id: str, mode: str = DEFAULT_BACKGROUND_MODE) -> str | None:
+        backend = self._backend()
+        if backend is None or self._job_bridge() is None:
+            return None
+        label = BACKGROUND_MODES[mode]
+        result_name = f"自动选参_{line_id}" if mode == DEFAULT_BACKGROUND_MODE else f"{label}_{line_id}"
+        context = {"project_id": str(project_id), "line_id": str(line_id), "input_artifact_id": "",
+                   "steps": [], "result_name": result_name, "save_intermediates": False}
+        try:
+            if mode == DEFAULT_BACKGROUND_MODE:
+                job_id = backend.submit_project_auto_background(str(project_id), str(line_id))
+            else:
+                job_id = backend.submit_project_auto_background(str(project_id), str(line_id), mode)
+        except EXPECTED_BACKEND_ERRORS as exc:
+            message = friendly_error_message(exc)
+            self.log_message.emit(f"自动选参提交失败：{message}")
+            self.pipeline_job_rejected.emit(context, message)
+            self.run_context_finished.emit('', False, message)
+            return None
+        return self._watch_processing_job(job_id, context, f"{label} {line_id}")
+
+    def _watch_processing_job(self, job_id, context, title):
         self.pipeline_job_registered.emit(str(job_id), context)
         self.run_submitted.emit(job_id)
         def finished(success, message, result):
@@ -261,11 +286,7 @@ class ProcessingController(QObject):
             self.run_context_finished.emit(str(job_id), success, message)
             self.run_finished.emit(success, message)
 
-        self._watch_with_callback(
-            job_id,
-            f"处理流水线 {line_id}",
-            finished,
-        )
+        self._watch_with_callback(job_id, title, finished)
         return job_id
 
     def estimate_pipeline(self, token, project_id, line_id, pipeline_def: dict,

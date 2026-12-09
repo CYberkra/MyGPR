@@ -478,6 +478,32 @@ def _legacy_csv_trajectory_rows(data, trace_count, sample_count, distance_axis_m
     return trajectory_rows
 
 
+def read_legacy_csv_flight_height(path: Path, sample_count: int, trace_count: int) -> np.ndarray | None:
+    """Read the fifth column at the same trace positions as the legacy importer."""
+    header, header_lines = _parse_mygpr_sidecar_header(path)
+    if header.get("sample_count") != sample_count or header.get("trace_count") != trace_count:
+        return None
+    expected = sample_count * trace_count
+    height = np.full(trace_count, np.nan)
+    count = 0
+    with path.open("r", encoding="utf-8-sig", errors="ignore", newline="") as stream:
+        reader = csv.reader(stream)
+        for _ in range(header_lines):
+            next(reader, None)
+        for row in reader:
+            if not any(cell.strip() for cell in row):
+                continue
+            if count >= expected or len(row) < 4:
+                return None
+            if count % sample_count == 0 and len(row) > 4:
+                try:
+                    height[count // sample_count] = np.float32(float(row[4]))
+                except ValueError:
+                    pass
+            count += 1
+    return height if count == expected else None
+
+
 def _load_mygpr_airborne_sidecar_csv(path: Path, *, line_id: str, dielectric_constant: float = 9.0,
                                     cancel_requested=None, progress_callback=None) -> GPRDataSet:
     from core.chunked_gpr_io import check_cancel, emit_progress
@@ -566,6 +592,10 @@ def _load_mygpr_airborne_sidecar_csv(path: Path, *, line_id: str, dielectric_con
         metadata["trace_timestamp_source"] = "airborne_csv_column_6"
     csv_format = _apply_acquisition_csv_metadata(
         path, amplitude, metadata, distance_axis_m, time_window_ns, trace_interval_m, trace_count, cancel_requested)
+    if csv_format == "mygpr-airborne-sidecar-csv" and "height_m" in columns:
+        metadata["embedded_flight_height_m"] = [
+            row["height_m"] if np.isfinite(row["height_m"]) else None for row in trajectory_rows
+        ]
     return GPRDataSet(
         line_id=line_id,
         matrix=amplitude,

@@ -28,6 +28,7 @@ class ProcessingChain:
         self.processing_job_id = ''          # 处理页当前运行任务
         self.processing_line_id = ''         # 运行提交时的测线（防运行中切测线竞态）
         self.processing_cancel_requested = False  # 用户主动取消（区别于失败）
+        self.processing_auto_background = False
         self.show_run_completion_notice = False   # 处理完成后提示一次
         self.preview_newest_artifact = False      # 处理完成后自动预览最新成果
         self.velocity_token = None           # 速度分析当前提交代（None = 无在飞提交）
@@ -56,6 +57,7 @@ class ProcessingChain:
         processing.estimate_requested.connect(self.on_estimate_requested)
         processing.cancel_requested.connect(self.on_processing_cancel)
         processing.autotune_requested.connect(self.on_autotune_requested)
+        processing.auto_background_requested.connect(self.on_auto_background_requested)
         processing.line_changed.connect(self.on_processing_line_changed)
         # tab 模型懒加载：可见面板缺 bundle → 按需预览（异步回填）
         if hasattr(processing, 'artifact_scoped_preview_requested'):
@@ -266,7 +268,7 @@ class ProcessingChain:
         result_name = str(payload.get('result_name') or ''
                           ).strip() or f'处理结果_{line_id}'
         input_artifact_id = str(payload.get('input_artifact_id') or '')
-        self._submission_context = (line_id, input_artifact_id)
+        self._submission_context = (line_id, input_artifact_id, False)
         self._submission_started_job = ''
         try:
             job_id = self._co.processing_controller.run_pipeline(
@@ -275,6 +277,26 @@ class ProcessingChain:
                 save_intermediates=bool(payload.get('save_intermediates', False)))
             # Legacy controllers may not publish run_submitted. Do not restart a
             # job whose immediate completion has already been handled.
+            if job_id and str(job_id) != self._submission_started_job:
+                self.on_run_submitted(str(job_id))
+        finally:
+            self._submission_context = None
+
+    def on_auto_background_requested(self) -> None:
+        controller = self._co.processing_controller
+        if controller is None:
+            return
+        if self.processing_job_id or self.batch_job_ids:
+            self._co.infobar('warning', '自动选参', '当前任务运行中，请等待完成或取消')
+            return
+        line_id = self._co.require_line()
+        if not line_id:
+            return
+        self._submission_context = (line_id, '', True)
+        self._submission_started_job = ''
+        try:
+            mode = self._co.page('processingInterface').selected_background_mode()
+            job_id = controller.run_auto_background(self._co.current_project_id(), line_id, mode)
             if job_id and str(job_id) != self._submission_started_job:
                 self.on_run_submitted(str(job_id))
         finally:
@@ -344,12 +366,17 @@ class ProcessingChain:
     def on_run_submitted(self, job_id: str) -> None:
         if self._submission_context is None:
             return
-        line_id, input_artifact_id = self._submission_context
+        line_id, input_artifact_id, preserve_draft = self._submission_context
         self._submission_started_job = self.processing_job_id = str(job_id)
         self.processing_line_id = line_id
         self.processing_cancel_requested = False
+        self.processing_auto_background = preserve_draft
         self.show_run_completion_notice = True
-        self._co.page('processingInterface').set_running(True, str(job_id))
+        page = self._co.page('processingInterface')
+        if preserve_draft:
+            page.set_running(True, str(job_id), preserve_draft=True)
+        else:
+            page.set_running(True, str(job_id))
         tree = self._co.file_tree()
         if tree is not None and hasattr(tree, 'set_processing_input'):
             tree.set_processing_input(line_id, input_artifact_id, True)
@@ -396,6 +423,9 @@ class ProcessingChain:
         self.processing_job_id = ''
         cancelled = self.processing_cancel_requested
         self.processing_cancel_requested = False
+        automatic = self.processing_auto_background or bool(self._submission_context and self._submission_context[2])
+        self.processing_auto_background = False
+        job_label = '自动选参' if automatic else '处理链'
         run_line_id = str(self.processing_line_id
                           or self._co.project.current_line_id)
         self.processing_line_id = ''
@@ -410,12 +440,11 @@ class ProcessingChain:
             self._co.project_controller.refresh_artifacts(run_line_id)
             self._co.project_controller.refresh_lines()
         if success:
-            self._co.infobar('success', '处理链',
-                             message or f'处理链运行完成：{run_line_id}')
+            self._co.infobar('success', job_label, message or f'{job_label}运行完成：{run_line_id}')
         elif cancelled:
-            self._co.infobar('info', '处理链', f'处理链已取消：{run_line_id}')
+            self._co.infobar('info', job_label, f'{job_label}已取消：{run_line_id}')
         else:
-            self._co.infobar('error', '处理链', message or '处理链运行失败')
+            self._co.infobar('error', job_label, message or f'{job_label}运行失败')
 
     def on_autotune_requested(self, method_id: str, params_hint: dict,
                               input_artifact_id: str = "") -> None:

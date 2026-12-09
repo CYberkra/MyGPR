@@ -1,9 +1,12 @@
 """Construct the processing workbench controls."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QHBoxLayout, QScrollArea, QSplitter, QTabWidget, QTreeWidget, QVBoxLayout, QWidget
-from qfluentwidgets import CaptionLabel, CheckBox, LineEdit, PrimaryPushButton, ProgressBar, PushButton, TransparentToolButton
+from qfluentwidgets import (
+    CaptionLabel, CheckBox, ComboBox, LineEdit, PrimaryPushButton, ProgressBar, PushButton, TransparentToolButton,
+)
 from qfluentwidgets import FluentIcon as FIF
 
+from mygpr.domain.processing.automatic_background import BACKGROUND_HINTS, BACKGROUND_MODES
 from ui import constants
 from ui.page_scaffold import make_form_row
 from ui.widgets import PipelineList
@@ -14,6 +17,13 @@ from ui.widgets.line_drag_combo import LineDragComboBox
 
 
 class ProcessingPageUI:
+    def selected_background_mode(self):
+        return self._auto_background_mode.currentData()
+
+    def _sync_auto_background_hint(self):
+        self._auto_background_hint.setText(
+            BACKGROUND_HINTS.get(self.selected_background_mode(), '从原始测线处理并另存成果'))
+
     def _build_ui(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)
@@ -105,12 +115,24 @@ class ProcessingPageUI:
         self._estimate_label.setWordWrap(True)
         execution.addWidget(self._estimate_label)
         options.addWidget(self._execution_card)
-        self._autotune_card, tune = make_collapsible_card('自动调参', collapsed=True)
+        self._autotune_card, tune = make_collapsible_card('自动选参', collapsed=False)
+        self._auto_background_mode = ComboBox(self._autotune_card)
+        self._auto_background_mode.setAccessibleName('自动选参模型')
+        for mode, name in BACKGROUND_MODES.items():
+            self._auto_background_mode.addItem(name, userData=mode)
+        tune.addWidget(self._auto_background_mode)
+        self._auto_background_hint = CaptionLabel('', self._autotune_card)
+        self._auto_background_mode.currentIndexChanged.connect(self._sync_auto_background_hint)
+        self._sync_auto_background_hint()
+        tune.addWidget(self._auto_background_hint)
+        self._auto_background_btn = PushButton('自动选参并处理', self._autotune_card)
+        self._auto_background_btn.setToolTip('从当前测线的原始数据运行所选模型，另存处理成果')
+        tune.addWidget(self._auto_background_btn)
         self._autotune_method_label = CaptionLabel('', self._autotune_card)
         self._autotune_method_label.setWordWrap(True)
         self._autotune_method_label.setTextFormat(Qt.TextFormat.PlainText)
         tune.addWidget(self._autotune_method_label)
-        self._autotune_btn = PushButton('开始调参', self._autotune_card)
+        self._autotune_btn = PushButton('给当前步骤调参', self._autotune_card)
         self._autotune_result_label = CaptionLabel('', self._autotune_card)
         self._autotune_result_label.setWordWrap(True)
         self._autotune_result_label.setTextFormat(Qt.TextFormat.PlainText)

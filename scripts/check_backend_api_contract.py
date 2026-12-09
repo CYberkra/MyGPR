@@ -47,6 +47,7 @@ PUBLIC_METHODS = (
     "submit_line_transpose",
     "submit_sensor_sync",
     "submit_project_pipeline",
+    "submit_project_auto_background",
     "estimate_project_pipeline",
     "submit_project_report",
     "submit_processing_result_package",

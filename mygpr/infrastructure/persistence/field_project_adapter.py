@@ -17,9 +17,10 @@ from core.field_project_models import FieldLineRecord, validate_line_id
 from core.field_project_operations import update_project_metadata, delete_project_line, batch_import_line_data
 from core.field_project_source_ops import check_project_source_files, relink_project_line_source, export_project_source_manifest_csv
 from core.field_project_store import FieldProjectStore
-from core.gpr_data_model import GPRDataSet, apply_time_window_override, time_to_depth_axis
+from core.gpr_data_model import GPRDataSet, apply_time_window_override, read_legacy_csv_flight_height, time_to_depth_axis
 from core.quality_trace_locations import locate_trace_issues
 from dataclasses import replace
+from functools import lru_cache
 from core.processing_artifact_index import ProcessingArtifactRecord, index_processing_artifacts
 from core.sensor_sync import SensorSyncConfig
 from core.sensor_sync_service import synchronize_project_line_sensors
@@ -74,7 +75,36 @@ def _report_legacy_progress(
         context.report_progress(int(first), int(second), str(third))
 
 
-def _load_trace_metadata(store: FieldProjectStore, line_id: str) -> dict[str, np.ndarray]:
+@lru_cache(maxsize=4)
+def _cached_legacy_csv_height(source, sample_count, trace_count, source_version):
+    del source_version
+    return read_legacy_csv_flight_height(source, sample_count, trace_count)
+
+
+def _legacy_airborne_trace_height(store, record, dataset):
+    metadata = dataset.metadata or {}
+    if isinstance(metadata.get("metadata"), dict):
+        metadata = {**metadata, **metadata["metadata"]}
+    if "height_m" not in metadata.get("columns", ()) or not dataset.sample_count or not dataset.trace_count:
+        return {}
+    height = metadata.get("embedded_flight_height_m")
+    if height is None and record.raw_path:
+        try:
+            raw = Path(record.raw_path)
+            source = raw if raw.is_absolute() else resolve_managed_path(store.root, raw, require_exists=True,
+                                                                         require_file=True)
+            stat = source.stat()
+            height = _cached_legacy_csv_height(source, dataset.sample_count, dataset.trace_count,
+                                              (stat.st_size, stat.st_mtime_ns, metadata.get("marker_source_version")))
+        except (OSError, ValueError):
+            return {}
+    if height is None:
+        return {}
+    height = np.asarray(height, dtype=float)
+    return {"flight_height_m": height.copy()} if height.shape == (dataset.trace_count,) else {}
+
+
+def _load_trace_metadata(store: FieldProjectStore, line_id: str, dataset=None) -> dict[str, np.ndarray]:
     """Load synchronized trace metadata through a validated project-relative path."""
     try:
         record = store.get_line(line_id)
@@ -88,6 +118,9 @@ def _load_trace_metadata(store: FieldProjectStore, line_id: str) -> dict[str, np
             from core.acquisition_hdf5 import acquisition_trace_metadata
 
             return acquisition_trace_metadata(dict(store.load_gpr_dataset(line_id).metadata or {}))
+        if record.data_format == "mygpr-airborne-sidecar-csv":
+            return _legacy_airborne_trace_height(store, record, dataset if dataset is not None
+                                                else store.load_gpr_dataset(line_id))
         if str(getattr(record, "data_format", "")) == "mygpr-processing-result-hdf5":
             import h5py
             from mygpr.domain.project.trace_snapshot import read_trace_snapshot
@@ -511,7 +544,7 @@ class LegacyFieldProjectSession(
                 time_axis_ns=np.asarray(dataset.time_axis_ns, dtype=np.float32),
                 depth_axis_m=np.asarray(dataset.depth_axis_m, dtype=np.float32),
             )
-            trace_metadata = _load_trace_metadata(self._store, safe)
+            trace_metadata = _load_trace_metadata(self._store, safe, dataset)
         return ProjectLineData(
             line_id=safe,
             data=matrix,
@@ -704,6 +737,7 @@ class LegacyFieldProjectSession(
         input_dataset: Mapping[str, Any],
         context: ExecutionContext,
         trace_metadata: Mapping[str, Any] | None = None,
+        configuration_map: np.ndarray | None = None,
     ) -> ProjectArtifact:
         safe = validate_line_id(line_id)
         context.raise_if_cancelled()
@@ -739,6 +773,7 @@ class LegacyFieldProjectSession(
                 cancel_requested=context.is_cancelled,
                 progress_callback=context.report_progress,
                 trace_metadata=trace_metadata,
+                configuration_map=configuration_map,
                 artifact_kind=str((params or {}).get("artifact_kind") or "processing"),
                 run_group_id=str((params or {}).get("run_group_id") or ""),
             )

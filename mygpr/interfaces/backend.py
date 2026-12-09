@@ -366,6 +366,31 @@ class MyGPRBackend:
             ),
         )
 
+    def submit_project_auto_background(self, project_id: str, line_id: str, mode: str = "frozen_v2") -> str:
+        """Submit automatic background selection for the original project line."""
+        from mygpr.domain.processing.automatic_background import BACKGROUND_MODES, DEFAULT_BACKGROUND_MODE
+        from mygpr.infrastructure.processing.algorithms.frozen_v2_method import (
+            estimate_frozen_v2,
+            method_frozen_v2_background,
+        )
+
+        if mode not in BACKGROUND_MODES:
+            raise ValueError(f"未知的自动选参模式：{mode}")
+        execute, estimate = method_frozen_v2_background, estimate_frozen_v2
+        if mode != DEFAULT_BACKGROUND_MODE:
+            from functools import partial
+            from mygpr.infrastructure.processing.algorithms.field_background import estimate_field_background, run_field_background
+
+            execute = partial(run_field_background, mode=mode)
+            estimate = partial(estimate_field_background, mode=mode)
+        return self._submit_project_job(
+            project_id,
+            f"{BACKGROUND_MODES[mode]}: {line_id}",
+            lambda context: self.project_processing.execute_auto_background(
+                project_id, line_id, execute=execute, estimate=estimate, context=context, mode=mode,
+            ),
+        )
+
     def export_artifact_segy(
         self,
         project_id: str,

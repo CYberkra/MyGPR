@@ -8,6 +8,7 @@ from core.field_import_preview import build_import_preflight
 from core.field_project_store import FieldProjectStore
 from core.gpr_data_model import detect_mygpr_airborne_sidecar_csv, load_gpr_dataset
 from core.sensor_sync_service import infer_trace_timestamps
+from mygpr.infrastructure.persistence.field_project_adapter import LegacyFieldProjectSession
 
 
 def test_detect_and_load_legacy_mygpr_sidecar_csv() -> None:
@@ -74,3 +75,30 @@ def test_inconsistent_per_sample_timestamps_are_not_used_for_sync(tmp_path: Path
         'Number of Traces = 1\nTrace interval (m) = 0.5\n'
         '104,30,700,1,2,1000.0\n104,30,700,2,2,1000.1\n', encoding='utf-8')
     assert infer_trace_timestamps(load_gpr_dataset(source, line_id='L01')) is None
+
+
+def test_legacy_import_restores_height_in_raw_trace_order(tmp_path: Path) -> None:
+    source = tmp_path / "main.csv"
+    source.write_text(
+        "Number of Samples = 2\nTime windows (ns) = 120\n"
+        "Number of Traces = 3\nTrace interval (m) = 0.5\n"
+        "104,30,700,1,8\n104,30,700,2,81\n"
+        "104,30,700,3,9\n104,30,700,4,91\n"
+        "104,30,700,5,7\n104,30,700,6,71\n", encoding="utf-8",
+    )
+    project = FieldProjectStore.create_empty(tmp_path / "project", name="field-height-test")
+    try:
+        project.import_line_file("L01", source)
+        session = LegacyFieldProjectSession(project)
+        first = session.read_dataset("L01")
+        np.testing.assert_array_equal(first.trace_metadata["flight_height_m"], [8., 9., 7.])
+
+        # The original CSV is sufficient to open projects created before heights were included in the HDF5 metadata.
+        dataset = project.load_gpr_dataset("L01")
+        dataset.metadata.get("metadata", dataset.metadata).pop("embedded_flight_height_m")
+        project.save_gpr_dataset("L01", dataset)
+        recovered = session.read_dataset("L01")
+        np.testing.assert_array_equal(recovered.trace_metadata["flight_height_m"], [8., 9., 7.])
+        np.testing.assert_array_equal(recovered.data, first.data)
+    finally:
+        project.close()

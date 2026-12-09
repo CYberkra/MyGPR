@@ -248,6 +248,7 @@ class HybridProjectStorageBackend(ProjectStorageBackend):
         cancel_requested=None,
         progress_callback=None,
         trace_metadata=None,
+        configuration_map=None,
     ) -> dict[str, Any]:
         container = self.line_container_path(line_id)
         if not container.exists():
@@ -279,6 +280,7 @@ class HybridProjectStorageBackend(ProjectStorageBackend):
                 cancel_requested=cancel_requested,
                 progress_callback=progress_callback,
                 trace_metadata=trace_metadata,
+                configuration_map=configuration_map,
             )
             artifact_file = Path(result["h5_file"])
             try:

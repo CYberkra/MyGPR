@@ -223,6 +223,7 @@ class ProjectSessionPort(Protocol):
         input_dataset: Mapping[str, Any],
         context: ExecutionContext,
         trace_metadata: Mapping[str, Any] | None = None,
+        configuration_map: np.ndarray | None = None,
     ) -> ProjectArtifact: ...
 
     def list_artifacts(self, line_id: str | None = None) -> Sequence[ProjectArtifact]: ...

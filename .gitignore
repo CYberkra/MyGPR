@@ -19,6 +19,9 @@ env/
 # Runtime
 runtime_projects/
 *.tmp
+mygpr/infrastructure/processing/algorithms/frozen_v2/MODEL_all38_frozen.pt
+mygpr/infrastructure/processing/algorithms/field_models/*.pt
+mygpr/infrastructure/processing/algorithms/field_models/*.npz
 
 # OS
 .DS_Store

@@ -60,6 +60,8 @@ Python **3.12–3.13**（钉版 `numpy==2.5.1` 要求 ≥3.12；CI 矩阵与 `re
 
 ## 安装
 
+自动背景抑制试用需要可选依赖和冻结模型。见[冻结 V2 试用说明](docs/developer/frozen-v2-background.md)。
+
 Windows 用户从 [最新正式版](https://github.com/CYberkra/MyGPR/releases/latest) 下载 `MyGPR-<版本>-Windows-x64-Setup.exe`。安装包面向 Windows 10 1809 及以上 / Windows 11 x64，内置 Python 和 Qt，SHA-256 见发行附件。
 
 从未内置更新器的旧版升级时，请手动运行新安装包。v0.12.0 安装版可从 **设置 → 关于 → 检查更新** 获取后续版本。源码及 wheel 用户可在同一位置打开发布页。见 [安装与升级说明](docs/releases/v0.12.0.md)。

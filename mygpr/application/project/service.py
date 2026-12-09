@@ -385,6 +385,7 @@ class ProjectService(ProjectMarkerAccessMixin, ProjectAcquisitionServiceMixin, P
         input_dataset: dict,
         context: ExecutionContext | None = None,
         trace_metadata: dict | None = None,
+        configuration_map: np.ndarray | None = None,
     ) -> ProjectArtifact:
         return self._session(project_id).save_processing_artifact(
             line_id,
@@ -398,6 +399,7 @@ class ProjectService(ProjectMarkerAccessMixin, ProjectAcquisitionServiceMixin, P
             input_dataset=input_dataset,
             context=context or ExecutionContext.null(),
             trace_metadata=trace_metadata,
+            configuration_map=configuration_map,
         )
 
     def list_artifacts(
