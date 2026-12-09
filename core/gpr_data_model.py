@@ -504,20 +504,9 @@ def read_legacy_csv_flight_height(path: Path, sample_count: int, trace_count: in
     return height if count == expected else None
 
 
-def _load_mygpr_airborne_sidecar_csv(path: Path, *, line_id: str, dielectric_constant: float = 9.0,
-                                    cancel_requested=None, progress_callback=None) -> GPRDataSet:
+def _read_legacy_csv_rows(path, header_lines, sample_count, expected, cancel_requested, progress_callback):
     from core.chunked_gpr_io import check_cancel, emit_progress
 
-    check_cancel(cancel_requested)
-    header, header_lines = _parse_mygpr_sidecar_header(path)
-    if not {"sample_count", "time_window_ns", "trace_count", "trace_interval_m"}.issubset(header):
-        raise ValueError(f"Not a MyGPR airborne sidecar CSV: {path}")
-    _validate_mygpr_sidecar_header(header)
-    sample_count = int(header["sample_count"])
-    trace_count = int(header["trace_count"])
-    time_window_ns = float(header["time_window_ns"])
-    trace_interval_m = float(header["trace_interval_m"])
-    expected = sample_count * trace_count
     source_bytes = path.stat().st_size
     rows: list[list[float]] = []
     trace_timestamps: list[float] = []
@@ -554,6 +543,25 @@ def _load_mygpr_airborne_sidecar_csv(path: Path, *, line_id: str, dielectric_con
         raise ValueError(
             f"MyGPR sidecar CSV has insufficient data rows: expected={expected}, actual={len(rows)}, path={path}"
         )
+    return rows, trace_timestamps, timestamps_valid
+
+
+def _load_mygpr_airborne_sidecar_csv(path: Path, *, line_id: str, dielectric_constant: float = 9.0,
+                                    cancel_requested=None, progress_callback=None) -> GPRDataSet:
+    from core.chunked_gpr_io import check_cancel
+
+    check_cancel(cancel_requested)
+    header, header_lines = _parse_mygpr_sidecar_header(path)
+    if not {"sample_count", "time_window_ns", "trace_count", "trace_interval_m"}.issubset(header):
+        raise ValueError(f"Not a MyGPR airborne sidecar CSV: {path}")
+    _validate_mygpr_sidecar_header(header)
+    sample_count = int(header["sample_count"])
+    trace_count = int(header["trace_count"])
+    time_window_ns = float(header["time_window_ns"])
+    trace_interval_m = float(header["trace_interval_m"])
+    expected = sample_count * trace_count
+    rows, trace_timestamps, timestamps_valid = _read_legacy_csv_rows(
+        path, header_lines, sample_count, expected, cancel_requested, progress_callback)
     data = np.asarray(rows, dtype=np.float32)
     # Raw order in legacy files is trace-major: each trace contributes
     # sample_count consecutive rows. Convert to rows=samples, cols=traces.
