@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
+pytest.importorskip("PyQt6")  # 后端 CI（无 Qt）自动跳过
+
 from PyQt6.QtTest import QSignalSpy
 
 from ui.desktop_backend_dtos import (
