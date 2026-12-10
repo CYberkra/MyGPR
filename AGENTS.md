@@ -13,7 +13,7 @@ All commands below assume this directory is the working directory.
 
 ## Repo Map
 
-- `app_qt.py` — GUI 入口（DPI PassThrough、`--smoke` 离屏截图）。
+- `app_qt.py` — GUI 入口（DPI PassThrough、`--smoke` 离屏截图、`--live-session` CDUT 采集中实时窗口）。
 - `ui/` — Qt 前端：`main_window.py` 组装器 + `page_coordinator.py` 跨页信号链薄门面（委派 `coordinator_project.py` / `coordinator_processing.py` / `coordinator_jobs.py`）+ `dialogs.py` + `geo_utils.py` + `pages/`（六个顶层导航页；Agent 位于项目之后；任务页由底部输出面板承载；首页内容并入项目页）+ `widgets/` + `controllers/` + `desktop_backend_facade.py`（ui→core 统一通道）。
 - `mygpr/` — 后端分层：interfaces / application / domain / infrastructure。
 - `core/` — 遗留内核（仍活跃），由 mygpr infrastructure 适配器调用。

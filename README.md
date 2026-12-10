@@ -18,10 +18,12 @@ PyQt6 + PyQt6-Fluent-Widgets 桌面前端，配分层后端（`mygpr/` 清洁架
 主仓库通过 `MyGPR/` Git 子模块引用本仓库，统一启动器提供采集端、处理端和机载服务端入口。
 本仓库的 Windows 安装包是处理端独立发行版；总平台集成需另行同步子模块版本、启动路径和安装器。
 组件职责、数据语义与待对齐项见 [平台对接说明](docs/developer/CDUT_PLATFORM_INTEGRATION.md)。
+兼容的 CDUT 采集端可通过“处理最新数据”打开或复用独立实时窗口。MyGPR 读取本机已提交的实时会话数据，不承担 TCP 接收或正式采集存储。
+总平台 v1.1.19 已集成 MyGPR v0.13.0 并记录发布包核验；真实设备采集仍待验证，见[平台对接说明](docs/developer/CDUT_PLATFORM_INTEGRATION.md)。
 
 ## 代码结构
 
-- `ui/`：Qt 前端——`main_window.py` 注册 7 个导航页（首页并入项目工作区），`controllers/` 五个 QObject 控制器，
+- `ui/`：Qt 前端——`main_window.py` 注册 5 个顶层导航页（任务在底部输出面板；首页并入项目工作区），`controllers/` 五个 QObject 控制器，
   `widgets/` B-scan/AScan/参数表单/地图/3D 轨迹控件；UI→core 唯一通道为 `ui/desktop_backend_facade.py`。
 - `core/`：遗留内核——GPR 数据模型与 IO（mmap/分块）、项目存储、方法注册表、GIS、报告导出。
 - `mygpr/`：分层后端——`interfaces/`（公共 API：`MyGPRBackend.create_default()`）→
@@ -103,4 +105,4 @@ GitHub Windows 构建使用 Python 3.13、PyInstaller 和 Inno Setup。构建依
 新前端/集成方使用 `mygpr/interfaces/` 公共边界、`mygpr/application/` 服务层与
 `config/backend_api_v1.json` 契约；不要直接 import 持久化内部。
 
-本次维护范围、验证和待办见 [2026-10-14 仓库说明核对记录](docs/artifacts/documentation_audit_20261014.md)。
+历史文档核对记录（2026-10-14；记录当时 v0.9.38 状态，不代表当前范围）见 [维护快照](docs/artifacts/documentation_audit_20261014.md)。

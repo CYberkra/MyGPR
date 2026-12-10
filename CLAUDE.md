@@ -29,7 +29,7 @@ python cli_batch.py --help             # 无头批处理入口
 ## 架构分层
 
 ```text
-app_qt.py                      # GUI 入口（DPI PassThrough、主题、--smoke）
+app_qt.py                      # GUI 入口（DPI PassThrough、主题、--smoke、CDUT --live-session）
 ui/                            # PyQt6 前端
   main_window.py               # FluentWindow 纯组装器（六页/顶部 SlimSegment 页签/主题/竖向 QSplitter 面板/快捷键/后端门控）
   page_coordinator.py          # 跨页信号链薄门面（窗口服务接口 + 三段委派）
