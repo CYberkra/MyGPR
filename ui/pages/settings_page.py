@@ -44,6 +44,7 @@ from ui.settings_support import (
     settings_locations,
 )
 from ui.widgets.settings_bscan_preview import SettingsBScanPreview
+from ui.widgets.kimi_code_provider_settings import KimiCodeProviderSettings
 from ui.widgets.settings_controls import (
     SettingsChoice,
     SettingsDisclosure,
@@ -142,7 +143,8 @@ class SettingsPage(SettingsPreviewBridge, QWidget):
         self._builders = {
             'appearance': self._build_appearance, 'bscan': self._build_bscan,
             'processing': self._build_processing, 'spatial': self._build_spatial,
-            'storage': self._build_storage, 'about': self._build_about,
+            'agent': self._build_agent, 'storage': self._build_storage,
+            'about': self._build_about,
         }
         self._select_category('bscan')
         self._sync_bscan_details()
@@ -571,6 +573,18 @@ class SettingsPage(SettingsPreviewBridge, QWidget):
         self._target(key, self._prefetch_check.text(), self._prefetch_check)
         layout.addStretch()
 
+    def _build_agent(self, key: str) -> None:
+        layout = self._category(key)
+        self._agent_provider_settings = KimiCodeProviderSettings()
+        layout.addWidget(self._agent_provider_settings)
+        self._target(
+            key,
+            'Kimi Code',
+            self._agent_provider_settings.action_button,
+            '订阅 登录 退出 OAuth',
+        )
+        layout.addStretch()
+
     def _build_storage(self, key: str) -> None:
         layout = self._category(key)
         layout.addWidget(settings_label('默认项目根目录', 'label'))
@@ -642,6 +656,22 @@ class SettingsPage(SettingsPreviewBridge, QWidget):
             self._category_choice.setCurrentIndex(list(SETTINGS_CATEGORIES).index(key))
         for category, scroll in self._panels.items():
             scroll.setVisible(category == key)
+        if key == 'agent':
+            self._agent_provider_settings.refresh_status()
+
+    def select_category(self, key: str) -> None:
+        """Select a settings category for an in-app navigation request."""
+        self._select_category(str(key))
+
+    def shutdown(self) -> None:
+        provider = getattr(self, '_agent_provider_settings', None)
+        shutdown = getattr(provider, 'shutdown', None)
+        if callable(shutdown):
+            shutdown()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        self.shutdown()
+        super().closeEvent(event)
 
     def _search_changed(self, text: str) -> None:
         words = text.casefold().split()
