@@ -211,7 +211,7 @@ def test_early_navigation_while_backend_pending_does_not_rewire_after_outcome(
 
 def test_project_is_the_only_startup_navigation_entry(window):
     assert 'homeInterface' not in window._top_nav.items
-    assert window.stackedWidget.count() == 5
+    assert window.stackedWidget.count() == 6
     window._goto_page('homeInterface')
     assert window.stackedWidget.currentWidget() is window.pages['projectInterface']
     assert window._page('homeInterface') is window._page('projectInterface').startup
