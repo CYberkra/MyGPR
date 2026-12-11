@@ -40,6 +40,7 @@ SETTINGS_CATEGORIES = {
     'bscan': 'B-scan 显示',
     'processing': '处理默认值',
     'spatial': '空间与底图',
+    'agent': 'Agent',
     'storage': '存储与诊断',
     'about': '关于与更新',
 }
@@ -54,6 +55,7 @@ _DEFERRED_SEARCH = {
         ('并行工作线程数', '并发 重启'),
     ),
     'spatial': (('自动预下载测线区域底图', '地图 下载 联网'),),
+    'agent': (('Kimi Code', 'Kimi 订阅 模型 连接 登录 provider'),),
     'storage': (
         ('默认项目根目录', '路径 新建 项目'),
         ('设置文件目录', '配置'),

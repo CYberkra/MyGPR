@@ -167,15 +167,23 @@ class ProcessingSteps:
     def _sync_autotune(self):
         uid = self._pipeline_list.step_uid(self._selected_step)
         step = self._pipeline_list.steps()[self._selected_step] if uid else None
+        self._auto_background_btn.setEnabled(bool(
+            self._selected_source_key == 'original' and self._can_edit_chain()
+            and not self._running and not self._autotune_running))
+        self._auto_background_mode.setEnabled(self._auto_background_btn.isEnabled())
         self._autotune_btn.setEnabled(bool(
             self._can_edit_chain() and step and step['method_id'] and uid not in self._step_edits
             and not self._autotune_running and self._autotune_pending_request is None))
+        self._autotune_btn.setVisible(bool(step))
         label = (f'第 {self._selected_step + 1} 步 · {self._display_name(step["method_id"], step["label"])}'
                  if step else '')
         self._autotune_method_label.setText(label)
         self._autotune_method_label.setVisible(bool(label))
         self._adopt_params_btn.setEnabled(self._can_adopt_autotune())
-        self._autotune_result_label.setText(self._autotune_summary())
+        summary = self._autotune_summary()
+        self._autotune_result_label.setText(summary)
+        self._autotune_result_label.setVisible(bool(summary))
+        self._adopt_params_btn.setVisible(self._autotune_result is not None)
 
     def _autotune_summary(self):
         if self._autotune_result is None:

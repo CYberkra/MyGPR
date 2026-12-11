@@ -42,6 +42,7 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
     estimate_requested = pyqtSignal(dict)
     cancel_requested = pyqtSignal()
     autotune_requested = pyqtSignal(str, dict, str)
+    auto_background_requested = pyqtSignal()
     line_changed = pyqtSignal(str)
     artifact_preview_requested = pyqtSignal(str)
     artifact_scoped_preview_requested = pyqtSignal(str, str)
@@ -151,6 +152,7 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         self._draft_menu_btn.clicked.connect(self._show_draft_menu)
         self._completion_btn.clicked.connect(self.show_latest_result)
         self._autotune_btn.clicked.connect(self._on_autotune_clicked)
+        self._auto_background_btn.clicked.connect(self._on_auto_background_clicked)
         self._adopt_params_btn.clicked.connect(self._on_adopt_params)
         self._run_shortcut = QShortcut(QKeySequence('Ctrl+R'), self)
         self._run_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -595,25 +597,27 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
                 'input_artifact_id': self._input_artifact_id(),
                 'save_intermediates': self._save_intermediates_check.isChecked()}
 
-    def set_running(self, running, job_id='', success=None):
+    def set_running(self, running, job_id='', success=None, *, preserve_draft=False):
         running = bool(running)
         if running and not self._running:
             self._stash_draft()
             self._run_snapshot = {'key': self._draft_key(), 'input_artifact_id': self._input_artifact_id(),
                 'pipeline': deepcopy(self.current_pipeline()), 'epoch': self._activation_epoch,
-                'artifacts': set(self._artifacts_by_id), 'activate': True}
+                'artifacts': set(self._artifacts_by_id), 'activate': True, 'preserve_draft': preserve_draft}
             self._close_gain_previews()
             self._progress_bar.setValue(0)
             self._progress_label.setText('输入：' + self._input_label.text().removeprefix('输入：'))
         elif not running and self._running and self._run_snapshot:
             if success:
                 snap = self._run_snapshot
-                self._drafts[snap['key']] = {'steps': [], 'result_name': '', 'input_artifact_id': snap['input_artifact_id']}
-                if snap['key'] == self._draft_key():
-                    self._suspend = True
-                    self._pipeline_list.set_steps([])
-                    self._result_name_edit.clear()
-                    self._suspend = False
+                if not snap['preserve_draft']:
+                    self._drafts[snap['key']] = {
+                        'steps': [], 'result_name': '', 'input_artifact_id': snap['input_artifact_id']}
+                    if snap['key'] == self._draft_key():
+                        self._suspend = True
+                        self._pipeline_list.set_steps([])
+                        self._result_name_edit.clear()
+                        self._suspend = False
                 self._completion_pending = dict(snap)
             self._run_snapshot = None
         self._running, self._job_id = running, str(job_id or '')
@@ -642,6 +646,10 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         if not self._running and self._run_btn.isEnabled() and not self._focus_pending_edit():
             clear_invalid(self._result_name_edit)
             self.run_requested.emit(deepcopy(self.current_pipeline()))
+
+    def _on_auto_background_clicked(self):
+        if self._auto_background_btn.isEnabled():
+            self.auto_background_requested.emit()
 
     def _on_batch_clicked(self):
         if self._running or self._project_read_only or self._focus_pending_edit():
@@ -705,6 +713,8 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         if art is None or artifact_direct_parent(art) is None or not artifact_step(art):
             return False
         meta = artifact_parameters(art)
+        if meta.get('workflow') == 'automatic_background':
+            return False
         index = int(meta.get('run_step_index') or 0)
         if index <= 1:
             return True

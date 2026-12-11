@@ -66,6 +66,7 @@ def _import_page_class(module_path: str, class_name: str):
 
 HomePage = _import_page_class('ui.pages.home_page', 'HomePage')
 ProjectPage = _import_page_class('ui.pages.project_page', 'ProjectPage')
+AgentPage = _import_page_class('ui.pages.agent_page', 'AgentPage')
 ProcessingPage = _import_page_class('ui.pages.processing_page', 'ProcessingPage')
 InterpretationPage = _import_page_class('ui.pages.interpretation_page', 'InterpretationPage')
 SpatialPage = _import_page_class('ui.pages.spatial_page', 'SpatialPage')
@@ -86,6 +87,7 @@ def _camel_to_snake(name: str) -> str:
 
 
 BackendController = _import_controller_class('BackendController')
+AgentController = _import_controller_class('AgentController')
 ProjectController = _import_controller_class('ProjectController')
 ProcessingController = _import_controller_class('ProcessingController')
 InterpretationController = _import_controller_class('InterpretationController')
@@ -122,7 +124,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
     # 首屏构造的页面（其余延后到首帧渲染后空闲分片预热，见 _warmup_next_page）。
     # project = 初始可见工作区；settings = 接线/状态回放必需（_connect_signals 取
     # theme_changed、_init_state 回放开局设置）。
-    FIRST_PAINT_PAGES = ('projectInterface', 'settingsInterface')
+    FIRST_PAINT_PAGES = ('projectInterface', 'agentInterface', 'settingsInterface')
 
     def __init__(self, settings: SettingsManager = None, parent=None):
         super().__init__(parent)
@@ -228,6 +230,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
     def _create_controllers(self) -> None:
         """控制器缺失（A3 未交付）时为 None，connect 时判空。"""
         self.backend_controller = BackendController(self) if BackendController else None
+        self.agent_controller = AgentController(self) if AgentController else None
         self.project_controller = ProjectController(self) if ProjectController else None
         self.processing_controller = ProcessingController(self) if ProcessingController else None
         self.interpretation_controller = (
@@ -236,7 +239,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
 
         # 注入 backend
         if self.backend_controller is not None:
-            for ctrl in (self.project_controller, self.processing_controller,
+            for ctrl in (self.agent_controller, self.project_controller, self.processing_controller,
                          self.interpretation_controller, self.delivery_controller):
                 if ctrl is not None and hasattr(ctrl, 'set_backend'):
                     ctrl.set_backend(self.backend_controller)
@@ -245,6 +248,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         page_specs = [
             # objectName, 页面类, 图标, 文本, position
             ('projectInterface', ProjectPage, FIF.FOLDER, '项目', NavigationItemPosition.TOP),
+            ('agentInterface', AgentPage, FIF.ROBOT, 'Agent', NavigationItemPosition.TOP),
             ('processingInterface', ProcessingPage, FIF.DEVELOPER_TOOLS, '处理',
              NavigationItemPosition.TOP),
             ('interpretationInterface', InterpretationPage, FIF.EDIT, '解释',
@@ -286,6 +290,31 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.pages[object_name] = page
         if object_name == 'projectInterface' and hasattr(page, 'workspace_state_changed'):
             page.workspace_state_changed.connect(self._update_workspace_navigation)
+        if object_name == 'agentInterface' and hasattr(page, 'open_settings_requested'):
+            page.open_settings_requested.connect(self._open_agent_settings)
+            self._connect_agent_page(page)
+
+    def _connect_agent_page(self, page) -> None:
+        controller = self.agent_controller
+        if controller is None or not hasattr(page, 'analysis_requested'):
+            return
+        page.analysis_requested.connect(controller.analyze)
+        page.cancel_requested.connect(controller.cancel)
+        page.refresh_requested.connect(controller.refresh_context)
+        controller.contexts_ready.connect(page.set_projects)
+        controller.context_failed.connect(page.set_context_error)
+        controller.busy_changed.connect(page.set_busy)
+        controller.progress_changed.connect(page.set_progress)
+        controller.plan_ready.connect(page.set_plan)
+        controller.plan_failed.connect(page.set_error)
+        controller.cancelled.connect(page.set_cancelled)
+
+    def _open_agent_settings(self) -> None:
+        settings_page = self._page('settingsInterface')
+        select_category = getattr(settings_page, 'select_category', None)
+        if callable(select_category):
+            select_category('agent')
+        self._goto_page('settingsInterface')
 
     def _wire_new_bscan_view(self, view) -> None:
         """Future split views inherit global defaults and persist user changes once."""
@@ -397,6 +426,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if self._backend_ready and self.processing_controller is not None:
             self.processing_controller.load_methods()
         self._inject_page_settings()
+        if self.agent_controller is not None and self._backend_ready:
+            self.agent_controller.refresh_context()
         if not self._backend_ready:
             # 预热期间后端可能仍未就绪：补齐延后页的禁用态
             # 遍历用 list() 快照：setEnabled 会走 Qt 事件/布局，理论上可能
@@ -758,7 +789,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         settings_page = self._page('settingsInterface')
 
         # ---------------- 控制器日志转发（三级通道之一）
-        controllers = (self.backend_controller, self.project_controller,
+        controllers = (self.backend_controller, self.agent_controller, self.project_controller,
                        self.processing_controller, self.interpretation_controller,
                        self.delivery_controller)
         for ctrl in controllers:
@@ -771,6 +802,17 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 self.backend_controller.backend_ready.connect(self._on_backend_ready)
             if hasattr(self.backend_controller, 'backend_failed'):
                 self.backend_controller.backend_failed.connect(self._on_backend_failed)
+
+        # Agent 只跟随已打开项目的只读目录；上下文变化先取消在途方案请求。
+        if self.agent_controller is not None and self.project_controller is not None:
+            self.project_controller.project_opened.connect(
+                lambda _summary: self.agent_controller.refresh_context())
+            self.project_controller.project_closed.connect(self.agent_controller.cancel)
+            self.project_controller.project_closed.connect(self.agent_controller.refresh_context)
+            self.project_controller.lines_updated.connect(
+                lambda _lines: self.agent_controller.refresh_context())
+            self.project_controller.artifacts_updated.connect(
+                lambda _line_id, _artifacts: self.agent_controller.refresh_context())
 
         # ---------------- 设置页（SPEC §6.4）
         if hasattr(settings_page, 'theme_changed'):
@@ -910,7 +952,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         """backend_ready：接通 JobBridge → 任务控件；加载方法库与预设。"""
         self._set_backend_ready(True)
         # 控制器注入 backend_controller（构造期已注入，此处幂等兜底）
-        for ctrl in (self.project_controller, self.processing_controller,
+        for ctrl in (self.agent_controller, self.project_controller, self.processing_controller,
                      self.interpretation_controller, self.delivery_controller):
             if ctrl is not None and hasattr(ctrl, 'set_backend'):
                 ctrl.set_backend(self.backend_controller)
@@ -925,6 +967,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 bridge.job_completed.connect(
                     lambda job_id, _success, _message, _result:
                     self.page_coordinator.project.on_job_status(job_id, 'completed'))
+        if self.agent_controller is not None:
+            self.agent_controller.refresh_context()
         if self.processing_controller is not None and self._pages_warmed:
             # 仅在预热收尾（connect_all 已接通 methods_loaded → 方法库）后加载。
             # 后端就绪若先于收尾，信号会发进空气（历史事故同款：方法库空白），
@@ -1148,7 +1192,13 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             except Exception as e:  # noqa: BLE001
                 logger.warning('关闭标注会话异常（已吞掉）: %s', e)
         # 2) 持久化管理器中的状态（包括尚未写盘的处理会话布局）。
+        settings = self._page('settingsInterface')
+        shutdown_settings = getattr(settings, 'shutdown', None)
+        if callable(shutdown_settings):
+            shutdown_settings()
         self.settings.save()
+        if self.agent_controller is not None:
+            self.agent_controller.shutdown()
         spatial = self._page('spatialInterface')
         shutdown_spatial = getattr(spatial, 'shutdown', None)
         if callable(shutdown_spatial):

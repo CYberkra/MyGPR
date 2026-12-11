@@ -52,6 +52,24 @@ def test_run_shortcut_only_operates_in_processing_page(qapp):
         host.deleteLater()
 
 
+def test_auto_background_button_runs_from_raw_without_adding_or_clearing_steps(qapp):
+    page = ProcessingPage()
+    requests = []
+    page.auto_background_requested.connect(lambda: requests.append(True))
+    assert not page._auto_background_btn.isEnabled()
+    page.set_line_label('L01')
+    page.set_original_bundle(bundle())
+    page._auto_background_btn.click()
+    assert requests == [True]
+    assert page.current_pipeline()['steps'] == []
+    page._add_method_to_pipeline('dewow')
+    saved = page.current_pipeline()
+    page.set_running(True, 'automatic-job', preserve_draft=True)
+    assert not page._auto_background_btn.isEnabled()
+    page.set_running(False, success=True)
+    assert page.current_pipeline() == saved
+
+
 class TestAutoTuneGate:
     def test_disabled_before_method_selected(self, qapp):
         page = ProcessingPage()

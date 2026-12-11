@@ -332,6 +332,21 @@ def read_artifact_trace_metadata(path: str | Path, artifact_id: str) -> dict[str
         return read_trace_snapshot(handle[f"{PROCESSING_ROOT}/{artifact_id}"])
 
 
+def read_artifact_configuration_map(path: str | Path, artifact_id: str) -> np.ndarray | None:
+    """Read the native configuration IDs associated with a processing artifact."""
+    artifact_file, _ = locate_processing_artifact(path, artifact_id)
+    with h5py.File(artifact_file, "r") as handle:
+        group = handle[f"{PROCESSING_ROOT}/{artifact_id}"]
+        dataset = group.get("configuration_map")
+        if dataset is None:
+            return None
+        choices = dataset[...]
+        digest = hashlib.sha256(choices.astype("<i2", copy=False).tobytes()).hexdigest()
+        if dataset.shape != group["bscan"].shape or digest != dataset.attrs.get("sha256"):
+            raise ValueError("配置图与处理成果不一致或校验失败")
+        return choices
+
+
 def write_processing_artifact(
     path: str | Path,
     *,
@@ -340,6 +355,7 @@ def write_processing_artifact(
     manifest: dict[str, Any],
     params: dict[str, Any],
     trace_metadata=None,
+    configuration_map=None,
     cancel_requested=None,
     progress_callback=None,
 ) -> dict[str, Any]:
@@ -379,6 +395,8 @@ def write_processing_artifact(
             )
             if trace_metadata is not None:
                 write_trace_snapshot(group, trace_metadata, dataset.shape[1])
+            if configuration_map is not None:
+                _write_configuration_map(group, dataset.shape, configuration_map, cancel_requested)
             committed = dict(manifest)
             committed.update(
                 artifact_id=artifact_id,
@@ -405,6 +423,17 @@ def write_processing_artifact(
             temporary, artifact_id, result["sha256"],
             tuple(result["shape"]), np.dtype(result["dtype"]))
     return result
+
+
+def _write_configuration_map(group, shape, configuration_map, cancel_requested):
+    choices = np.asarray(configuration_map)
+    if choices.shape != shape or choices.dtype != np.dtype("int16") or np.any(choices < 0):
+        raise ValueError("配置图须与处理波形同形，且使用非负 int16 配置编号")
+    dataset = group.create_dataset("configuration_map", data=choices, dtype="<i2", compression="lzf", shuffle=True)
+    dataset.attrs["sha256"] = hashlib.sha256(choices.astype("<i2", copy=False).tobytes()).hexdigest()
+    if cancel_requested is not None and cancel_requested():
+        from core.job_manager import JobCancelled
+        raise JobCancelled("保存配置图已取消")
 
 def delete_processing_artifact(path: str | Path, artifact_id: str) -> bool:
     """Remove an artifact from the legacy container group and/or its sidecar.

@@ -103,7 +103,7 @@ def _executed(artifact, by_id):
 def describe_artifact(artifact, artifacts=()):
     by_id = artifacts if isinstance(artifacts, Mapping) else {str(getattr(a, "artifact_id", "")): a for a in artifacts}
     steps, complete = _executed(artifact, by_id)
-    names = [method_name(step["method_id"]) for step in steps]
+    names = [str(step.get("method_name") or method_name(step["method_id"])) for step in steps]
     effects = [describe_step(step) for step in steps]
     line_id = str(getattr(artifact, "line_id", ""))
     meta = artifact_parameters(artifact)
@@ -150,19 +150,19 @@ def describe_artifact(artifact, artifacts=()):
         f"生成时间：{getattr(artifact, 'created_at', '')}",
         f"结果号：{getattr(artifact, 'artifact_id', '')}",
     ]
-    for index, (step, effect) in enumerate(zip(steps, effects), 1):
+    for index, (step, effect, display_name) in enumerate(zip(steps, effects, names), 1):
         tip.append(
-            f"{index}. {method_name(step['method_id'])}  "
+            f"{index}. {display_name}  "
             + json.dumps(step.get("params") or {}, ensure_ascii=False, default=str)
             + f"｜{effect.outcome}"
         )
         for warning in effect.warnings:
             tip.append(f"   警告：{warning}")
     entries = [("original" if complete else "", "原始输入" if complete else "处理记录不完整", "")]
-    for step, effect in zip(steps, effects):
+    for step, effect, display_name in zip(steps, effects, names):
         aid = step.get("_artifact_id", "")
         details = {
-            'method': method_name(step['method_id']),
+            'method': display_name,
             'params': dict(step.get('params') or {}),
             'outcome': effect.outcome,
             'warnings': list(effect.warnings),

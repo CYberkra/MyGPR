@@ -101,8 +101,8 @@ def describe_step(step: Mapping) -> StepEffect:
     if method_id == 'trace_range_select':
         action = {'keep': '保留区间', 'exclude': '剔除区间'}.get((step.get('params') or {}).get('mode'))
     if not action:
-        action = str(metadata.get("display_name") or method_id).split("（", 1)[0]
-    category_key = str(metadata.get("category") or "experimental")
+        action = str(metadata.get("display_name") or step.get("method_name") or method_id).split("（", 1)[0]
+    category_key = str(metadata.get("category") or step.get("category") or "experimental")
     category = str(METHOD_CATEGORY_LABELS.get(category_key) or category_key)
     details = step.get("metadata") or {}
     if not isinstance(details, Mapping):
