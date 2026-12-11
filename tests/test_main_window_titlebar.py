@@ -133,7 +133,7 @@ def test_early_navigation_imports_and_wires_deferred_pages_once(window, qapp):
     from PyQt6.QtTest import QTest
     from ui.main_window import PlaceholderPage
 
-    assert set(window.pages) == {'projectInterface', 'settingsInterface'}
+    assert set(window.pages) == {'projectInterface', 'agentInterface', 'settingsInterface'}
     project = window._page('projectInterface')
     project.set_project_info(SimpleNamespace(project_id='P', name='Test'))
     project.set_lines([SimpleNamespace(line_id='L01')])
@@ -143,7 +143,7 @@ def test_early_navigation_imports_and_wires_deferred_pages_once(window, qapp):
                       wraps=window.page_coordinator.connect_all) as connect:
         QTest.mouseClick(item, Qt.MouseButton.LeftButton)
         qapp.processEvents()
-        assert len(window.pages) == 5
+        assert len(window.pages) == 6
         assert all(not isinstance(page, PlaceholderPage) for page in window.pages.values())
         assert window.stackedWidget.currentWidget() is window.pages['processingInterface']
         connect.assert_called_once_with()
@@ -177,7 +177,7 @@ def test_early_navigation_while_backend_pending_does_not_rewire_after_outcome(
     window._set_backend_ready(False)
     window._start_warmup()
     qapp.processEvents()
-    assert set(window.pages) == {'projectInterface', 'settingsInterface'}
+    assert set(window.pages) == {'projectInterface', 'agentInterface', 'settingsInterface'}
     assert not getattr(window, '_warmup_scheduled', False)
 
     with patch.object(window.page_coordinator, 'connect_all',
@@ -191,7 +191,7 @@ def test_early_navigation_while_backend_pending_does_not_rewire_after_outcome(
         assert window.stackedWidget.currentWidget() is project
         window.ensure_pages_ready()
         assert window._pages_warmed
-        assert len(window.pages) == 5
+        assert len(window.pages) == 6
         assert all(not isinstance(page, PlaceholderPage) for page in window.pages.values())
         assert window.stackedWidget.currentWidget() is project
         connect.assert_called_once_with()
