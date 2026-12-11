@@ -15,6 +15,7 @@ import queue
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -104,7 +105,7 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
     if process.poll() is not None:
         return
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             taskkill = shutil.which("taskkill")
             if taskkill:
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -126,7 +127,7 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        if os.name == "nt":
+        if sys.platform == "win32":
             process.kill()
         else:
             try:
@@ -146,25 +147,17 @@ class _AcpClient:
         environment: Mapping[str, str],
         timeout_seconds: float,
     ) -> None:
-        kwargs: dict[str, object] = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.DEVNULL,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "bufsize": 1,
-            "env": dict(environment),
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = (
-                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
-        else:
-            kwargs["start_new_session"] = True
+        creationflags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        ) if os.name == "nt" else 0
         try:
-            self._process = subprocess.Popen([*command, "acp"], **kwargs)
+            self._process = subprocess.Popen(
+                [*command, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                bufsize=1, env=dict(environment), creationflags=creationflags,
+                start_new_session=os.name != "nt",
+            )
         except OSError as exc:
             raise KimiCodeCliError("无法启动 Kimi ACP，会话清理未能完成") from exc
         self._timeout_seconds = max(0.1, float(timeout_seconds))
@@ -367,26 +360,17 @@ class KimiCodeCliBridge:
             # supported stdin/file prompt interface becomes available.
             "-p", prompt,
         ]
-        kwargs: dict[str, object] = {
-            "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.DEVNULL,
-            "cwd": str(workspace),
-            "env": dict(environment),
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "bufsize": 1,
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = (
-                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
-        else:
-            kwargs["start_new_session"] = True
+        creationflags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        ) if os.name == "nt" else 0
         try:
-            process = subprocess.Popen(argv, **kwargs)
+            process = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, cwd=str(workspace), env=dict(environment),
+                text=True, encoding="utf-8", errors="replace", bufsize=1,
+                creationflags=creationflags, start_new_session=os.name != "nt",
+            )
         except OSError as exc:
             raise _KimiProcessNotStarted("无法启动 Kimi Code CLI") from exc
         assert process.stdout is not None
