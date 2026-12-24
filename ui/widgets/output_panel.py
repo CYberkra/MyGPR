@@ -266,7 +266,7 @@ class OutputPanel(QWidget):
     def _style_log_toggle(self, dark: bool) -> None:
         self._auto_scroll_btn.setStyleSheet(
             f'#logAutoScroll:checked {{ background: {color("primary_subtle", dark)};'
-            f' border: 1px solid {color("border_default", dark)}; border-radius: 5px; }}'
+            f' border: 1px solid {color("border_default", dark)}; border-radius: 4px; }}'
             f'#logAutoScroll:checked:hover, #logAutoScroll:focus {{'
             f' border: 1px solid {color("border_focus", dark)}; }}')
 

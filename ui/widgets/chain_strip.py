@@ -509,7 +509,7 @@ class ChainStrip(QWidget):
             self._run_btn.setStyleSheet(
                 'PrimaryPushButton{background:transparent;'
                 f'color:{color("error")};'
-                f'border:1px solid {color("error")};border-radius:5px;}}'
+                f'border:1px solid {color("error")};border-radius:4px;}}'
                 'PrimaryPushButton:hover{'
                 f'background:{rgba("error", 0.08)};}}'
                 'PrimaryPushButton:pressed{'

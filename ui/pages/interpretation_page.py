@@ -207,6 +207,11 @@ class InterpretationPage(PanelStateMixin, QWidget):
         table_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         table_header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._points_table.setMinimumHeight(180)
+        from PyQt6.QtGui import QFont
+        mono = QFont()
+        mono.setFamilies(list(constants.FONT_MONO_STACK))
+        mono.setPointSize(constants.FONT_SIZE_SECONDARY)
+        self._points_table.setFont(mono)
         points_layout.addWidget(self._points_table, 1)
 
         # 点数计数与删除/清空同行：计数居左，按钮居右

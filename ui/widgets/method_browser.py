@@ -202,7 +202,7 @@ class MethodBrowser(QWidget):
             f' background: {design_tokens.color("bg_subtle", dark)};'
             f' border: 1px solid {design_tokens.color("border_default", dark)};'
             f' border-radius: {design_tokens.radius("md")}px; padding: 4px; outline: 0; }}'
-            'QTreeWidget::item { padding: 3px 5px; border: 1px solid transparent; border-radius: 3px; }'
+            f'QTreeWidget::item {{ padding: 3px 5px; border: 1px solid transparent; border-radius: {design_tokens.radius("sm")}px; }}'
             f'QTreeWidget::item:hover {{ background: {design_tokens.color("bg_muted", dark)}; }}'
             f'QTreeWidget::item:selected {{ color: {design_tokens.color("text_primary", dark)};'
             f' background: {design_tokens.color("primary_subtle", dark)};'

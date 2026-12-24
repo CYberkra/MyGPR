@@ -23,7 +23,7 @@ class RectangleSelector(QObject):
         self.hint.setWordWrap(True)
         self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.hint.setStyleSheet('QLabel { background: rgba(0,0,0,170); color: white; '
-                               'padding: 5px 8px; border-radius: 3px; font-size: 9pt; }')
+                               'padding: 5px 8px; border-radius: 4px; font-size: 9pt; }')
         self.hint.hide()
 
     def activate(self):

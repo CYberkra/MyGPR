@@ -390,6 +390,10 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
 
         detail_card, detail_layout = make_card('测线详情')
         self._detail_card = detail_card
+        from PyQt6.QtGui import QFont
+        mono_val = QFont()
+        mono_val.setFamilies(list(constants.FONT_MONO_STACK))
+        mono_val.setPointSize(constants.FONT_SIZE_SECONDARY)
         self._detail_labels = {}
         for key, title in (('name', '名称'), ('traces', '道数'),
                            ('elevation', '高程范围'), ('rtk', 'RTK状态'),
@@ -401,6 +405,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
             row.addWidget(title_label)
             value_label = CaptionLabel('--', detail_card)
             value_label.setWordWrap(True)
+            if key in ('traces', 'elevation'):
+                value_label.setFont(mono_val)
             row.addWidget(value_label, 1)
             detail_layout.addLayout(row)
             self._detail_labels[key] = value_label
@@ -420,6 +426,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
             title_label.setMinimumWidth(88)
             row.addWidget(title_label)
             value_label = CaptionLabel('--', coverage_card)
+            value_label.setFont(mono_val)
             value_label.setWordWrap(True)
             row.addWidget(value_label, 1)
             coverage_layout.addLayout(row)
