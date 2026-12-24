@@ -34,11 +34,14 @@ from ui.desktop_backend_facade import kimi_code_subscription_status
 class _StepCard(QFrame):
     """Single compact vertical step card for the Copilot drawer."""
 
-    def __init__(self, index: int, method_id: str, params_json: str, reason: str,
-                 dark: bool, parent=None):
+    apply_requested = pyqtSignal(str, dict)
+
+    def __init__(self, index: int, method_id: str, parameters: dict, params_json: str,
+                 reason: str, dark: bool, parent=None):
         super().__init__(parent)
         self.setObjectName("agentStepCard")
         self.method_id = method_id
+        self.parameters = dict(parameters)
         self.params_json = params_json
         self.reason = reason
 
@@ -46,11 +49,22 @@ class _StepCard(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(4)
 
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(6)
         head = StrongBodyLabel(f"{index:02d} · {method_id}", self)
         head.setObjectName("agentStepTitle")
         head.setTextFormat(Qt.TextFormat.PlainText)
         head.setToolTip(method_id)
-        layout.addWidget(head)
+        head_row.addWidget(head, 1)
+        self._apply_button = PushButton("加入", self)
+        self._apply_button.setObjectName("agentStepApplyBtn")
+        self._apply_button.setFixedHeight(22)
+        self._apply_button.setToolTip("将该步骤加入当前处理链")
+        self._apply_button.clicked.connect(
+            lambda: self.apply_requested.emit(self.method_id, dict(self.parameters)))
+        head_row.addWidget(self._apply_button)
+        layout.addLayout(head_row)
 
         params = CaptionLabel(params_json, self)
         params.setObjectName("agentStepParams")
@@ -93,6 +107,8 @@ class AgentPage(QWidget):
     cancel_requested = pyqtSignal()
     refresh_requested = pyqtSignal()
     close_requested = pyqtSignal()
+    apply_step_requested = pyqtSignal(str, str, dict)
+    apply_all_requested = pyqtSignal(str, list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -240,8 +256,17 @@ class AgentPage(QWidget):
         self._metrics_grid.setVerticalSpacing(4)
         layout.addWidget(self._metrics_box)
 
+        steps_header = QHBoxLayout()
+        steps_header.setContentsMargins(0, 0, 0, 0)
+        steps_header.setSpacing(6)
         self._steps_title = StrongBodyLabel("建议步骤", panel)
-        layout.addWidget(self._steps_title)
+        steps_header.addWidget(self._steps_title, 1)
+        self._apply_all_btn = PushButton("全部加入处理链", panel)
+        self._apply_all_btn.setObjectName("agentApplyAllBtn")
+        self._apply_all_btn.setFixedHeight(24)
+        self._apply_all_btn.setToolTip("将全部建议步骤按顺序加入当前处理链")
+        steps_header.addWidget(self._apply_all_btn)
+        layout.addLayout(steps_header)
         self._steps_box = QWidget(panel)
         self._steps_layout = QVBoxLayout(self._steps_box)
         self._steps_layout.setContentsMargins(0, 0, 0, 0)
@@ -270,6 +295,7 @@ class AgentPage(QWidget):
         has_plan = self._plan is not None
         for field in self._result_fields:
             field.setVisible(has_plan)
+        self._apply_all_btn.setVisible(has_plan and bool(getattr(self._plan, "steps", ())))
 
     def _connect_local_signals(self) -> None:
         self._settings_button.clicked.connect(self.open_settings_requested)
@@ -280,6 +306,7 @@ class AgentPage(QWidget):
         self._requirement.textChanged.connect(self._requirement_changed)
         self._analyze_button.clicked.connect(self._request_analysis)
         self._cancel_button.clicked.connect(self.cancel_requested)
+        self._apply_all_btn.clicked.connect(self._emit_apply_all)
 
     # ============================================================ Public API
     def set_close_button_visible(self, visible: bool) -> None:
@@ -450,8 +477,10 @@ class AgentPage(QWidget):
         self._populate_metrics(plan.data_summary.values)
         self._clear_step_cards()
         for row, step in enumerate(plan.steps, start=1):
-            params_json = json.dumps(dict(step.parameters), ensure_ascii=False, sort_keys=True)
-            card = _StepCard(row, step.method_id, params_json, step.reason, self._dark, self._steps_box)
+            step_params = dict(step.parameters)
+            params_json = json.dumps(step_params, ensure_ascii=False, sort_keys=True)
+            card = _StepCard(row, step.method_id, step_params, params_json, step.reason, self._dark, self._steps_box)
+            card.apply_requested.connect(self._emit_apply_step)
             self._steps_layout.addWidget(card)
             self._step_cards.append(card)
         warnings = dict.fromkeys(
@@ -460,6 +489,15 @@ class AgentPage(QWidget):
         self._state.setText(
             "方案已生成并通过本地校验；尚未执行。" if plan.steps else
             "未形成处理步骤；请查看警告后补充处理目标。")
+
+    def _emit_apply_step(self, method_id: str, parameters: dict) -> None:
+        self.apply_step_requested.emit(self.selection()[1], method_id, dict(parameters))
+
+    def _emit_apply_all(self) -> None:
+        if self._plan is None or not self._plan.steps:
+            return
+        steps = [(step.method_id, dict(step.parameters)) for step in self._plan.steps]
+        self.apply_all_requested.emit(self.selection()[1], steps)
 
     def set_error(self, message: str) -> None:
         self._state.setText(f"生成失败：{message}")

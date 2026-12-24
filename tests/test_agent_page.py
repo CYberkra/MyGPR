@@ -97,3 +97,40 @@ def test_agent_drawer_close_and_cancel_signals(qapp, monkeypatch):
     page._cancel_button.click()
     assert len(cancelled) == 1
     page.close()
+
+
+def test_agent_page_emits_apply_step_and_apply_all_signals(qapp, monkeypatch):
+    monkeypatch.setattr("ui.pages.agent_page.kimi_code_subscription_status", lambda: _status())
+    page = AgentPage()
+    page.set_projects([_project()])
+    values = {
+        "sample_count": 100, "trace_count": 20, "analyzed_samples": 100,
+        "analyzed_traces": 20, "time_sampling_ns": 0.1, "trace_interval_m": 0.2,
+        "nan_ratio": 0.0, "inf_ratio": 0.0, "zero_trace_ratio": 0.0,
+        "low_energy_trace_ratio": 0.0, "late_early_energy_ratio": 0.5,
+        "adjacent_trace_similarity": 0.8, "background_strength_ratio": 0.4,
+        "local_warnings": [],
+    }
+    plan = UiAgentPlan(
+        "p1", "l1", "", "version", "digest", "先去漂移再滤波。",
+        (
+            UiAgentPlanStep("dewow", {"window": 31}, "校正低频漂移。"),
+            UiAgentPlanStep("bandpass", {"low_mhz": 80, "high_mhz": 600}, "压制带外噪声。"),
+        ),
+        (), UiAgentDataSummary(values), "fake")
+    page.set_plan(plan)
+    assert not page._apply_all_btn.isHidden()
+
+    step_spy = QSignalSpy(page.apply_step_requested)
+    all_spy = QSignalSpy(page.apply_all_requested)
+    page._step_cards[0]._apply_button.click()
+    assert len(step_spy) == 1
+    assert step_spy[0] == ["l1", "dewow", {"window": 31}]
+
+    page._apply_all_btn.click()
+    assert len(all_spy) == 1
+    assert all_spy[0] == [
+        "l1",
+        [("dewow", {"window": 31}), ("bandpass", {"low_mhz": 80, "high_mhz": 600})],
+    ]
+    page.close()
