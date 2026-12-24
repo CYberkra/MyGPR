@@ -125,6 +125,7 @@ def read_application_version() -> str:
 # Widget-scoped bindings also appear when their pages have yet to be initialized.
 _CONTEXT_SHORTCUTS = (
     ('运行待执行处理', 'Ctrl+R', '处理页'),
+    ('撤销处理链修改', 'Ctrl+Z', '处理页'),
     ('关闭当前标签', 'Ctrl+W', 'B-scan 成果区'),
     ('恢复最近关闭的标签', 'Ctrl+Shift+T', 'B-scan 成果区'),
     ('切换到下一个标签', 'Ctrl+Tab', 'B-scan 成果区'),

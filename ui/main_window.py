@@ -868,24 +868,68 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             self.switchTo(page)
         return page
 
-    def _apply_agent_step(self, _line_id: str, method_id: str, params: dict) -> None:
+    def _check_agent_line_match(self, page, line_id: str) -> bool:
+        target = str(line_id or '').strip()
+        active = str(getattr(page, '_line_id', '') or '').strip()
+        if target and active and target != active:
+            self._infobar(
+                'warning', '测线不一致',
+                f'当前方案针对测线 {target}，处理页当前为 {active}，请先切换测线或重新生成方案。')
+            return False
+        return True
+
+    def _apply_agent_step(self, line_id: str, method_id: str, params: dict) -> None:
         page = self._ensure_processing_page()
         adder = getattr(page, '_add_method_to_pipeline', None)
         if not callable(adder):
             return
-        adder(method_id, dict(params or {}))
-        self._infobar('success', 'Agent 建议', f'已将 {method_id} 加入处理链')
+        if not self._check_agent_line_match(page, line_id):
+            return
+        if adder(method_id, dict(params or {})) is False:
+            self._infobar('warning', '无法加入处理链', '当前处理链已锁定或暂不可编辑。')
+            return
+        self._infobar('success', 'Agent 建议', f'已将 {method_id} 加入处理链（Ctrl+Z 可撤销）')
 
-    def _apply_agent_all_steps(self, _line_id: str, steps: list) -> None:
+    def _apply_agent_all_steps(self, line_id: str, steps: list) -> None:
         if not steps:
             return
         page = self._ensure_processing_page()
         adder = getattr(page, '_add_method_to_pipeline', None)
         if not callable(adder):
             return
+        if not self._check_agent_line_match(page, line_id):
+            return
+        locked = getattr(page, '_draft_locked', None)
+        if callable(locked) and locked():
+            self._infobar('warning', '无法加入处理链', '当前处理链已锁定或暂不可编辑。')
+            return
+        checkpoint = getattr(page, '_push_undo_snapshot', None)
+        if callable(checkpoint):
+            checkpoint()
+        added = 0
         for method_id, params in steps:
-            adder(method_id, dict(params or {}))
-        self._infobar('success', 'Agent 建议', f'已将 {len(steps)} 个步骤加入处理链')
+            result = adder(method_id, dict(params or {}), record_undo=False)
+            if result is not False:
+                added += 1
+        if added == 0:
+            self._infobar('warning', '无法加入处理链', '当前处理链已锁定或暂不可编辑。')
+            return
+        self._infobar('success', 'Agent 建议', f'已将 {added} 个步骤加入处理链（Ctrl+Z 可撤销）')
+
+    def _undo_processing_step(self) -> None:
+        from PyQt6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit)):
+            if hasattr(focus, 'undo'):
+                focus.undo()
+            return
+        current = self.stackedWidget.currentWidget()
+        if current is None or current.objectName() != 'processingInterface':
+            return
+        undo = getattr(current, 'undo_last_chain_edit', None)
+        if callable(undo) and undo():
+            self._infobar('info', '已撤销', '已恢复上一步处理链修改')
 
     def _on_file_tree_collapsed_changed(self, collapsed: bool) -> None:
         btn = getattr(self, '_file_tree_btn', None)
@@ -928,6 +972,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._agent_drawer_toggle = QShortcut(QKeySequence('Ctrl+Shift+A'), self)
         self._agent_drawer_toggle.setContext(Qt.ShortcutContext.WindowShortcut)
         self._agent_drawer_toggle.activated.connect(self._toggle_agent_drawer)
+        self._processing_undo_shortcut = QShortcut(QKeySequence('Ctrl+Z'), self)
+        self._processing_undo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._processing_undo_shortcut.activated.connect(self._undo_processing_step)
         self._shortcuts_help = QShortcut(QKeySequence("F1"), self)
         self._shortcuts_help.setContext(Qt.ShortcutContext.WindowShortcut)
         self._shortcuts_help.activated.connect(self._show_shortcuts_dialog)
