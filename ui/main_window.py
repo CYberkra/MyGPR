@@ -34,7 +34,7 @@ from ui.page_coordinator import PageCoordinator
 from ui.qt_defer import defer_call
 from ui.logger_config import setup_logger
 from ui.settings_manager import SettingsManager
-from ui.theme_helpers import apply_theme, control_palette
+from ui.theme_helpers import apply_theme, control_palette, mono_font_families_qss
 from ui.theme_qss import build_role_qss
 from ui.widgets.file_tree_panel import FileTreePanel
 from ui.widgets.segment_tabs import SlimSegment
@@ -891,7 +891,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             anim = QVariantAnimation(self)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
             anim.setDuration(180)
-            anim.valueChanged.connect(lambda val: drawer.setFixedWidth(int(val)))
+            anim.valueChanged.connect(lambda val: drawer.setFixedWidth(max(0, int(val))))
 
             def _on_finished() -> None:
                 if not getattr(self, '_agent_drawer_open', False):
@@ -1272,24 +1272,22 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         form.addRow('项目名称:', name_edit)
 
         dark = bool(isDarkTheme())
-        preview_normal_qss = (
-            f'background: {design_tokens.color("bg_subtle", dark)};'
-            f'border: 1px solid {design_tokens.color("border_default", dark)};'
-            'border-radius: 6px;'
-            'padding: 6px 10px;'
-            f'color: {design_tokens.color("text_muted", dark)};'
-            f'font-family: {constants.FONT_MONO_STACK};'
-            'font-size: 12px;'
-        )
-        preview_warn_qss = (
-            f'background: {design_tokens.color("bg_subtle", dark)};'
-            f'border: 1px solid {design_tokens.color("warning", dark)};'
-            'border-radius: 6px;'
-            'padding: 6px 10px;'
-            f'color: {design_tokens.color("warning", dark)};'
-            f'font-family: {constants.FONT_MONO_STACK};'
-            'font-size: 12px;'
-        )
+        mono_qss = mono_font_families_qss()
+        r_md = design_tokens.radius('md')
+
+        def _preview_qss(border_token: str, color_token: str) -> str:
+            return (
+                f'background: {design_tokens.color("bg_subtle", dark)};'
+                f'border: 1px solid {design_tokens.color(border_token, dark)};'
+                f'border-radius: {r_md}px;'
+                'padding: 6px 10px;'
+                f'color: {design_tokens.color(color_token, dark)};'
+                f'font-family: {mono_qss};'
+                f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
+            )
+
+        preview_normal_qss = _preview_qss('border_default', 'text_muted')
+        preview_warn_qss = _preview_qss('warning', 'warning')
         preview_label = QLabel(dialog)
         preview_label.setWordWrap(True)
         preview_label.setStyleSheet(preview_normal_qss)
@@ -1301,7 +1299,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             drop_hint.setWordWrap(True)
             drop_hint.setStyleSheet(
                 f'color: {design_tokens.color("info", dark)};'
-                'font-size: 12px;'
+                f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
             )
             form.addRow('', drop_hint)
 
@@ -1540,6 +1538,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if not self.page_coordinator.project.confirm_interpretation_close():
             event.ignore()
             return
+        drawer_anim = getattr(self, '_agent_drawer_anim', None)
+        if drawer_anim is not None:
+            drawer_anim.stop()
         shutdown_startup = getattr(self._page('homeInterface'), 'shutdown', None)
         if callable(shutdown_startup):
             shutdown_startup()

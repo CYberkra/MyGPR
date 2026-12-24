@@ -13,6 +13,7 @@ from qfluentwidgets import ComboBox, DoubleSpinBox, PushButton, isDarkTheme
 from scipy.signal import hilbert
 
 from ui import constants, design_tokens
+from ui.theme_helpers import mono_font_families_qss
 from ui.widgets.collapsible_card import make_collapsible_card
 
 _C_M_PER_NS = 0.299792458
@@ -121,8 +122,8 @@ class _SpectrumDialog(QDialog):
         summary.setWordWrap(True)
         summary.setStyleSheet(
             f'color: {design_tokens.color("text_primary", dark)};'
-            f'font-family: {constants.FONT_MONO_STACK};'
-            'font-size: 12px;'
+            f'font-family: {mono_font_families_qss()};'
+            f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
             'padding: 2px 0 6px 0;'
         )
         layout.addWidget(summary)
@@ -160,7 +161,8 @@ def build_quantitative_analysis_tools(page, layout) -> None:
 
     page._hyp_readout = QLabel('εᵣ = 8.99  ·  顶点深度 = 0.50 m', card)
     page._hyp_readout.setWordWrap(True)
-    page._hyp_readout.setStyleSheet(f'font-family: {constants.FONT_MONO_STACK}; font-size: 11px;')
+    page._hyp_readout.setStyleSheet(
+        f'font-family: {mono_font_families_qss()}; font-size: {constants.FONT_SIZE_SECONDARY}pt;')
     form.addWidget(page._hyp_readout)
 
     page._hyp_curve = None

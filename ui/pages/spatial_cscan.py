@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 
@@ -18,6 +19,8 @@ from scipy.signal import hilbert
 from scipy.spatial import cKDTree
 
 from ui.desktop_backend_facade import read_full_resolution_bscan
+
+logger = logging.getLogger(__name__)
 
 _C_M_PER_NS = 0.299792458
 
@@ -290,7 +293,8 @@ def _pick_latest_artifact_id(backend: Any, project_id: str, line_id: str) -> str
         return ''
     try:
         items = list(lister(project_id, line_id) or ())
-    except Exception:
+    except Exception as exc:
+        logger.warning('读取测线 %s 产物列表失败（项目 %s）: %s', line_id, project_id, exc)
         return ''
     if not items:
         return ''
@@ -349,7 +353,11 @@ def read_cscan_sources(
                     cancel_requested=cancel_requested,
                 )
                 source_label = '原始'
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                '读取 C-Scan 测线 %s 数据失败（项目 %s，产物 %s）: %s',
+                key, project_id, artifact_id or 'raw', exc,
+            )
             continue
         if mat is None:
             continue
