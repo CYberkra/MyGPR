@@ -43,7 +43,7 @@ from qfluentwidgets import Action, FluentIcon as FIF, ToolButton
 
 from ui import constants, design_tokens
 from ui.desktop_backend_facade import compute_display_levels  # noqa: F401  (历史路径，tests 可能经此导入)
-from ui.theme_helpers import control_palette
+from ui.theme_helpers import control_palette, mono_font_families_qss
 from ui.widgets.bscan_axes import (
     X_AXIS_MODES,
     Y_AXIS_MODES,
@@ -292,15 +292,17 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
         # 显式主题色：不写 color 时 QLabel 富文本用调色板文字色，实测在
         # 浅色主题下 GraphicsView 内的白字几乎不可见（视觉验收抓到）
         from qfluentwidgets import isDarkTheme
-        color = '#e0e0e0' if isDarkTheme() else '#333333'
-        return f'<span style="font-size:8pt;color:{color}">{text}</span>'
+        color = design_tokens.color('text_primary', isDarkTheme())
+        return f'<span style="font-size:{constants.FONT_SIZE_CAPTION}pt;color:{color}">{text}</span>'
 
     def _init_readout_overlay(self) -> None:
-        """十字光标读数浮层（左下角，半透明底白字，深浅主题通用）。"""
+        """十字光标读数浮层（左下角，石墨半透明等宽胶囊，深浅主题通用）。"""
         self._readout = QLabel(self)
         self._readout.setStyleSheet(
-            'QLabel { background-color: rgba(0, 0, 0, 150); '
-            'color: white; border-radius: 4px; padding: 6px 10px; '
+            'QLabel { background-color: rgba(20, 22, 24, 215); '
+            'color: #eceef2; border: 1px solid rgba(255, 255, 255, 42); '
+            f'border-radius: {design_tokens.radius("md")}px; padding: 6px 10px; '
+            f'font-family: {mono_font_families_qss()}; '
             f'font-size: {constants.FONT_SIZE_SECONDARY}pt; '
             'line-height: 1.5; }')
         self._readout.setWordWrap(False)

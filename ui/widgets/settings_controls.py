@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ui import constants
 from ui.design_tokens import tokens
 
 
@@ -112,13 +113,13 @@ def settings_stylesheet(dark: bool) -> str:
     return f"""
         QWidget#settingsSurface, QWidget#settingsPanel {{ background: {paper}; }}
         QWidget#settingsSidebar {{ background: {rail}; border-right: 1px solid {edge}; }}
-        QLabel[settingsRole="title"] {{ color: {text}; font-size: 18px; font-weight: 600; }}
+        QLabel[settingsRole="title"] {{ color: {text}; font-size: {constants.FONT_SIZE_TITLE}pt; font-weight: 600; }}
         QLabel[settingsRole="label"] {{ color: {text}; font-weight: 600; }}
         QLabel[settingsRole="hint"] {{ color: {muted}; }}
         QLabel[settingsRole="error"] {{ color: {error}; }}
         QLineEdit#settingsSearch {{
             color: {text}; background: {rail}; border: 1px solid {edge};
-            border-radius: 5px; padding: 5px 9px; min-height: 21px;
+            border-radius: 4px; padding: 5px 9px; min-height: 21px;
         }}
         QLineEdit#settingsSearch:focus {{ border-color: {focus}; }}
         QListView#settingsSearchResults {{

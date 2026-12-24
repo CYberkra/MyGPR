@@ -198,7 +198,7 @@ class SettingsBScanPreview(QFrame):
         self.setStyleSheet(f'''
             QFrame#settingsBscanPreview {{
                 background: {palette['plot_background']};
-                border: 1px solid {palette['border_default']}; border-radius: 7px;
+                border: 1px solid {palette['border_default']}; border-radius: 6px;
             }}
             QLabel#settingsBscanTitle {{ color: {palette['text_primary']}; font-weight: 600; }}
             QLabel#settingsBscanCaption {{ color: {palette['plot_foreground']}; padding: 2px; }}
