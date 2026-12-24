@@ -599,25 +599,31 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         track_layout.addWidget(self._top_nav)
         # 药丸居中（评审 P1-5）：两侧对称 stretch，消除"重心偏左、
         # 右半条空白"的失衡感
+        # 左侧：侧栏开关（紧贴项目切换）+ 项目切换下拉
+        left_row = QHBoxLayout()
+        left_row.setContentsMargins(0, 0, 0, 0)
+        left_row.setSpacing(6)
+        self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
+        self._file_tree_btn.setCheckable(True)
+        self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        self._file_tree_btn.setToolTip('项目资源 (Ctrl+B)')
+        self._file_tree_btn.setAccessibleName('项目资源')
+        self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
+        self._file_tree_btn.clicked.connect(self._toggle_file_tree)
+        left_row.addWidget(self._file_tree_btn)
         self._project_switch_btn = PushButton('选择项目', bar, FIF.FOLDER)
         self._project_switch_btn.setMaximumWidth(220)
         self._project_switch_btn.setToolTip('切换项目 / 新建 / 打开 / 关闭')
         self._project_switch_btn.setAccessibleName('项目切换')
         self._project_switch_btn.clicked.connect(self._show_project_switch_menu)
-        layout.addWidget(self._project_switch_btn, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        left_row.addWidget(self._project_switch_btn)
+        layout.addLayout(left_row, 0, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(track, 0, 1, Qt.AlignmentFlag.AlignCenter)
         actions = QHBoxLayout()
         actions.setSpacing(4)
         actions.addStretch(1)
         layout.addLayout(actions, 0, 2)
-        # 右端保留文件树 (Ctrl+B) 与 Agent 副驾驶 (Ctrl+Shift+A)；输出面板由底栏点击或 Ctrl+J 切换。
-        self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
-        self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
-        self._file_tree_btn.setToolTip('文件树 (Ctrl+B)')
-        self._file_tree_btn.setAccessibleName('文件树')
-        self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self._file_tree_btn.clicked.connect(self._toggle_file_tree)
-        actions.addWidget(self._file_tree_btn)
+        # 右端保留 Agent 副驾驶 (Ctrl+Shift+A)；输出面板由底栏点击或 Ctrl+J 切换。
         self._agent_btn = TransparentToolButton(FIF.ROBOT, bar)
         self._agent_btn.setCheckable(True)
         self._agent_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
@@ -828,6 +834,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._infobar('success', 'Agent 建议', f'已将 {len(steps)} 个步骤加入处理链')
 
     def _on_file_tree_collapsed_changed(self, collapsed: bool) -> None:
+        btn = getattr(self, '_file_tree_btn', None)
+        if btn is not None:
+            btn.setChecked(not bool(collapsed))
         processing = self._page('processingInterface')
         setter = getattr(processing, 'set_project_resources_visible', None)
         if callable(setter):

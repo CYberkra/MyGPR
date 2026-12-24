@@ -139,6 +139,7 @@ class FileTreePanel(DockPanel):
 
     def __init__(self, parent=None) -> None:
         super().__init__('项目资源', constants.FILE_TREE_PANEL_WIDTH, parent)
+        self._hide_when_collapsed = True
         self._lines: list = []
         self.rename_allowed = lambda:False
         self._rename_shortcut = QShortcut(QKeySequence('F2'), self,
