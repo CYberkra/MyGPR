@@ -174,7 +174,8 @@ def test_early_navigation_imports_and_wires_deferred_pages_once(window, qapp):
     from PyQt6.QtTest import QTest
     from ui.main_window import PlaceholderPage
 
-    assert set(window.pages) == {'projectInterface', 'agentInterface', 'settingsInterface'}
+    assert set(window.pages) == {'projectInterface', 'settingsInterface'}
+    assert window._agent_drawer is not None
     project = window._page('projectInterface')
     project.set_project_info(SimpleNamespace(project_id='P', name='Test'))
     project.set_lines([SimpleNamespace(line_id='L01')])
@@ -184,7 +185,7 @@ def test_early_navigation_imports_and_wires_deferred_pages_once(window, qapp):
                       wraps=window.page_coordinator.connect_all) as connect:
         QTest.mouseClick(item, Qt.MouseButton.LeftButton)
         qapp.processEvents()
-        assert len(window.pages) == 6
+        assert len(window.pages) == 5
         assert all(not isinstance(page, PlaceholderPage) for page in window.pages.values())
         assert window.stackedWidget.currentWidget() is window.pages['processingInterface']
         connect.assert_called_once_with()
@@ -218,7 +219,7 @@ def test_early_navigation_while_backend_pending_does_not_rewire_after_outcome(
     window._set_backend_ready(False)
     window._start_warmup()
     qapp.processEvents()
-    assert set(window.pages) == {'projectInterface', 'agentInterface', 'settingsInterface'}
+    assert set(window.pages) == {'projectInterface', 'settingsInterface'}
     assert not getattr(window, '_warmup_scheduled', False)
 
     with patch.object(window.page_coordinator, 'connect_all',
@@ -232,7 +233,7 @@ def test_early_navigation_while_backend_pending_does_not_rewire_after_outcome(
         assert window.stackedWidget.currentWidget() is project
         window.ensure_pages_ready()
         assert window._pages_warmed
-        assert len(window.pages) == 6
+        assert len(window.pages) == 5
         assert all(not isinstance(page, PlaceholderPage) for page in window.pages.values())
         assert window.stackedWidget.currentWidget() is project
         connect.assert_called_once_with()
@@ -252,8 +253,14 @@ def test_early_navigation_while_backend_pending_does_not_rewire_after_outcome(
 
 def test_startup_navigation_includes_agent_and_aliases_home_to_project(window):
     assert 'homeInterface' not in window._top_nav.items
-    assert window.stackedWidget.count() == 6
-    assert not window._top_nav.items['agentInterface'].isHidden()
+    assert 'agentInterface' not in window._top_nav.items
+    assert window.stackedWidget.count() == 5
+    assert window._agent_drawer is not None
+    assert window._agent_drawer.isHidden()
+    assert not window._agent_btn.isHidden()
+    window._goto_page('agentInterface')
+    assert not window._agent_drawer.isHidden()
+    window._set_agent_drawer_open(False, remember=False)
     window._goto_page('homeInterface')
     assert window.stackedWidget.currentWidget() is window.pages['projectInterface']
     assert window._page('homeInterface') is window._page('projectInterface').startup

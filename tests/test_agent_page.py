@@ -1,4 +1,4 @@
-"""Agent workspace empty, ready and stale-input presentation states."""
+"""Agent Copilot drawer empty, ready, card rendering and stale-input states."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -66,24 +66,34 @@ def test_agent_page_displays_validated_plan_and_marks_old_input(qapp, monkeypatc
         "p1", "l1", "", "version", "digest", "先校正漂移。",
         (UiAgentPlanStep("dewow", {"window": 31}, "低频基线需要校正。"),),
         ("重复警告", "尚未验证处理效果。"), UiAgentDataSummary(values), "fake")
-    assert page._metrics.isHidden() and page._steps.isHidden()
+    assert page._metrics_box.isHidden() and page._steps_box.isHidden()
     page.set_plan(plan)
-    assert not page._metrics.isHidden() and not page._steps.isHidden()
+    assert not page._metrics_box.isHidden() and not page._steps_box.isHidden()
     assert not page._warnings.isHidden()
-    page.resize(1100, 590)
-    page.show()
-    qapp.processEvents()
-    assert page._metrics.verticalScrollBar().maximum() == 0
-    assert page._result_scroll.verticalScrollBar().maximum() == 0
-    page.resize(960, 415)
-    qapp.processEvents()
-    assert page._metrics.geometry().bottom() < page._plan_summary.y()
-    assert page._plan_summary.geometry().bottom() < page._steps.y()
-    assert page._steps.geometry().bottom() < page._warnings.y()
-    assert page._result_scroll.verticalScrollBar().maximum() > 0
-    assert page._steps.rowCount() == 1
+    assert len(page._step_cards) == 1
+    assert page._step_cards[0].method_id == "dewow"
     assert page._warnings.toPlainText().count("重复警告") == 1
     assert "尚未执行" in page._state.text()
+    page.resize(360, 720)
+    page.show()
+    qapp.processEvents()
+    page.apply_theme(True)
+    page.apply_theme(False)
     page._input_combo.setCurrentIndex(1)
     assert "旧方案" in page._state.text()
+    page.close()
+
+
+def test_agent_drawer_close_and_cancel_signals(qapp, monkeypatch):
+    monkeypatch.setattr("ui.pages.agent_page.kimi_code_subscription_status", lambda: _status())
+    page = AgentPage()
+    page.set_close_button_visible(True)
+    closed = QSignalSpy(page.close_requested)
+    cancelled = QSignalSpy(page.cancel_requested)
+    page._close_button.click()
+    assert len(closed) == 1
+    page.set_busy(True)
+    assert page._cancel_button.isVisibleTo(page)
+    page._cancel_button.click()
+    assert len(cancelled) == 1
     page.close()

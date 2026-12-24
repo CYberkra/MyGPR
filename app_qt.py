@@ -114,7 +114,7 @@ def _run_smoke(window: MyGPRMainWindow) -> None:
     errors = []
 
     expected_names = [
-        'projectInterface', 'agentInterface', 'processingInterface',
+        'projectInterface', 'processingInterface',
         'interpretationInterface', 'spatialInterface', 'settingsInterface',
     ]
 

@@ -124,7 +124,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
     # 首屏构造的页面（其余延后到首帧渲染后空闲分片预热，见 _warmup_next_page）。
     # project = 初始可见工作区；settings = 接线/状态回放必需（_connect_signals 取
     # theme_changed、_init_state 回放开局设置）。
-    FIRST_PAINT_PAGES = ('projectInterface', 'agentInterface', 'settingsInterface')
+    FIRST_PAINT_PAGES = ('projectInterface', 'settingsInterface')
 
     def __init__(self, settings: SettingsManager = None, parent=None):
         super().__init__(parent)
@@ -250,7 +250,6 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         page_specs = [
             # objectName, 页面类, 图标, 文本, position
             ('projectInterface', ProjectPage, FIF.FOLDER, '项目', NavigationItemPosition.TOP),
-            ('agentInterface', AgentPage, FIF.ROBOT, 'Agent', NavigationItemPosition.TOP),
             ('processingInterface', ProcessingPage, FIF.DEVELOPER_TOOLS, '处理',
              NavigationItemPosition.TOP),
             ('interpretationInterface', InterpretationPage, FIF.EDIT, '解释',
@@ -537,6 +536,21 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_panel = FileTreePanel(self)
         self._file_tree_panel.set_settings_manager(self.settings)
         self.widgetLayout.insertWidget(0, self._file_tree_panel, 0)
+        self._agent_drawer = AgentPage(self) if AgentPage else None
+        if self._agent_drawer is not None:
+            self._agent_drawer.setFixedWidth(360)
+            if hasattr(self._agent_drawer, 'set_close_button_visible'):
+                self._agent_drawer.set_close_button_visible(True)
+            if hasattr(self._agent_drawer, 'close_requested'):
+                self._agent_drawer.close_requested.connect(
+                    lambda: self._set_agent_drawer_open(False))
+            if hasattr(self._agent_drawer, 'open_settings_requested'):
+                self._agent_drawer.open_settings_requested.connect(
+                    self._open_agent_settings)
+            self._connect_agent_page(self._agent_drawer)
+            self.widgetLayout.addWidget(self._agent_drawer, 0)
+            drawer_open = bool(self.settings.get('agent_drawer_open')) if self.settings else False
+            self._set_agent_drawer_open(drawer_open, remember=False)
         self.stackedWidget.currentChanged.connect(self._on_page_switched)
         # currentChanged 不为"启动即所在的初始页"触发，补一次初始页应用，
         # 否则初始页（主页）在打开项目前一直停留在面板默认的展开态
@@ -601,6 +615,14 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if self.output_panel is not None:
             self._output_btn.clicked.connect(self.output_panel.toggle_panel)
         actions.addWidget(self._output_btn)
+        self._agent_btn = TransparentToolButton(FIF.ROBOT, bar)
+        self._agent_btn.setCheckable(True)
+        self._agent_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        self._agent_btn.setToolTip('Agent 副驾驶 (Ctrl+Shift+A)')
+        self._agent_btn.setAccessibleName('Agent 副驾驶')
+        self._agent_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
+        self._agent_btn.clicked.connect(self._toggle_agent_drawer)
+        actions.addWidget(self._agent_btn)
         self._apply_top_nav_style()
         # 初始选中第一个页面（与 addSubInterface 的初始 stack 页一致）
         if self._nav_specs:
@@ -748,6 +770,26 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if panel is not None:
             panel.toggle_panel()
 
+    def _toggle_agent_drawer(self) -> None:
+        """顶栏右端钮 / Ctrl+Shift+A：收/展全局右侧 Agent 副驾驶抽屉。"""
+        drawer = getattr(self, '_agent_drawer', None)
+        if drawer is None:
+            return
+        self._set_agent_drawer_open(drawer.isHidden())
+
+    def _set_agent_drawer_open(self, open_: bool, *, remember: bool = True) -> None:
+        drawer = getattr(self, '_agent_drawer', None)
+        if drawer is None:
+            return
+        open_ = bool(open_)
+        drawer.setVisible(open_)
+        btn = getattr(self, '_agent_btn', None)
+        if btn is not None:
+            btn.setChecked(open_)
+        if remember and self.settings is not None:
+            self.settings.set('agent_drawer_open', open_)
+            self.settings.save()
+
     def _on_file_tree_collapsed_changed(self, collapsed: bool) -> None:
         processing = self._page('processingInterface')
         setter = getattr(processing, 'set_project_resources_visible', None)
@@ -784,6 +826,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_toggle = QShortcut(QKeySequence('Ctrl+B'), self)
         self._file_tree_toggle.setContext(Qt.ShortcutContext.WindowShortcut)
         self._file_tree_toggle.activated.connect(self._toggle_file_tree)
+        self._agent_drawer_toggle = QShortcut(QKeySequence('Ctrl+Shift+A'), self)
+        self._agent_drawer_toggle.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._agent_drawer_toggle.activated.connect(self._toggle_agent_drawer)
         self._shortcuts_help = QShortcut(QKeySequence("F1"), self)
         self._shortcuts_help.setContext(Qt.ShortcutContext.WindowShortcut)
         self._shortcuts_help.activated.connect(self._show_shortcuts_dialog)
@@ -1139,6 +1184,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
 
     def _goto_page(self, object_name: str) -> None:
         """按 objectName 切导航页（HomePage.goto_page / 快速操作）。"""
+        if object_name == 'agentInterface':
+            self._set_agent_drawer_open(True)
+            return
         if object_name == 'homeInterface':
             object_name = 'projectInterface'
         page = self.pages.get(str(object_name))
