@@ -4,6 +4,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import TransparentToolButton, isDarkTheme
 from qfluentwidgets import FluentIcon as FIF
 
+from ui import constants
 from ui.design_tokens import color, radius
 from ui.widgets.elided_caption import ElidedCaptionLabel
 
@@ -83,6 +84,8 @@ class RecentProjectRow(QWidget):
 
     def apply_theme(self, dark: bool) -> None:
         self._dark = dark
+        from ui.design_tokens import rgba
+        from ui.theme_helpers import mono_font_families_qss
         # Fluent labels install their own QSS, which wins over ancestor QSS.
         for label, token, size, bold in (
                 (self.name_label, 'text_primary', 15, True),
@@ -92,14 +95,17 @@ class RecentProjectRow(QWidget):
             font.setPixelSize(size)
             font.setBold(bold)
             label.setFont(font)
-        bg = color('primary_subtle' if self._selected else 'bg_surface', dark)
-        border = color('primary_border' if self._selected else 'bg_surface', dark)
+        bg = rgba('primary', 0.14 if dark else 0.09, dark) if self._selected else color('surface_card', dark)
+        border = rgba('primary', 0.55 if dark else 0.45, dark) if self._selected else color('border_default', dark)
+        badge_bg = rgba('primary', 0.22 if dark else 0.12, dark) if self._selected else color('bg_muted', dark)
+        badge_fg = color('primary', dark) if self._selected else color('text_secondary', dark)
         self.setStyleSheet(
             f'QWidget#recentProjectRow {{ background: {bg}; border: 1px solid {border};'
             f' border-radius: {radius("lg")}px; }}'
             f'QLabel {{ background: transparent; border: none; }}'
-            f'#recentBadge {{ background: {color("bg_muted", dark)};'
-            f' color: {color("text_secondary", dark)}; border-radius: 8px; font-size: 18px; }}'
-            f'#recentName {{ color: {color("text_primary", dark)}; font-size: 15px; font-weight: 600; }}'
-            f'#recentPath {{ color: {color("text_muted", dark)}; font-size: 12px; }}'
-            f'#recentStatus {{ color: {color("warning", dark)}; font-size: 12px; }}')
+            f'#recentBadge {{ background: {badge_bg};'
+            f' color: {badge_fg}; border-radius: {radius("lg")}px; font-size: {constants.FONT_SIZE_SECTION}pt; font-weight: 700; }}'
+            f'#recentName {{ color: {color("text_primary", dark)}; font-size: {constants.FONT_SIZE_BODY}pt; font-weight: 600; }}'
+            f'#recentPath {{ color: {color("text_muted", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt;'
+            f' font-family: {mono_font_families_qss()}; }}'
+            f'#recentStatus {{ color: {color("warning", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt; }}')

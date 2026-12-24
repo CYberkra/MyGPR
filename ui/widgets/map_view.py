@@ -507,7 +507,7 @@ class MapView(GraphicsViewBase, pg.GraphicsLayoutWidget):
         # 拿不到那次全量 apply_theme 遍历；若构造期写死浅色，这些页面
         # 在深色主题下会留下白底画布（实测 MapView 白底 + 深色浮层）。
         self._dark = bool(isDarkTheme())
-        self.setBackground('k' if self._dark else 'w')
+        self.setBackground(control_palette(self._dark)['plot_bg'])
         self.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         self._menu_shortcuts = bind_menu_keys(self, self._show_map_menu)
         self.scene().sigMouseMoved.connect(self._on_mouse_moved)
@@ -908,7 +908,7 @@ class MapView(GraphicsViewBase, pg.GraphicsLayoutWidget):
     def apply_theme(self, dark: bool) -> None:
         """深色黑底 / 浅色白底（瓦片覆盖不到的空区可见）。"""
         self._dark = bool(dark)
-        self.setBackground('k' if dark else 'w')
+        self.setBackground(control_palette(dark)['plot_bg'])
         self._restyle_overlays()
 
 

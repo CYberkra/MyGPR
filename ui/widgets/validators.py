@@ -18,7 +18,7 @@ from qfluentwidgets import ComboBox as FluentComboBox
 from ui import constants
 
 # 错误态红框：语义色单源（原为裸 #ef4444，与 constants 状态色重复）
-_INVALID_STYLE = f'border: 1px solid {constants.COLOR_ERROR}; border-radius: 5px;'
+_INVALID_STYLE = f'border: 1px solid {constants.COLOR_ERROR}; border-radius: 4px;'
 
 _HOSTNAME_RE = re.compile(
     r'^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*'

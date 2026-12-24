@@ -37,7 +37,9 @@ def test_processing_uses_state_text_instead_of_static_tutorials(processing_page)
     assert '参数与调参' not in texts
     assert '待执行' not in texts
     tabs = [page._tools_panel.tabText(i) for i in range(page._tools_panel.count())]
-    assert tabs == ['处理', '历史']
+    assert tabs == ['步骤与参数', '历史']
+    assert page._tools_panel.widget(0) is page._chain_tab
+    assert page._tools_panel.widget(1).isAncestorOf(page._history_tree)
     assert page._execution_card.is_collapsed()
     assert page._autotune_card.is_collapsed()
 

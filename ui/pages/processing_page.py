@@ -86,7 +86,7 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         self._sm, self._job_id, self._pending_layout = None, '', None
         self._pending_layout_comparison = False
         self._tools_width_animation = None
-        self._tools_expanded_width = 300
+        self._tools_expanded_width = 264
         self._build_ui()
         self._comparison = LineComparison(self)
         self._layout_save_timer = QTimer(self)

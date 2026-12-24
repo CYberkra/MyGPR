@@ -68,8 +68,36 @@ class HomePage(ScrollArea):
         self._sidebar.setObjectName('startupSidebar')
         self._sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._sidebar_layout = QVBoxLayout(self._sidebar)
-        self._sidebar_layout.setContentsMargins(20, 28, 20, 20)
+        self._sidebar_layout.setContentsMargins(20, 24, 20, 20)
         self._sidebar_layout.setSpacing(12)
+        brand = QWidget(self._sidebar)
+        brand.setObjectName('startupBrand')
+        brand_row = QHBoxLayout(brand)
+        brand_row.setContentsMargins(2, 0, 2, 6)
+        brand_row.setSpacing(10)
+        self._brand_icon = QLabel(brand)
+        self._brand_icon.setFixedSize(28, 28)
+        self._brand_icon.setScaledContents(True)
+        icon_path = Path(constants.APP_ICON_PATH)
+        if icon_path.is_file():
+            from PyQt6.QtGui import QPixmap
+            pix = QPixmap(str(icon_path))
+            if not pix.isNull():
+                self._brand_icon.setPixmap(
+                    pix.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation))
+        brand_row.addWidget(self._brand_icon)
+        brand_text = QVBoxLayout()
+        brand_text.setContentsMargins(0, 0, 0, 0)
+        brand_text.setSpacing(1)
+        self._brand_title = QLabel('MyGPR', brand)
+        self._brand_title.setObjectName('startupBrandTitle')
+        self._brand_sub = QLabel('探地雷达工作站', brand)
+        self._brand_sub.setObjectName('startupBrandSub')
+        brand_text.addWidget(self._brand_title)
+        brand_text.addWidget(self._brand_sub)
+        brand_row.addLayout(brand_text, 1)
+        self._sidebar_layout.addWidget(brand)
         self.open_btn = PrimaryPushButton('打开项目…', self._sidebar, FIF.FOLDER)
         self.new_btn = PushButton('新建项目', self._sidebar, FIF.ADD)
         self.restore_btn = PushButton('从备份恢复…', self._sidebar)
@@ -492,9 +520,12 @@ class HomePage(ScrollArea):
             f'#startupContent {{ background: {color("bg_surface", dark)}; border-radius: {radius("xl")}px; }}'
             f'#startupSidebar, #startupDetails {{ background: {color("bg_subtle", dark)};'
             f' border-radius: {radius("lg")}px; }}'
-            f'#startupProjectName {{ color: {color("text_primary", dark)}; font-size: 19px; font-weight: 600; }}'
-            f'#startupProjectPath {{ color: {color("text_muted", dark)}; font-size: 12px; }}'
-            f'#startupEmpty {{ color: {color("text_secondary", dark)}; font-size: 18px; }}'
+            f'#startupBrand {{ background: transparent; border: none; }}'
+            f'#startupBrandTitle {{ color: {color("text_primary", dark)}; font-size: {constants.FONT_SIZE_SECTION}pt; font-weight: 700; }}'
+            f'#startupBrandSub {{ color: {color("text_muted", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt; }}'
+            f'#startupProjectName {{ color: {color("text_primary", dark)}; font-size: {constants.FONT_SIZE_SUBTITLE}pt; font-weight: 600; }}'
+            f'#startupProjectPath {{ color: {color("text_muted", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt; }}'
+            f'#startupEmpty {{ color: {color("text_secondary", dark)}; font-size: {constants.FONT_SIZE_SUBTITLE}pt; }}'
             f'#recentProjects {{ background: transparent; border: none; outline: none; }}'
             f'#recentProjects::item {{ padding: 0; border: none; background: transparent; }}'
             f'#recentProjects:focus {{ border: 1px solid {color("border_focus", dark)};'

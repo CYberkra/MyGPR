@@ -1,4 +1,4 @@
-"""Agent workspace empty, ready and stale-input presentation states."""
+"""Agent Copilot drawer empty, ready, card rendering and stale-input states."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -34,6 +34,10 @@ def _project():
 def test_agent_page_empty_state_does_not_start_requests(qapp, monkeypatch):
     monkeypatch.setattr("ui.pages.agent_page.kimi_code_subscription_status", lambda: _status())
     page = AgentPage()
+    page.set_projects([])
+    assert page._project_combo.text() == "未打开项目"
+    assert page._line_combo.text() == "暂无测线"
+    assert page.selection() == ("", "", "")
     requested = QSignalSpy(page.analysis_requested)
     assert not page._analyze_button.isEnabled()
     page._request_analysis()
@@ -46,6 +50,8 @@ def test_agent_page_displays_validated_plan_and_marks_old_input(qapp, monkeypatc
     page = AgentPage()
     page.set_projects([_project()])
     assert page.selection() == ("p1", "l1", "")
+    assert page._project_combo.text() != "未打开项目"
+    assert page._line_combo.text() != "暂无测线"
     page._requirement.setPlainText("抑制漂移")
     assert page._analyze_button.isEnabled()
     values = {
@@ -60,10 +66,34 @@ def test_agent_page_displays_validated_plan_and_marks_old_input(qapp, monkeypatc
         "p1", "l1", "", "version", "digest", "先校正漂移。",
         (UiAgentPlanStep("dewow", {"window": 31}, "低频基线需要校正。"),),
         ("重复警告", "尚未验证处理效果。"), UiAgentDataSummary(values), "fake")
+    assert page._metrics_box.isHidden() and page._steps_box.isHidden()
     page.set_plan(plan)
-    assert page._steps.rowCount() == 1
+    assert not page._metrics_box.isHidden() and not page._steps_box.isHidden()
+    assert not page._warnings.isHidden()
+    assert len(page._step_cards) == 1
+    assert page._step_cards[0].method_id == "dewow"
     assert page._warnings.toPlainText().count("重复警告") == 1
     assert "尚未执行" in page._state.text()
+    page.resize(360, 720)
+    page.show()
+    qapp.processEvents()
+    page.apply_theme(True)
+    page.apply_theme(False)
     page._input_combo.setCurrentIndex(1)
     assert "旧方案" in page._state.text()
+    page.close()
+
+
+def test_agent_drawer_close_and_cancel_signals(qapp, monkeypatch):
+    monkeypatch.setattr("ui.pages.agent_page.kimi_code_subscription_status", lambda: _status())
+    page = AgentPage()
+    page.set_close_button_visible(True)
+    closed = QSignalSpy(page.close_requested)
+    cancelled = QSignalSpy(page.cancel_requested)
+    page._close_button.click()
+    assert len(closed) == 1
+    page.set_busy(True)
+    assert page._cancel_button.isVisibleTo(page)
+    page._cancel_button.click()
+    assert len(cancelled) == 1
     page.close()

@@ -34,13 +34,13 @@ from ui.widgets.context_menus import add_action, make_menu, show_menu
 from ui.widgets.object_context_menu import ObjectMenuBinding, object_action
 
 
-def _muted_text() -> str:
+def _muted_text(dark=None) -> str:
     """次级文字色（设计令牌单源）。"""
     from ui.design_tokens import color
-    return color('text_muted')
+    return color('text_muted', dark)
 
 
-def _chip_qss(enabled: bool, selected: bool = False) -> str:
+def _chip_qss(enabled: bool, selected: bool = False, dark=None) -> str:
     """chip 胶囊 QSS（启用实线 / 禁用虚线 + hover 反馈），色值走令牌。
 
     状态矩阵：default / hover（描边转 primary 淡色，预示可点）/ selected
@@ -48,14 +48,14 @@ def _chip_qss(enabled: bool, selected: bool = False) -> str:
     信号宿主保证）。
     """
     from ui.design_tokens import color, radius, rgba
-    background = rgba('primary', .10) if selected else color('bg_subtle')
-    border = rgba('primary', .65) if selected else rgba('border_default', .65)
+    background = rgba('primary', .10, dark) if selected else color('bg_subtle', dark)
+    border = rgba('primary', .65, dark) if selected else rgba('border_default', .65, dark)
     line = 'solid' if enabled else 'dashed'
     style = (f'#chip{{background:{background};border:1px {line} {border};'
              f'border-radius:{radius("lg")}px;}}')
     if enabled:
-        style += (f'#chip:hover{{border-color:{rgba("primary", .55)};'
-                  f'background:{rgba("primary", .07)};}}')
+        style += (f'#chip:hover{{border-color:{rgba("primary", .55, dark)};'
+                  f'background:{rgba("primary", .07, dark)};}}')
     return style
 
 
@@ -110,7 +110,6 @@ class _Chip(QWidget):
         self.dot_btn.setAccessibleName('启用或禁用该步骤')
         self.dot_btn.clicked.connect(
             lambda _c=False, i=index: host._on_dot_clicked(i))
-        self._set_dot_visual(enabled)
         row.addWidget(self.dot_btn)
         self.del_btn = ToolButton(FIF.REMOVE_FROM, self)
         # 20px（原 18）：紧凑 chip 内尽量大的点击目标（深查 P3 复审）
@@ -120,10 +119,6 @@ class _Chip(QWidget):
         self.del_btn.clicked.connect(
             lambda _c=False, i=index: host._on_chip_deleted(i))
         row.addWidget(self.del_btn)
-        for button in (self.dot_btn, self.del_btn):
-            policy = button.sizePolicy()
-            policy.setRetainSizeWhenHidden(True)
-            button.setSizePolicy(policy)
         self.dot_btn.setVisible(False)
         self.del_btn.setVisible(False)
         self.set_enabled_visual(enabled)
@@ -151,19 +146,21 @@ class _Chip(QWidget):
         光标 + 邻近 chip 的 hover 描边共同承担）。
         """
         from ui.design_tokens import color
-        bg = color('success') if enabled else color('disabled')
+        dark = self._host._dark
+        bg = color('success' if enabled else 'disabled', dark)
         self.dot_btn.setStyleSheet(
             f'QPushButton{{color:{bg};background:transparent;'
             'border:none;border-radius:4px;font-size:10px;}'
-            f'QPushButton:hover{{border:1px solid {color("border_strong")};}}')
+            f'QPushButton:hover{{border:1px solid {color("border_strong", dark)};}}')
         self.dot_btn.setText('●')
 
     def set_enabled_visual(self, enabled: bool) -> None:
         from ui.design_tokens import color
+        dark = self._host._dark
         self._set_dot_visual(enabled)
-        self.name.setStyleSheet(f'color:{color("text_primary") if enabled else _muted_text()}')
-        self.summary.setStyleSheet(f'color:{_muted_text()}')
-        self.setStyleSheet(_chip_qss(enabled, self._selected))
+        self.name.setStyleSheet(f'color:{color("text_primary", dark) if enabled else _muted_text(dark)}')
+        self.summary.setStyleSheet(f'color:{_muted_text(dark)}')
+        self.setStyleSheet(_chip_qss(enabled, self._selected, dark))
 
     def set_selected_visual(self, selected: bool) -> None:
         if selected != self._selected:
@@ -294,6 +291,7 @@ class ChainStrip(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._dark = None
         self._steps = []
         self._display_generation = 0
         self._context = object()
@@ -411,7 +409,7 @@ class ChainStrip(QWidget):
             'QListWidget::item:hover{background:transparent;}'
             # 键盘焦点可见（WCAG 2.4.7）：当前行由滑动胶囊指示，列表自身
             # 再给一圈 focus 环，Tab 进来时知道焦点在哪
-            f'QListWidget:focus{{border:1px solid {color("border_focus")};'
+            f'QListWidget:focus{{border:1px solid {color("border_focus", self._dark)};'
             f'border-radius:4px;}}')
 
     def apply_theme(self, dark: bool) -> None:
@@ -421,6 +419,7 @@ class ChainStrip(QWidget):
         令牌——换主题后必须逐 chip 重跑；胶囊、焦点环、脏标记同理。
         """
         from ui.design_tokens import color, radius, rgba
+        self._dark = dark
         for i in range(self._list.count()):
             chip = self._list.itemWidget(self._list.item(i))
             if chip is None:
@@ -429,10 +428,10 @@ class ChainStrip(QWidget):
             chip.set_enabled_visual(
                 self._steps[idx]['enabled']
                 if 0 <= idx < len(self._steps) else True)
-        self._dirty_label.setStyleSheet(f'color:{color("warning")}')
+        self._dirty_label.setStyleSheet(f'color:{color("warning", self._dark)}')
         self._style_overflow_btn()
         self._pill.setStyleSheet(
-            f'background:{rgba("primary", 0.08)};'
+            f'background:{rgba("primary", 0.08, self._dark)};'
             f'border-radius:{radius("lg")}px')
         self._apply_list_qss()
 
@@ -449,7 +448,7 @@ class ChainStrip(QWidget):
         # 原为硬编码的旧 Windows 蓝（与 primary 令牌漂移）→ 统一到
         # primary，改强调色只需改令牌一处
         self._pill.setStyleSheet(
-            f'background:{rgba("primary", 0.08)};'
+            f'background:{rgba("primary", 0.08, self._dark)};'
             f'border-radius:{radius("lg")}px')
         self._pill.hide()
         self._pill_anim = QPropertyAnimation(self._pill, b'geometry')
@@ -482,16 +481,16 @@ class ChainStrip(QWidget):
         """+N 胶囊样式：左缘渐隐过渡——底下被遮的 chip 文字渐隐入胶囊，
         不再硬切（半遮字像故障）；色值走令牌，apply_theme 重刷。"""
         from ui.design_tokens import color
-        bg = color('bg_subtle')
+        bg = color('bg_subtle', self._dark)
         self._overflow_btn.setStyleSheet(
             'QPushButton#overflow_chip{'
             'background:qlineargradient(x1:0,y1:0,x2:1,y2:0,'
             f'stop:0 rgba(0,0,0,0), stop:0.35 {bg}, stop:1 {bg});'
-            f'color:{color("text_secondary")};'
-            f'border:1px solid {color("border_default")};'
+            f'color:{color("text_secondary", self._dark)};'
+            f'border:1px solid {color("border_default", self._dark)};'
             'border-radius:13px;padding:3px 10px;}'
             'QPushButton#overflow_chip:hover{'
-            f'border:1px solid {color("border_focus")};}}')
+            f'border:1px solid {color("border_focus", self._dark)};}}')
 
     def set_running(self, running: bool) -> None:
         """运行态：运行钮**就近翻转**为「取消」（红描边，同一位置）。
@@ -510,7 +509,7 @@ class ChainStrip(QWidget):
             self._run_btn.setStyleSheet(
                 'PrimaryPushButton{background:transparent;'
                 f'color:{color("error")};'
-                f'border:1px solid {color("error")};border-radius:5px;}}'
+                f'border:1px solid {color("error")};border-radius:4px;}}'
                 'PrimaryPushButton:hover{'
                 f'background:{rgba("error", 0.08)};}}'
                 'PrimaryPushButton:pressed{'

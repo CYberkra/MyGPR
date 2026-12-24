@@ -1,17 +1,19 @@
 """Project-wide marker browser used by project, spatial and delivery pages."""
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QDialog, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QVBoxLayout
+from qfluentwidgets import PushButton
 
 from ui.widgets.marker_panel import MarkerPanel
 
 
-class MarkerBrowserButton(QPushButton):
+class MarkerBrowserButton(PushButton):
     operation = pyqtSignal(str, object)
     navigate = pyqtSignal(str, object)
     selection_changed = pyqtSignal(str, str, str)
 
     def __init__(self, parent=None):
-        super().__init__('标记与区间', parent)
+        super().__init__(parent)
+        self.setText('标记与区间')
         self.project_id = ''
         self.dialog = None
         self.panel = None

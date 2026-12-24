@@ -42,7 +42,7 @@ class ProcessingSidebar:
         self._method_browser.setToolTip('双击或按 Enter 使用默认参数添加')
         self._method_browser.sig_method_selected.connect(self._on_library_selection)
         self._method_browser.sig_add_requested.connect(self._quick_add_method)
-        self._library_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self._step_tools,
+        self._library_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self._chain_tab,
                                          context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._library_escape.activated.connect(self._leave_method_library)
         self._library_escape.setEnabled(False)
@@ -57,14 +57,16 @@ class ProcessingSidebar:
         self._param_form.sig_changed.connect(self._stage_step_params)
         self._param_form.gain_preview_requested.connect(self._request_gain_preview)
         tools.addWidget(self._param_form)
-        actions = QHBoxLayout()
-        self._discard_step_btn = PushButton('放弃修改', self._step_tools)
+        # Keep the active command reachable when a long form needs scrolling.
+        self._step_actions = QWidget(self._chain_tab)
+        actions = QHBoxLayout(self._step_actions)
+        actions.setContentsMargins(8, 6, 8, 8)
+        self._discard_step_btn = PushButton('放弃修改', self._step_actions)
         self._discard_step_btn.clicked.connect(self._load_selected_step)
-        self._commit_step_btn = PrimaryPushButton('应用参数', self._step_tools)
+        self._commit_step_btn = PrimaryPushButton('应用参数', self._step_actions)
         self._commit_step_btn.clicked.connect(self._commit_step_form)
         actions.addWidget(self._discard_step_btn)
         actions.addWidget(self._commit_step_btn, 1)
-        tools.addLayout(actions)
         self._step_feedback = CaptionLabel('', self._step_tools)
         self._step_feedback.setWordWrap(True)
         tools.addWidget(self._step_feedback)
@@ -90,7 +92,7 @@ class ProcessingSidebar:
 
     def _reveal_step_tools(self):
         self._tools_btn.setChecked(True)
-        self._tools_panel.setCurrentWidget(self._chain_scroll)
+        self._tools_panel.setCurrentWidget(self._chain_tab)
         self._chain_scroll.verticalScrollBar().setValue(0)
 
     def _open_method_picker(self, purpose='append', index=-1):
@@ -207,7 +209,11 @@ class ProcessingSidebar:
         index = self._pipeline_list.index_of_step(uid)
         if self._picker_context is None and self._can_edit_chain() and index >= 0:
             saved = self._pipeline_list.steps()[index]['params']
-            self._step_edits[uid] = (deepcopy(saved), self._param_form.values())
+            values = self._param_form.values()
+            if values == saved:
+                self._step_edits.pop(uid, None)
+            else:
+                self._step_edits[uid] = (deepcopy(saved), values)
         self._step_feedback.clear()
         self._sync_step_tools()
         self._sync_autotune()
@@ -277,6 +283,7 @@ class ProcessingSidebar:
         self._param_empty_hint.setText('此算法无可编辑参数' if has_step else '未选择处理步骤')
         self._discard_step_btn.setVisible(not browsing and pending)
         self._discard_step_btn.setEnabled(can_edit)
+        self._step_actions.setVisible(browsing or (has_step and has_schema))
         self._commit_step_btn.setVisible(browsing or has_schema)
         if browsing:
             replacing = self._picker_context[1] is not None

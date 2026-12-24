@@ -100,13 +100,18 @@ def ask_display_name(parent, title, current, *, subject=""):
 def ask_project_destination(parent, root):
     from qfluentwidgets import MessageBoxBase, SubtitleLabel, BodyLabel, LineEdit, PushButton
     from PyQt6.QtWidgets import QHBoxLayout
+    from qfluentwidgets import TextEdit
     from ui import file_dialogs
 
     box = MessageBoxBase(parent.window())
-    box.widget.setMinimumWidth(460)
+    box.widget.setMinimumWidth(580)
     box.viewLayout.addWidget(SubtitleLabel("迁移项目目录", box))
-    current = BodyLabel(f"当前位置：{root}", box)
-    current.setWordWrap(True)
+    box.viewLayout.addWidget(BodyLabel("当前位置", box))
+    current = TextEdit(box)
+    current.setReadOnly(True)
+    current.setAccessibleName("当前位置")
+    current.setPlainText(str(root))
+    current.setFixedHeight(4 * current.fontMetrics().lineSpacing() + 20)
     box.viewLayout.addWidget(current)
     box.viewLayout.addWidget(BodyLabel("目标项目目录（新目录）", box))
     row = QHBoxLayout()
@@ -130,6 +135,7 @@ def ask_project_destination(parent, root):
     box.yesButton.setText("开始迁移")
     box.cancelButton.setText("取消")
     edit.textChanged.connect(lambda text: box.yesButton.setEnabled(bool(text.strip())))
+    edit.setFocus()
     return edit.text().strip() if box.exec() == 1 else None
 
 

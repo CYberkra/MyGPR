@@ -43,6 +43,25 @@ def workspace(qapp):
     qapp.processEvents()
 
 
+def test_fullscreen_moves_out_of_plot_when_header_fits(workspace, monkeypatch):
+    monkeypatch.setattr('ui.widgets.bscan_fullscreen.animations_enabled', lambda: False)
+    workspace.set_sources(sources('raw'))
+    workspace.open_source('raw')
+    group = workspace.group_widget()
+    assert group.fullscreen.isVisible() and group.view._fullscreen_btn.isHidden()
+    QTest.mouseClick(group.fullscreen, Qt.MouseButton.LeftButton)
+    try:
+        assert group.view.is_fullscreen()
+    finally:
+        group.view.exit_fullscreen()
+    workspace.resize(300, 300)
+    assert group.width() == 300
+    assert group.fullscreen.isHidden() and group.view._fullscreen_btn.isVisible()
+    workspace.resize(600, 300)
+    assert group.width() == 600
+    assert group.fullscreen.isVisible() and group.view._fullscreen_btn.isHidden()
+
+
 def action(menu, command):
     return next(a for a in menu.actions() if a.data() == command)
 
@@ -540,7 +559,8 @@ def test_compact_group_keeps_display_and_fit_commands_reachable(workspace):
     workspace.set_sources(sources('A'))
     workspace.open_source('A')
     group = workspace.group_widget()
-    group.resize(250, 300)
+    workspace.resize(250, 300)
+    assert group.width() == 250
     assert group.fit_view.isHidden() and group.display_settings.isHidden()
     menu = workspace._populate_group_menu(make_menu(workspace), group)
     assert {'fit-all', 'view-display'} <= {action.data() for action in menu.actions()}

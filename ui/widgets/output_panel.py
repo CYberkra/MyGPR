@@ -34,11 +34,12 @@ from PyQt6.QtWidgets import (
     QHBoxLayout, QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    TransparentToggleToolButton, TransparentToolButton,
+    TransparentToolButton, isDarkTheme,
 )
 from qfluentwidgets import FluentIcon as FIF
 
 from ui import constants, file_dialogs
+from ui.design_tokens import color
 from ui.theme_helpers import log_panel_qss, status_color
 
 from .segment_tabs import SlimSegment
@@ -104,8 +105,10 @@ class OutputPanel(QWidget):
         log_bar = QWidget(self)
         log_layout = QHBoxLayout(log_bar)
         log_layout.setContentsMargins(0, 0, 0, 0)
-        log_layout.setSpacing(6)
-        self._auto_scroll_btn = TransparentToggleToolButton(FIF.DOWN, log_bar)
+        log_layout.setSpacing(2)
+        self._auto_scroll_btn = TransparentToolButton(FIF.DOWN, log_bar)
+        self._auto_scroll_btn.setCheckable(True)
+        self._auto_scroll_btn.setObjectName('logAutoScroll')
         self._auto_scroll_btn.setChecked(True)
         self._auto_scroll_btn.setToolTip('自动滚动到底部')
         self._auto_scroll_btn.toggled.connect(self._on_auto_scroll_toggled)
@@ -135,13 +138,18 @@ class OutputPanel(QWidget):
         self._fold_btn.setToolTip('收起面板')
         self._fold_btn.clicked.connect(lambda: self._set_open(not self._open))
 
+        for button in (self._auto_scroll_btn, clear_btn, export_btn, self._fold_btn):
+            button.setFixedSize(*constants.OUTPUT_PANEL_BTN_SIZE)
+            button.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+            button.setAccessibleName(button.toolTip())
+        self._style_log_toggle(isDarkTheme())
         header = QWidget(self)
         header.setFixedHeight(constants.OUTPUT_PANEL_HEADER_HEIGHT)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(10, 0, 6, 0)
-        header_layout.setSpacing(10)
+        header_layout.setContentsMargins(8, 0, 6, 0)
+        header_layout.setSpacing(6)
         header_layout.addWidget(self._tabs)
-        header_layout.addSpacing(6)
+        header_layout.addSpacing(4)
         header_layout.addWidget(self._tool_stacked, 1)
         header_layout.addWidget(self._fold_btn)
 
@@ -255,8 +263,16 @@ class OutputPanel(QWidget):
         """
         return QSize(0, constants.OUTPUT_PANEL_HEADER_HEIGHT + 2)
 
+    def _style_log_toggle(self, dark: bool) -> None:
+        self._auto_scroll_btn.setStyleSheet(
+            f'#logAutoScroll:checked {{ background: {color("primary_subtle", dark)};'
+            f' border: 1px solid {color("border_default", dark)}; border-radius: 4px; }}'
+            f'#logAutoScroll:checked:hover, #logAutoScroll:focus {{'
+            f' border: 1px solid {color("border_focus", dark)}; }}')
+
     def apply_theme(self, dark: bool) -> None:
         """主题换肤：日志底/字色与级别着色一起跟随（全宽面板下深底大色块过重）。"""
+        self._style_log_toggle(dark)
         self._log_edit.setStyleSheet(log_panel_qss('dark' if dark else 'light'))
         self._refilter()  # 级别文字色随主题重染
         self.job_table().apply_theme(dark)
@@ -343,6 +359,7 @@ class OutputPanel(QWidget):
             self._settings.save()
         self._fold_btn.setIcon(FIF.DOWN.icon() if open_ else FIF.UP.icon())
         self._fold_btn.setToolTip('收起面板' if open_ else '展开面板')
+        self._fold_btn.setAccessibleName(self._fold_btn.toolTip())
         self._content.setVisible(open_)
         self.sig_open_toggled.emit(open_)
 

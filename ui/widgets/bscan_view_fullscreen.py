@@ -1,12 +1,29 @@
 """BScanView adapter for per-view, state-preserving fullscreen transitions."""
 
-from qfluentwidgets import FluentIcon as FIF, ToolButton
+from PyQt6.QtCore import QSize
+from qfluentwidgets import FluentIcon as FIF, ToolButton, TransparentToolButton
 
 from ui import constants
 from ui.widgets.bscan_fullscreen import FullscreenHost
 
 
 class BScanViewFullscreenMixin:
+    def create_fullscreen_button(self, parent):
+        """Use the host's toolbar when available, leaving the data corner clear."""
+        button = TransparentToolButton(FIF.FULL_SCREEN, parent)
+        button.setToolTip(self._fullscreen_btn.toolTip())
+        button.setAccessibleName('全屏显示剖面')
+        button.setFixedSize(*constants.TOOL_BTN_COMPACT)
+        button.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        button.clicked.connect(self.toggle_fullscreen)
+        self.set_fullscreen_in_toolbar(True)
+        return button
+
+    def set_fullscreen_in_toolbar(self, enabled: bool) -> None:
+        if self._fullscreen_in_toolbar != enabled:
+            self._fullscreen_in_toolbar = enabled
+            self._layout_fullscreen_controls()
+
     def set_geometry_store(self, loader=None, saver=None) -> None:
         self._geometry_loader = loader
         self._geometry_saver = saver
@@ -94,7 +111,8 @@ class BScanViewFullscreenMixin:
         right = max(6, min(self.width(), plot_corner.x()) - self._fullscreen_btn.width() - 6)
         top = max(6, plot_corner.y() + 6)
         self._fullscreen_btn.move(right, top)
-        self._fullscreen_btn.setVisible(not active and not self._thumbnail_mode)
+        self._fullscreen_btn.setVisible(
+            not active and not self._thumbnail_mode and not self._fullscreen_in_toolbar)
         self._fullscreen_btn.raise_()
         for name in ('_fullscreen_fit_btn', '_fullscreen_close_btn'):
             button = getattr(self, name, None)

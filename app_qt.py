@@ -96,7 +96,7 @@ def _setup_diagnostics() -> None:
 
 
 def _run_smoke(window: MyGPRMainWindow) -> None:
-    """截图全部导航页 + 整体窗口到 ``SMOKE_SHOTS_DIR``，并做结构性断言。
+    """截图全部导航页、Agent 抽屉 + 整体窗口到 ``SMOKE_SHOTS_DIR``，并做结构性断言。
 
     断言内容：
     - 页面数量与命名符合预期；
@@ -114,7 +114,7 @@ def _run_smoke(window: MyGPRMainWindow) -> None:
     errors = []
 
     expected_names = [
-        'projectInterface', 'agentInterface', 'processingInterface',
+        'projectInterface', 'processingInterface',
         'interpretationInterface', 'spatialInterface', 'settingsInterface',
     ]
 
@@ -131,6 +131,9 @@ def _run_smoke(window: MyGPRMainWindow) -> None:
     ]
     if placeholder_names:
         errors.append(f'以下页面降级为占位页: {placeholder_names}')
+
+    if window._agent_drawer is None or isinstance(window._agent_drawer, PlaceholderPage):
+        errors.append('Agent 抽屉未加载')
 
     # 3) 核心 Controller 已加载
     if window.project_controller is None:
@@ -164,6 +167,23 @@ def _run_smoke(window: MyGPRMainWindow) -> None:
         shot_path = os.path.join(SMOKE_SHOTS_DIR, f'page_{object_name}.png')
         window.grab().save(shot_path)
         saved.append(shot_path)
+
+    # 保留发布验收需要的 Agent 独立截图，但实际使用新抽屉。
+    window._set_agent_drawer_open(True, remember=False)
+    app.processEvents()
+    if window._agent_drawer.isHidden():
+        print('[smoke] FAIL: Agent drawer did not open', file=sys.stderr)
+        window.close()
+        app.exit(1)
+        return
+    agent_shot = os.path.join(SMOKE_SHOTS_DIR, 'page_agentInterface.png')
+    if not window.grab().save(agent_shot):
+        print('[smoke] FAIL: Agent drawer screenshot was not saved', file=sys.stderr)
+        window.close()
+        app.exit(1)
+        return
+    saved.append(agent_shot)
+    window._set_agent_drawer_open(False, remember=False)
 
     # 整体窗口（回到项目工作区）
     if pages:
