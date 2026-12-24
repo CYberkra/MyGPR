@@ -98,7 +98,10 @@ def _status_icon(status: str) -> QIcon:
 # 新格式一维 ``{page: collapsed}``；旧版二维 ``{page: {view: collapsed}}``
 # 仅作读取回退（取测线视图的值——主视图语义最接近原意图）。
 _DEFAULT_PAGE_COLLAPSED = {
-    'projectInterface': False,   # 项目页=资产管理，展开
+    'projectInterface': False,        # 项目页=资产管理，展开
+    'processingInterface': True,      # 处理页=重工作台，默认收起避免双左栏挤压
+    'interpretationInterface': True,  # 解释页=主画布优先，默认收起
+    'spatialInterface': True,         # 空间页=地图/3D优先，默认收起
     'homeInterface': True,
     'settingsInterface': True,
 }
