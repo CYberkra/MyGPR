@@ -95,47 +95,44 @@ class InterpretationPage(PanelStateMixin, QWidget):
         root.addLayout(body, 1)
 
     def _build_tool_card(self) -> CardWidget:
-        """顶部工具卡片：两行布局（行1 会话来源 / 行2 编辑操作）。"""
+        """顶部工具栏：单行紧凑工作台条（会话来源 | 编辑操作 | 状态 | 视图）。"""
         card, layout = make_card(parent=self)
-
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(10, 5, 10, 5)
         layout.setSpacing(6)
-        # ---- 行1：会话来源（测线 / 数据版本 / 打开会话）+ 状态
-        row1 = QHBoxLayout()
-        row1.setSpacing(constants.CARD_SPACING)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+
+        # ---- 会话来源（测线 / 数据版本 / 开始标注）
         line_label = CaptionLabel('测线:', card)
-        row1.addWidget(line_label)
+        bar.addWidget(line_label)
         self._line_label = CaptionLabel('--', card)
         self._line_label.setTextFormat(Qt.TextFormat.PlainText)
-        self._line_label.setWordWrap(True)
-        self._line_label.setMaximumWidth(180)
+        self._line_label.setWordWrap(False)
+        self._line_label.setMaximumWidth(140)
         self._line_label.setStyleSheet('font-weight: bold;')
-        row1.addWidget(self._line_label)
-        row1.addSpacing(8)
+        bar.addWidget(self._line_label)
         artifact_label = CaptionLabel('数据:', card)
-        row1.addWidget(artifact_label)
+        bar.addWidget(artifact_label)
         self._artifact_combo = ComboBox(card)
         self._artifact_combo.addItem('原始数据')
         self._artifact_combo.setCurrentIndex(0)
-        self._artifact_combo.setMinimumWidth(180)
+        self._artifact_combo.setMinimumWidth(120)
+        self._artifact_combo.setMaximumWidth(200)
         self._artifact_combo.setToolTip('选择标注对象：原始数据或某个处理成果')
-        row1.addWidget(self._artifact_combo)
+        bar.addWidget(self._artifact_combo)
         self._open_session_btn = PushButton('开始标注', card, FIF.EDIT)
         self._open_session_btn.setToolTip('开始后，在剖面上点击取点')
         self._session_source_id = None
         self._artifact_combo.currentIndexChanged.connect(self._sync_session_button)
-        row1.addWidget(self._open_session_btn)
-        row1.addStretch(1)
-        self._session_status_label = make_hint('', parent=card)
-        row1.addWidget(self._session_status_label)
-        self._source_row = row1
-        layout.addLayout(row1)
+        bar.addWidget(self._open_session_btn)
+        bar.addWidget(make_separator(vertical=True))
 
-        # ---- 行2：编辑操作（追踪/吸附/平滑 | 撤销/重做 | 保存）
+        # ---- 编辑操作（追踪/吸附/平滑 | 撤销/重做 | 保存）
         self._edit_bar = QWidget(card)
-        row2 = QHBoxLayout(self._edit_bar)
-        row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(constants.CARD_SPACING)
+        edit_row = QHBoxLayout(self._edit_bar)
+        edit_row.setContentsMargins(0, 0, 0, 0)
+        edit_row.setSpacing(4)
         self._auto_trace_btn = PushButton('自动追踪', card, FIF.SEARCH)
         self._auto_trace_btn.setToolTip('基于已有标注点自动追踪同相轴')
         self._snap_btn = PushButton('吸附', card, FIF.PIN)
@@ -143,20 +140,26 @@ class InterpretationPage(PanelStateMixin, QWidget):
         self._smooth_btn = PushButton('平滑', card)
         self._smooth_btn.setToolTip('对标注点列做滑动中值平滑')
         for btn in (self._auto_trace_btn, self._snap_btn, self._smooth_btn):
-            row2.addWidget(btn)
-        row2.addWidget(make_separator(vertical=True))
+            edit_row.addWidget(btn)
+        edit_row.addWidget(make_separator(vertical=True))
         self._undo_btn = PushButton('撤销', card, WorkbenchIcon.UNDO)
         self._redo_btn = PushButton('重做', card, WorkbenchIcon.REDO)
-        row2.addWidget(self._undo_btn)
-        row2.addWidget(self._redo_btn)
+        edit_row.addWidget(self._undo_btn)
+        edit_row.addWidget(self._redo_btn)
+        edit_row.addWidget(make_separator(vertical=True))
         self._save_btn = PushButton('保存草稿', card, FIF.SAVE)
         self._save_btn.setToolTip('保存当前标注，不用于正式空间成果')
-        row2.addStretch(1)
-        row2.addWidget(self._save_btn)
+        edit_row.addWidget(self._save_btn)
         self._confirm_btn = PrimaryPushButton('保存并确认', card, FIF.ACCEPT)
         self._confirm_btn.setToolTip('至少两个有效点；确认后可生成正式空间成果')
-        row2.addWidget(self._confirm_btn)
-        layout.addWidget(self._edit_bar)
+        edit_row.addWidget(self._confirm_btn)
+        bar.addWidget(self._edit_bar)
+
+        bar.addStretch(1)
+        self._session_status_label = make_hint('', parent=card)
+        bar.addWidget(self._session_status_label)
+        self._source_row = bar
+        layout.addLayout(bar)
         return card
 
     def _build_bscan_card(self) -> CardWidget:

@@ -142,6 +142,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         """恢复折叠状态 + 底图源选择（共享实例注入后生效；未注入不读盘）。"""
         self._restore_panel_state()
         sm = self._sm
+        if sm is None or sm.get('spatial_right_collapsed') is None:
+            self._right_panel.set_collapsed(True, animate=False)
         if sm is None:
             return
         source = str(sm.get('spatial_basemap_source', DEFAULT_TILE_SOURCE))
