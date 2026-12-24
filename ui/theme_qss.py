@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ui import constants
 from ui.design_tokens import radius, rgba, tokens
+from ui.theme_helpers import mono_font_families_qss
 
 
 def build_role_qss(dark: bool) -> str:
@@ -16,7 +17,7 @@ def build_role_qss(dark: bool) -> str:
     r_sm = radius('sm')
     r_md = radius('md')
     r_lg = radius('lg')
-    mono = ', '.join(f'"{f}"' if ' ' in f else f for f in constants.FONT_MONO_STACK)
+    mono = mono_font_families_qss()
     accent_soft = rgba('primary', 0.14 if dark else 0.10, dark)
     warn_soft = rgba('warning', 0.12 if dark else 0.08, dark)
     warn_line = rgba('warning', 0.35, dark)

@@ -1340,7 +1340,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         error_label.setVisible(False)
         error_label.setStyleSheet(
             f'color: {design_tokens.color("error", dark)};'
-            'font-size: 12px;'
+            f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
             'padding: 2px 2px 0px 2px;'
         )
         layout.addWidget(error_label)
