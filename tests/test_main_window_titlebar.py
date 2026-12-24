@@ -402,7 +402,7 @@ class TestOutputPanelSplitter:
 
 def test_agent_drawer_animation_reversal_and_reduced_motion(window, monkeypatch):
     from PyQt6.QtCore import QVariantAnimation
-    from PyQt6.QtTest import QTest
+    from PyQt6.QtTest import QSignalSpy, QTest
 
     monkeypatch.setattr("ui.motion.animations_enabled", lambda: True)
     window._set_agent_drawer_open(False, remember=False)
@@ -412,7 +412,9 @@ def test_agent_drawer_animation_reversal_and_reduced_motion(window, monkeypatch)
     window._toggle_agent_drawer()
     assert not window._agent_drawer_open
     window._toggle_agent_drawer()
-    QTest.qWait(250)
+    finished = QSignalSpy(window._agent_drawer_anim.finished)
+    if window._agent_drawer_anim.state() == QVariantAnimation.State.Running:
+        assert finished.wait(2000)
     assert window._agent_drawer_open
     assert not window._agent_drawer.isHidden()
     assert window._agent_drawer.width() == 360

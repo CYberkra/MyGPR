@@ -851,7 +851,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             def _on_finished() -> None:
                 if not getattr(self, '_agent_drawer_open', False):
                     drawer.setVisible(False)
-                    drawer.setFixedWidth(360)
+                drawer.setFixedWidth(360)
 
             anim.finished.connect(_on_finished)
             self._agent_drawer_anim = anim
