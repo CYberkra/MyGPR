@@ -22,10 +22,12 @@ def test_shared_hit_areas_and_collapse_metrics_are_consistent():
 
 
 def test_card_surface_has_a_single_token_source():
-    from ui.design_tokens import tokens
+    from ui.design_tokens import palette, rgba, tokens
 
     assert tokens(False)['surface_card'] == '#ffffff'
-    assert tokens(True)['surface_card'] == '#2d2e32'
+    assert tokens(True)['surface_card'] == '#23272c'
+    for dark, alpha in ((False, 0.90), (True, 0.86)):
+        assert palette(dark)['panel_bg'] == rgba('surface_card', alpha, dark)
 
 
 def test_job_table_exposes_safe_row_actions(qapp):
