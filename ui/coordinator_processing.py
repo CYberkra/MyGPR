@@ -104,10 +104,12 @@ class ProcessingChain:
             interpretation.borehole_compare_requested.connect(ic0.compare_boreholes)
             interpretation.borehole_refresh_requested.connect(ic0.load_boreholes)
 
-        # ---------------- 空间信息页：深度切片域
+        # ---------------- 空间信息页：深度切片域 & C 扫切片域
         spatial.depth_preview_requested.connect(self.on_depth_preview_requested)
         spatial.save_depth_layer_requested.connect(
             self.on_save_depth_layer_requested)
+        if hasattr(spatial, 'cscan_preview_requested'):
+            spatial.cscan_preview_requested.connect(self.on_cscan_preview_requested)
 
         # ---------------- 处理控制器 → 本链
         prc = co.processing_controller
@@ -669,3 +671,23 @@ class ProcessingChain:
 
     def on_depth_save_failed(self, message: str) -> None:
         self._co.infobar('error', '深度图层', message or '深度图层任务失败', duration=8000)
+
+    def on_cscan_preview_requested(self, line_ids: list, _slice_frac: float = 0.5,
+                                   _window_frac: float = 0.04, _cell_size_m: float = 1.0,
+                                   _mode: str = 'rms') -> None:
+        """空间页 C 扫切片段 → 读取勾选测线预览矩阵并触发切片计算。"""
+        pc = self._co.project_controller
+        if pc is None or not self._co.require_project():
+            return
+        project_id = pc.current_project_id
+        backend = pc._backend()
+        if not project_id or backend is None:
+            return
+        from ui.pages.spatial_cscan import read_preview_matrices_for_lines
+        matrices = read_preview_matrices_for_lines(backend, str(project_id), list(line_ids or []))
+        spatial = self._co.page('spatialInterface')
+        if matrices:
+            spatial.set_cscan_matrices(matrices)
+        else:
+            spatial.clear_cscan_grid()
+            self._co.infobar('info', 'C 扫切片', '当前勾选测线暂无可用于切片的预览矩阵。')
