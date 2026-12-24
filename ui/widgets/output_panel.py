@@ -139,17 +139,17 @@ class OutputPanel(QWidget):
         self._fold_btn.clicked.connect(lambda: self._set_open(not self._open))
 
         for button in (self._auto_scroll_btn, clear_btn, export_btn, self._fold_btn):
-            button.setFixedSize(28, 28)
+            button.setFixedSize(*constants.OUTPUT_PANEL_BTN_SIZE)
             button.setIconSize(QSize(*constants.TOOL_BTN_ICON))
             button.setAccessibleName(button.toolTip())
         self._style_log_toggle(isDarkTheme())
         header = QWidget(self)
         header.setFixedHeight(constants.OUTPUT_PANEL_HEADER_HEIGHT)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(10, 0, 6, 0)
-        header_layout.setSpacing(10)
+        header_layout.setContentsMargins(8, 0, 6, 0)
+        header_layout.setSpacing(6)
         header_layout.addWidget(self._tabs)
-        header_layout.addSpacing(6)
+        header_layout.addSpacing(4)
         header_layout.addWidget(self._tool_stacked, 1)
         header_layout.addWidget(self._fold_btn)
 

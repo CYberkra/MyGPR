@@ -485,6 +485,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.output_panel = OutputPanel(self) if OutputPanel else None
         if self.output_panel is not None and hasattr(self.output_panel, 'set_settings_manager'):
             self.output_panel.set_settings_manager(self.settings)
+            if (self.settings is None
+                    or self.settings.get('output_panel_open') is None):
+                self.output_panel.restore_layout('log', False)
 
         # 右列容器：页签条（内含标题栏 48px 净空）/ 竖向 QSplitter[
         # 内容行(widgetLayout: 文件树|页面，stretch 1) / 输出面板（高度可拖）]
