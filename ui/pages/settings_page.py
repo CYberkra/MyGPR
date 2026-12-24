@@ -188,9 +188,9 @@ class SettingsPage(SettingsPreviewBridge, QWidget):
     def _build_sidebar(self, parent: QWidget) -> QWidget:
         sidebar = QWidget(parent, objectName='settingsSidebar')
         sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        sidebar.setFixedWidth(180)
+        sidebar.setFixedWidth(164)
         nav = QVBoxLayout(sidebar)
-        nav.setContentsMargins(10, 10, 10, 0)
+        nav.setContentsMargins(8, 10, 8, 0)
         nav.setSpacing(3)
         self._category_buttons = QButtonGroup(sidebar)
         for key, label in SETTINGS_CATEGORIES.items():
@@ -210,8 +210,8 @@ class SettingsPage(SettingsPreviewBridge, QWidget):
         panel = QWidget(scroll, objectName='settingsPanel')
         panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(22, 14, 22, 22)
-        layout.setSpacing(9)
+        layout.setContentsMargins(18, 12, 18, 18)
+        layout.setSpacing(8)
         layout.addWidget(settings_label(SETTINGS_CATEGORIES[key], 'title'))
         if description:
             layout.addWidget(settings_label(description, 'hint', wrap=True))

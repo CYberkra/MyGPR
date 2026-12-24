@@ -47,7 +47,7 @@ class AgentPage(QWidget):
         self._busy = False
         self._plan = None
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
+        root.setContentsMargins(12, 8, 12, 8)
         root.setSpacing(constants.PANEL_SPACING)
         root.addLayout(self._build_header())
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -62,7 +62,7 @@ class AgentPage(QWidget):
         splitter.addWidget(self._result_scroll)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes((360, 760))
+        splitter.setSizes((320, 800))
         root.addWidget(splitter, 1)
         self._connect_local_signals()
         self.refresh_status()
@@ -84,8 +84,8 @@ class AgentPage(QWidget):
 
     def _build_input_panel(self, parent):
         panel = QWidget(parent)
-        panel.setMinimumWidth(290)
-        panel.setMaximumWidth(460)
+        panel.setMinimumWidth(260)
+        panel.setMaximumWidth(400)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 12, 0)
         layout.setSpacing(constants.CARD_SPACING)
