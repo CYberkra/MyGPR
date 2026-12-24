@@ -904,14 +904,13 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         return self.pages.get(object_name)
 
     def _setup_global_shortcuts(self) -> None:
-        """全局快捷键：Ctrl+1~8 切页签，Ctrl+B 文件树，Ctrl+J 输出面板，F1 清单。"""
+        """全局快捷键：Ctrl+1~5 切页签，Ctrl+B 项目资源，Ctrl+Shift+A Agent，Ctrl+J 输出面板，F1 清单。"""
         self._page_shortcuts = [
             ('Ctrl+1', 'projectInterface', '项目'),
-            ('Ctrl+2', 'projectInterface', '项目'),
-            ('Ctrl+3', 'processingInterface', '处理'),
-            ('Ctrl+4', 'interpretationInterface', '解释'),
-            ('Ctrl+5', 'spatialInterface', '空间信息'),
-            ('Ctrl+8', 'settingsInterface', '设置'),
+            ('Ctrl+2', 'processingInterface', '处理'),
+            ('Ctrl+3', 'interpretationInterface', '解释'),
+            ('Ctrl+4', 'spatialInterface', '空间信息'),
+            ('Ctrl+5', 'settingsInterface', '设置'),
         ]
         for seq, obj_name, _title in self._page_shortcuts:
             sc = QShortcut(QKeySequence(seq), self)

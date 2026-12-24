@@ -140,7 +140,8 @@ def _shortcut_rows(window: QWidget) -> list[tuple[str, str, str]]:
     rows = [(f'切换到{title}', sequence, '工作台')
             for sequence, _route, title in getattr(window, '_page_shortcuts', ())]
     bindings = (
-        ('显示或收起文件树', '_file_tree_toggle', '工作台'),
+        ('显示或收起项目资源', '_file_tree_toggle', '工作台'),
+        ('显示或收起 Agent 副驾驶', '_agent_drawer_toggle', '工作台'),
         ('显示或收起输出面板', '_panel_toggle', '工作台'),
         ('打开任务列表', '_show_tasks_shortcut', '工作台'),
         ('打开快捷键清单', '_shortcuts_help', '工作台'),
