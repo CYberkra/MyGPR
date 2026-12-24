@@ -4,6 +4,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import TransparentToolButton, isDarkTheme
 from qfluentwidgets import FluentIcon as FIF
 
+from ui import constants
 from ui.design_tokens import color, radius
 from ui.widgets.elided_caption import ElidedCaptionLabel
 
@@ -103,8 +104,8 @@ class RecentProjectRow(QWidget):
             f' border-radius: {radius("lg")}px; }}'
             f'QLabel {{ background: transparent; border: none; }}'
             f'#recentBadge {{ background: {badge_bg};'
-            f' color: {badge_fg}; border-radius: 8px; font-size: 16px; font-weight: 700; }}'
-            f'#recentName {{ color: {color("text_primary", dark)}; font-size: 14px; font-weight: 600; }}'
-            f'#recentPath {{ color: {color("text_muted", dark)}; font-size: 11px;'
+            f' color: {badge_fg}; border-radius: {radius("lg")}px; font-size: {constants.FONT_SIZE_SECTION}pt; font-weight: 700; }}'
+            f'#recentName {{ color: {color("text_primary", dark)}; font-size: {constants.FONT_SIZE_BODY}pt; font-weight: 600; }}'
+            f'#recentPath {{ color: {color("text_muted", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt;'
             f' font-family: {mono_font_families_qss()}; }}'
-            f'#recentStatus {{ color: {color("warning", dark)}; font-size: 12px; }}')
+            f'#recentStatus {{ color: {color("warning", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt; }}')

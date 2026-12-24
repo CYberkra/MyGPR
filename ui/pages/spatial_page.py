@@ -323,8 +323,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         view_card, view_layout = make_segment_card(
             '', self._view_segment, parent=self)
 
-        view_layout.setContentsMargins(8, 8, 8, 8)
-        view_layout.setSpacing(6)
+        view_layout.setContentsMargins(4, 4, 4, 4)
+        view_layout.setSpacing(4)
         self._view_stack = QStackedWidget(view_card)
         self._map_view = MapView(view_card)
         self._map_view.sync_track_button.clicked.connect(self._request_missing_track_sync)

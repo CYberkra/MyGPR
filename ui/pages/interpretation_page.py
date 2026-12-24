@@ -176,7 +176,7 @@ class InterpretationPage(PanelStateMixin, QWidget):
         markers.clicked.connect(lambda: self.marker_tools.menu(self._bscan, markers.mapToGlobal(markers.rect().bottomLeft())))
         self._source_row.addWidget(markers)
         self._source_row.addWidget(self._bscan.create_fullscreen_button(self))
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(2, 2, 2, 2)
         layout.addWidget(self._bscan, 1)
         return card
 
