@@ -81,6 +81,15 @@ def test_agent_page_displays_validated_plan_and_marks_old_input(qapp, monkeypatc
     page.apply_theme(False)
     page._input_combo.setCurrentIndex(1)
     assert "旧方案" in page._state.text()
+    assert not page._apply_all_btn.isEnabled()
+    assert not page._step_cards[0]._apply_button.isEnabled()
+    step_spy = QSignalSpy(page.apply_step_requested)
+    all_spy = QSignalSpy(page.apply_all_requested)
+    page._emit_apply_step("dewow", {"window": 31})
+    page._emit_apply_all()
+    assert len(step_spy) == len(all_spy) == 0
+    page._input_combo.setCurrentIndex(0)
+    assert page.applicable_plan() is None
     page.close()
 
 
@@ -97,3 +106,65 @@ def test_agent_drawer_close_and_cancel_signals(qapp, monkeypatch):
     page._cancel_button.click()
     assert len(cancelled) == 1
     page.close()
+
+
+def test_agent_page_emits_apply_step_and_apply_all_signals(qapp, monkeypatch):
+    monkeypatch.setattr("ui.pages.agent_page.kimi_code_subscription_status", lambda: _status())
+    page = AgentPage()
+    page.set_projects([_project()])
+    values = {
+        "sample_count": 100, "trace_count": 20, "analyzed_samples": 100,
+        "analyzed_traces": 20, "time_sampling_ns": 0.1, "trace_interval_m": 0.2,
+        "nan_ratio": 0.0, "inf_ratio": 0.0, "zero_trace_ratio": 0.0,
+        "low_energy_trace_ratio": 0.0, "late_early_energy_ratio": 0.5,
+        "adjacent_trace_similarity": 0.8, "background_strength_ratio": 0.4,
+        "local_warnings": [],
+    }
+    plan = UiAgentPlan(
+        "p1", "l1", "", "version", "digest", "先去漂移再滤波。",
+        (
+            UiAgentPlanStep("dewow", {"window": 31}, "校正低频漂移。"),
+            UiAgentPlanStep("bandpass", {"low_mhz": 80, "high_mhz": 600}, "压制带外噪声。"),
+        ),
+        (), UiAgentDataSummary(values), "fake")
+    page.set_plan(plan)
+    assert not page._apply_all_btn.isHidden()
+
+    step_spy = QSignalSpy(page.apply_step_requested)
+    all_spy = QSignalSpy(page.apply_all_requested)
+    page._step_cards[0]._apply_button.click()
+    assert len(step_spy) == 1
+    assert step_spy[0] == ["l1", "dewow", {"window": 31}]
+
+    page._apply_all_btn.click()
+    assert len(all_spy) == 1
+    assert all_spy[0] == [
+        "l1",
+        [("dewow", {"window": 31}), ("bandpass", {"low_mhz": 80, "high_mhz": 600})],
+    ]
+    page.set_busy(True)
+    page.set_busy(False)
+    assert page.applicable_plan() is None
+    assert not page._apply_all_btn.isEnabled()
+    page.close()
+
+
+@pytest.mark.parametrize("project,line,artifact,editable,steps,accepted", [
+    ("p1", "l1", "a1", True, [("dewow", {"window": 31})], True),
+    ("p2", "l1", "a1", True, [("dewow", {})], False),
+    ("p1", "l2", "a1", True, [("dewow", {})], False),
+    ("p1", "l1", "", True, [("dewow", {})], False),
+    ("p1", "l1", "a1", False, [("dewow", {})], False),
+    ("p1", "l1", "a1", True, [("dewow", {}), ("unknown", {})], False),
+])
+def test_agent_steps_append_only_to_matching_editable_draft(project, line, artifact, editable, steps, accepted):
+    from ui.pages.processing_steps import ProcessingSteps
+
+    added = []
+    draft = SimpleNamespace(
+        _project_id="p1", _line_id="l1", _input_artifact_id=lambda: "a1",
+        _can_edit_chain=lambda: editable, _methods_by_id={"dewow": {}},
+        _add_method_to_pipeline=lambda method, params: added.append((method, params)),
+    )
+    assert ProcessingSteps.append_agent_steps(draft, project, line, artifact, steps) is accepted
+    assert added == (steps if accepted else [])

@@ -34,6 +34,7 @@ from ui.qt_defer import defer_call
 from ui.logger_config import setup_logger
 from ui.settings_manager import SettingsManager
 from ui.theme_helpers import apply_theme, control_palette
+from ui.theme_qss import build_role_qss
 from ui.widgets.file_tree_panel import FileTreePanel
 from ui.widgets.segment_tabs import SlimSegment
 
@@ -291,11 +292,20 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.pages[object_name] = page
         if object_name == 'projectInterface' and hasattr(page, 'workspace_state_changed'):
             page.workspace_state_changed.connect(self._update_workspace_navigation)
+        if (object_name == 'processingInterface'
+                and hasattr(page, 'line_changed')
+                and getattr(self, '_agent_drawer', None) is not None
+                and hasattr(self._agent_drawer, 'select_line')):
+            page.line_changed.connect(self._agent_drawer.select_line)
         if object_name == 'agentInterface' and hasattr(page, 'open_settings_requested'):
             page.open_settings_requested.connect(self._open_agent_settings)
             self._connect_agent_page(page)
 
     def _connect_agent_page(self, page) -> None:
+        if hasattr(page, 'apply_step_requested'):
+            page.apply_step_requested.connect(self._apply_agent_step)
+        if hasattr(page, 'apply_all_requested'):
+            page.apply_all_requested.connect(self._apply_agent_all_steps)
         controller = self.agent_controller
         if controller is None or not hasattr(page, 'analysis_requested'):
             return
@@ -551,6 +561,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             self.widgetLayout.addWidget(self._agent_drawer, 0)
             drawer_open = bool(self.settings.get('agent_drawer_open')) if self.settings else False
             self._set_agent_drawer_open(drawer_open, remember=False)
+        self._apply_role_qss(isDarkTheme())
         self.stackedWidget.currentChanged.connect(self._on_page_switched)
         # currentChanged 不为"启动即所在的初始页"触发，补一次初始页应用，
         # 否则初始页（主页）在打开项目前一直停留在面板默认的展开态
@@ -588,39 +599,37 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         track_layout.addWidget(self._top_nav)
         # 药丸居中（评审 P1-5）：两侧对称 stretch，消除"重心偏左、
         # 右半条空白"的失衡感
+        # 左侧：侧栏开关（紧贴项目切换）+ 项目切换下拉
+        left_row = QHBoxLayout()
+        left_row.setContentsMargins(0, 0, 0, 0)
+        left_row.setSpacing(6)
+        self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
+        self._file_tree_btn.setCheckable(True)
+        self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        self._file_tree_btn.setToolTip('项目资源 (Ctrl+B)')
+        self._file_tree_btn.setAccessibleName('项目资源')
+        self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
+        self._file_tree_btn.clicked.connect(self._toggle_file_tree)
+        left_row.addWidget(self._file_tree_btn)
         self._project_switch_btn = PushButton('选择项目', bar, FIF.FOLDER)
         self._project_switch_btn.setMaximumWidth(220)
         self._project_switch_btn.setToolTip('切换项目 / 新建 / 打开 / 关闭')
         self._project_switch_btn.setAccessibleName('项目切换')
         self._project_switch_btn.clicked.connect(self._show_project_switch_menu)
-        layout.addWidget(self._project_switch_btn, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        left_row.addWidget(self._project_switch_btn)
+        layout.addLayout(left_row, 0, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(track, 0, 1, Qt.AlignmentFlag.AlignCenter)
         actions = QHBoxLayout()
         actions.setSpacing(4)
         actions.addStretch(1)
         layout.addLayout(actions, 0, 2)
-        # 右端双开关：文件树 (Ctrl+B) / 输出面板 (Ctrl+J)，快捷键入口对等曝光
-        self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
-        self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
-        self._file_tree_btn.setToolTip('文件树 (Ctrl+B)')
-        self._file_tree_btn.setAccessibleName('文件树')
-        self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self._file_tree_btn.clicked.connect(self._toggle_file_tree)
-        actions.addWidget(self._file_tree_btn)
-        self._output_btn = TransparentToolButton(WorkbenchIcon.TASK_LIST, bar)
-        self._output_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
-        self._output_btn.setToolTip('输出面板：日志 / 任务 (Ctrl+J)')
-        self._output_btn.setAccessibleName('输出面板：日志和任务')
-        self._output_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
-        if self.output_panel is not None:
-            self._output_btn.clicked.connect(self.output_panel.toggle_panel)
-        actions.addWidget(self._output_btn)
-        self._agent_btn = TransparentToolButton(FIF.ROBOT, bar)
+        # 右端保留 Agent 副驾驶 (Ctrl+Shift+A)；输出面板由底栏点击或 Ctrl+J 切换。
+        self._agent_btn = PushButton('Agent', bar, FIF.ROBOT)
+        self._agent_btn.setObjectName('topAgentPill')
         self._agent_btn.setCheckable(True)
-        self._agent_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        self._agent_btn.setFixedHeight(constants.TOOL_BTN_SIZE[1])
         self._agent_btn.setToolTip('Agent 副驾驶 (Ctrl+Shift+A)')
         self._agent_btn.setAccessibleName('Agent 副驾驶')
-        self._agent_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
         self._agent_btn.clicked.connect(self._toggle_agent_drawer)
         actions.addWidget(self._agent_btn)
         self._apply_top_nav_style()
@@ -666,12 +675,10 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if tree is not None:
             tree.setVisible(state != 'startup')
         tree_button = getattr(self, '_file_tree_btn', None)
-        current = self.stackedWidget.currentWidget()
-        current_name = current.objectName() if current is not None else ''
         if tree_button is not None:
-            tree_button.setVisible(state != 'startup' and current_name != 'processingInterface')
+            tree_button.setVisible(state != 'startup')
             tree_button.setEnabled(state != 'startup')
-            tree_button.setToolTip('文件树 (Ctrl+B)' if state != 'startup' else '打开项目后可查看项目资源')
+            tree_button.setToolTip('项目资源 (Ctrl+B)' if state != 'startup' else '打开项目后可查看项目资源')
         for key in ('processingInterface', 'interpretationInterface', 'spatialInterface'):
             item = nav.items.get(key)
             if item is None:
@@ -682,14 +689,30 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             item.setEnabled(not reason)
             item.setToolTip(reason)
 
+    def _apply_role_qss(self, dark: bool) -> None:
+        """Apply declarative [uiRole=...] QSS from design_tokens."""
+        target = getattr(self, '_right_area', None)
+        if target is not None:
+            target.setStyleSheet(build_role_qss(bool(dark)))
+
     def _apply_top_nav_style(self) -> None:
-        """页签条底色和分隔线跟随工作台主题。"""
-        pal = control_palette(isDarkTheme())
+        """页签条底色、分隔线与右上 Agent 胶囊高亮跟随工作台主题。"""
+        from ui.design_tokens import color as token_color, rgba as token_rgba
+        dark = isDarkTheme()
+        pal = control_palette(dark)
         line = pal['nav_line']
+        accent = token_color('primary', dark)
+        accent_soft = token_rgba('primary', 0.16 if dark else 0.10, dark)
+        accent_line = token_rgba('primary', 0.48, dark)
         if getattr(self, '_top_nav_bar', None) is not None:
             self._top_nav_bar.setStyleSheet(
                 f'#topNavBar {{ background: {pal["surface"]}; border-bottom: 1px solid {line}; }}'
-                '#topNavTrack { background: transparent; border: none; }')
+                '#topNavTrack { background: transparent; border: none; }'
+                f'PushButton#topAgentPill {{ padding: 0 10px; border-radius: 6px; '
+                f'border: 1px solid {accent_line}; color: {accent}; background: transparent; }}'
+                f'PushButton#topAgentPill:hover {{ background: {accent_soft}; }}'
+                f'PushButton#topAgentPill:checked {{ background: {accent_soft}; '
+                f'border: 1px solid {accent}; font-weight: 600; }}')
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -790,7 +813,37 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             self.settings.set('agent_drawer_open', open_)
             self.settings.save()
 
+    def _ensure_processing_page(self):
+        page = self.pages.get('processingInterface')
+        if page is None and self._deferred_specs:
+            self.ensure_pages_ready()
+            page = self.pages.get('processingInterface')
+        if page is not None:
+            self.switchTo(page)
+        return page
+
+    def _apply_agent_step(self, line_id: str, method_id: str, params: dict) -> None:
+        self._apply_agent_all_steps(line_id, [(method_id, params)])
+
+    def _apply_agent_all_steps(self, line_id: str, steps: list) -> None:
+        if not steps:
+            return
+        drawer = getattr(self, '_agent_drawer', None)
+        plan = drawer.applicable_plan() if drawer is not None else None
+        if plan is None or plan.line_id != line_id:
+            self._infobar('warning', 'Agent 建议', '当前方案已失效，请重新生成。')
+            return
+        page = self._ensure_processing_page()
+        apply = getattr(page, 'append_agent_steps', None)
+        if not callable(apply) or not apply(plan.project_id, plan.line_id, plan.artifact_id, steps):
+            self._infobar('warning', 'Agent 建议', '请切换到方案对应且可编辑的测线和数据源后再加入。')
+            return
+        self._infobar('success', 'Agent 建议', f'已将 {len(steps)} 个步骤加入处理链')
+
     def _on_file_tree_collapsed_changed(self, collapsed: bool) -> None:
+        btn = getattr(self, '_file_tree_btn', None)
+        if btn is not None:
+            btn.setChecked(not bool(collapsed))
         processing = self._page('processingInterface')
         setter = getattr(processing, 'set_project_resources_visible', None)
         if callable(setter):
@@ -945,6 +998,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             return
         dark = theme == constants.THEME_DARK
         apply_theme(theme)
+        self._apply_role_qss(dark)
         if self.output_panel is not None:
             self.output_panel.apply_theme(dark)
         self._apply_top_nav_style()
