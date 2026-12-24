@@ -26,7 +26,7 @@ from PyQt6.QtGui import QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QHBoxLayout, QListWidget, QStackedWidget, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import (CaptionLabel, ComboBox, DoubleSpinBox,
+from qfluentwidgets import (CaptionLabel, CheckBox, ComboBox, DoubleSpinBox,
                             PrimaryPushButton, PushButton,
                             Slider, SwitchButton)
 from qfluentwidgets import FluentIcon as FIF
@@ -100,6 +100,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._depth_cell_size_m = 1.0         # 深度切片网格 cell_size_m（存图层回发用）
         self._cscan_matrices = {}             # C 扫测线缓存 {line_id: 2D np.ndarray}
         self._cscan_meta = {}                 # C 扫物理轴元数据 {line_id: dict}
+        self._cscan_env_cache = {}            # C 扫 Hilbert 包络缓存
+        self._cscan_locked_levels = None      # C 扫锁定色标 (vmin, vmax)
         # 延后重绘：_refresh_views 只同步重绘可见视图，其余记在这里，
         # 切段/切页可见时由 _flush_dirty_view 补齐（见 _refresh_views 注释）
         self._dirty_views: set[str] = set()
@@ -390,9 +392,15 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._cscan_row_widget.setObjectName('cscanRow')
         self._cscan_row_widget.setStyleSheet(
             'QWidget#cscanRow { background-color: transparent; }')
-        cscan_row = QHBoxLayout(self._cscan_row_widget)
-        cscan_row.setContentsMargins(0, 0, 0, 0)
-        cscan_row.setSpacing(constants.CARD_SPACING)
+        cscan_outer = QVBoxLayout(self._cscan_row_widget)
+        cscan_outer.setContentsMargins(0, 0, 0, 0)
+        cscan_outer.setSpacing(4)
+        cscan_row1 = QHBoxLayout()
+        cscan_row1.setContentsMargins(0, 0, 0, 0)
+        cscan_row1.setSpacing(constants.CARD_SPACING)
+        cscan_row2 = QHBoxLayout()
+        cscan_row2.setContentsMargins(0, 0, 0, 0)
+        cscan_row2.setSpacing(constants.CARD_SPACING)
         self._cscan_source_combo = ComboBox(self._cscan_row_widget)
         self._cscan_source_combo.addItem('最新产物', userData='latest_artifact')
         self._cscan_source_combo.addItem('原始测线', userData='raw')
@@ -417,18 +425,30 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._cscan_value_label = CaptionLabel('层位: 50%', self._cscan_row_widget)
         self._cscan_value_label.setMinimumWidth(128)
         self._cscan_refresh_btn = PushButton('生成切片', self._cscan_row_widget)
-        cscan_row.addWidget(CaptionLabel('来源', self._cscan_row_widget))
-        cscan_row.addWidget(self._cscan_source_combo)
-        cscan_row.addWidget(CaptionLabel('网格', self._cscan_row_widget))
-        cscan_row.addWidget(self._cscan_cell_spin)
-        cscan_row.addWidget(CaptionLabel('聚合', self._cscan_row_widget))
-        cscan_row.addWidget(self._cscan_mode_combo)
-        cscan_row.addWidget(CaptionLabel('窗厚', self._cscan_row_widget))
-        cscan_row.addWidget(self._cscan_window_spin)
-        cscan_row.addWidget(CaptionLabel('层位', self._cscan_row_widget))
-        cscan_row.addWidget(self._cscan_slider, 1)
-        cscan_row.addWidget(self._cscan_value_label)
-        cscan_row.addWidget(self._cscan_refresh_btn)
+        self._cscan_env_chk = CheckBox('包络', self._cscan_row_widget)
+        self._cscan_norm_chk = CheckBox('线均衡', self._cscan_row_widget)
+        self._cscan_smooth_chk = CheckBox('去条带', self._cscan_row_widget)
+        self._cscan_smooth_chk.setChecked(True)
+        self._cscan_lock_chk = CheckBox('锁定色标', self._cscan_row_widget)
+        cscan_row1.addWidget(CaptionLabel('来源', self._cscan_row_widget))
+        cscan_row1.addWidget(self._cscan_source_combo)
+        cscan_row1.addWidget(CaptionLabel('网格', self._cscan_row_widget))
+        cscan_row1.addWidget(self._cscan_cell_spin)
+        cscan_row1.addWidget(CaptionLabel('聚合', self._cscan_row_widget))
+        cscan_row1.addWidget(self._cscan_mode_combo)
+        cscan_row1.addWidget(CaptionLabel('窗厚', self._cscan_row_widget))
+        cscan_row1.addWidget(self._cscan_window_spin)
+        cscan_row1.addStretch(1)
+        cscan_row1.addWidget(self._cscan_refresh_btn)
+        cscan_row2.addWidget(CaptionLabel('层位', self._cscan_row_widget))
+        cscan_row2.addWidget(self._cscan_slider, 1)
+        cscan_row2.addWidget(self._cscan_value_label)
+        cscan_row2.addWidget(self._cscan_env_chk)
+        cscan_row2.addWidget(self._cscan_norm_chk)
+        cscan_row2.addWidget(self._cscan_smooth_chk)
+        cscan_row2.addWidget(self._cscan_lock_chk)
+        cscan_outer.addLayout(cscan_row1)
+        cscan_outer.addLayout(cscan_row2)
         view_layout.addWidget(self._cscan_row_widget)
         self._cscan_row_widget.setVisible(False)
         middle_layout.addWidget(view_card, 1)
@@ -525,6 +545,10 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._cscan_window_spin.valueChanged.connect(lambda _val: self._recompute_cscan_slice())
         self._cscan_cell_spin.valueChanged.connect(lambda _val: self._recompute_cscan_slice())
         self._cscan_refresh_btn.clicked.connect(self._request_cscan_preview)
+        self._cscan_env_chk.stateChanged.connect(lambda _state: self._recompute_cscan_slice())
+        self._cscan_norm_chk.stateChanged.connect(lambda _state: self._recompute_cscan_slice())
+        self._cscan_smooth_chk.stateChanged.connect(lambda _state: self._recompute_cscan_slice())
+        self._cscan_lock_chk.stateChanged.connect(self._on_cscan_lock_toggled)
         self._left_panel.sig_collapsed.connect(
             lambda collapsed: self._on_side_panel_collapsed('left', collapsed))
         self._right_panel.sig_collapsed.connect(
@@ -676,6 +700,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         """缓存当前勾选测线的 2D 矩阵与物理轴元数据，并立即重算 C 扫切片。"""
         self._cscan_matrices = dict(matrices_by_line or {})
         self._cscan_meta = dict(meta_by_line or {})
+        self._cscan_env_cache = {}
         self._recompute_cscan_slice()
 
     def set_cscan_grid(self, payload: dict) -> None:
@@ -709,13 +734,33 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
             y_origin_m=y_origin,
             cell_size_m=cell,
             attribute=str(payload.get('attribute') or 'C 扫切片'))
+        if self._cscan_locked_levels is not None:
+            self._cscan_view._image.setLevels(self._cscan_locked_levels)
+            self._cscan_view._colorbar.setLevels(self._cscan_locked_levels)
 
     def clear_cscan_grid(self) -> None:
         """清空 C 扫视图（测线勾选变化或无数据时）。"""
         self._cscan_matrices = {}
         self._cscan_meta = {}
+        self._cscan_env_cache = {}
+        self._cscan_locked_levels = None
+        if hasattr(self, '_cscan_lock_chk'):
+            self._cscan_lock_chk.blockSignals(True)
+            self._cscan_lock_chk.setChecked(False)
+            self._cscan_lock_chk.blockSignals(False)
         self._cscan_value_label.setText(f'层位: {int(self._cscan_slider.value())}%')
         self._cscan_view.clear_grid()
+
+    def _on_cscan_lock_toggled(self, _state=None) -> None:
+        if self._cscan_lock_chk.isChecked():
+            levels = self._cscan_view._image.getLevels()
+            if levels is not None and len(levels) == 2:
+                self._cscan_locked_levels = (float(levels[0]), float(levels[1]))
+            else:
+                self._cscan_locked_levels = None
+        else:
+            self._cscan_locked_levels = None
+            self._recompute_cscan_slice()
 
     def _on_cscan_slider_changed(self, value: int) -> None:
         if not self._cscan_matrices:
@@ -739,16 +784,26 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
     def _recompute_cscan_slice(self) -> None:
         if not self._cscan_matrices:
             return
-        from ui.pages.spatial_cscan import build_cscan_grid
+        from ui.pages.spatial_cscan import build_cscan_grid, compute_envelope
+        if self._cscan_env_chk.isChecked():
+            source_mats = {}
+            for lid, mat in self._cscan_matrices.items():
+                if lid not in self._cscan_env_cache:
+                    self._cscan_env_cache[lid] = compute_envelope(mat)
+                source_mats[lid] = self._cscan_env_cache[lid]
+        else:
+            source_mats = self._cscan_matrices
         tracks = self._checked_tracks()
         payload = build_cscan_grid(
             tracks,
-            self._cscan_matrices,
+            source_mats,
             slice_frac=float(self._cscan_slider.value()) / 100.0,
             window_frac=float(self._cscan_window_spin.value()) / 100.0,
             cell_size_m=float(self._cscan_cell_spin.value()),
             mode=str(self._cscan_mode_combo.currentData() or 'rms'),
             meta_by_line=self._cscan_meta,
+            normalize_lines=bool(self._cscan_norm_chk.isChecked()),
+            smooth=bool(self._cscan_smooth_chk.isChecked()),
         )
         if payload is not None:
             self.set_cscan_grid(payload)

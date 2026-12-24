@@ -13,6 +13,8 @@ import math
 from typing import Any
 
 import numpy as np
+from scipy.ndimage import gaussian_filter
+from scipy.signal import hilbert
 from scipy.spatial import cKDTree
 
 from ui.desktop_backend_facade import read_full_resolution_bscan
@@ -24,6 +26,14 @@ _MODE_LABELS = {
     'max_abs': 'C 扫（最大绝对振幅）',
     'mean_abs': 'C 扫（平均绝对振幅）',
 }
+
+
+def compute_envelope(matrix: np.ndarray) -> np.ndarray:
+    """沿时间/深度维计算 Hilbert 包络（瞬时振幅），用于更聚集的 C 扫成像。"""
+    mat = np.asarray(matrix, dtype=np.float64)
+    if mat.ndim != 2 or mat.size == 0:
+        return mat
+    return np.abs(hilbert(mat, axis=0))
 
 
 def _track_xy(track: Any) -> tuple[np.ndarray, np.ndarray] | None:
@@ -49,6 +59,42 @@ def _track_xy(track: Any) -> tuple[np.ndarray, np.ndarray] | None:
     return None
 
 
+def _thin_track_points(
+    tx: np.ndarray,
+    ty: np.ndarray,
+    vals: np.ndarray,
+    bin_size: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """按空间格箱对沿线极密采样做均值抽稀，减弱平行测线 IDW 串珠条带。"""
+    if tx.size <= 32 or bin_size <= 0.0:
+        return tx, ty, vals
+    ix = np.floor(tx / bin_size).astype(np.int64)
+    iy = np.floor(ty / bin_size).astype(np.int64)
+    keys = np.column_stack((ix, iy))
+    _, inv, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    if counts.size >= tx.size:
+        return tx, ty, vals
+    n_bins = counts.size
+    bx = np.bincount(inv, weights=tx, minlength=n_bins) / counts
+    by = np.bincount(inv, weights=ty, minlength=n_bins) / counts
+    bv = np.bincount(inv, weights=vals, minlength=n_bins) / counts
+    return bx, by, bv
+
+
+def _masked_gaussian_smooth(grid: np.ndarray, sigma: float = 0.8) -> np.ndarray:
+    """保留 NaN 边界的归一化高斯平滑，避免外缘零值污染。"""
+    mask = np.isfinite(grid).astype(np.float64)
+    if not np.any(mask):
+        return grid
+    data = np.where(np.isfinite(grid), grid, 0.0)
+    num = gaussian_filter(data, sigma=sigma, mode='nearest')
+    den = gaussian_filter(mask, sigma=sigma, mode='nearest')
+    out = np.full_like(grid, np.nan, dtype=np.float64)
+    valid = (mask > 0.5) & (den > 1e-6)
+    out[valid] = num[valid] / den[valid]
+    return out
+
+
 def _slice_trace_values(matrix: np.ndarray, slice_frac: float,
                         window_frac: float, mode: str) -> np.ndarray:
     """沿时间/深度维按窗口聚合得到每道标量振幅。"""
@@ -68,6 +114,19 @@ def _slice_trace_values(matrix: np.ndarray, slice_frac: float,
     if mode == 'mean_abs':
         return np.nanmean(np.abs(win), axis=0)
     return np.sqrt(np.nanmean(win * win, axis=0))
+
+
+def _normalize_line_values(vals: np.ndarray) -> np.ndarray:
+    """按单测线稳健能量尺度归一化，消除航高/耦合差异引起的亮条带。"""
+    finite = vals[np.isfinite(vals)]
+    if finite.size == 0:
+        return vals
+    scale = float(np.median(finite))
+    if not math.isfinite(scale) or scale <= 1e-9:
+        scale = float(np.percentile(finite, 90))
+    if not math.isfinite(scale) or scale <= 1e-9:
+        return vals
+    return vals / scale
 
 
 def _common_time_window_ns(meta_by_line: dict[str, dict[str, Any]] | None) -> float:
@@ -103,6 +162,8 @@ def build_cscan_grid(
     cell_size_m: float = 1.0,
     mode: str = 'rms',
     meta_by_line: dict[str, dict[str, Any]] | None = None,
+    normalize_lines: bool = False,
+    smooth: bool = True,
     max_grid_dim: int = 240,
 ) -> dict[str, Any] | None:
     """将多条测线的指定时间/深度窗口振幅插值为 2D C-Scan 网格。
@@ -112,6 +173,7 @@ def build_cscan_grid(
     """
     max_tw_ns = _common_time_window_ns(meta_by_line)
     target_ns = max_tw_ns * float(np.clip(slice_frac, 0.0, 1.0)) if max_tw_ns > 0.0 else 0.0
+    cell = max(0.05, float(cell_size_m or 1.0))
 
     xs_list: list[np.ndarray] = []
     ys_list: list[np.ndarray] = []
@@ -127,7 +189,6 @@ def build_cscan_grid(
             continue
         tx, ty = xy
 
-        # 按物理时间对齐本测线的 slice_frac（若本测线时窗短于 target_ns 则跳过）
         line_meta = (meta_by_line or {}).get(lid) or {}
         line_tw = float(line_meta.get('time_window_ns') or 0.0)
         if max_tw_ns > 0.0 and line_tw > 0.0:
@@ -142,6 +203,8 @@ def build_cscan_grid(
         vals = _slice_trace_values(mat, line_frac, line_win_frac, mode)
         if vals.size == 0:
             continue
+        if normalize_lines:
+            vals = _normalize_line_values(vals)
         if tx.size != vals.size:
             src_u = np.linspace(0.0, 1.0, tx.size)
             dst_u = np.linspace(0.0, 1.0, vals.size)
@@ -149,9 +212,12 @@ def build_cscan_grid(
             ty = np.interp(dst_u, src_u, ty)
         valid = np.isfinite(tx) & np.isfinite(ty) & np.isfinite(vals)
         if np.any(valid):
-            xs_list.append(tx[valid])
-            ys_list.append(ty[valid])
-            vs_list.append(vals[valid])
+            vx, vy, vv = tx[valid], ty[valid], vals[valid]
+            if smooth:
+                vx, vy, vv = _thin_track_points(vx, vy, vv, cell * 0.5)
+            xs_list.append(vx)
+            ys_list.append(vy)
+            vs_list.append(vv)
 
     if not xs_list:
         return None
@@ -162,7 +228,6 @@ def build_cscan_grid(
     if all_x.size < 3:
         return None
 
-    cell = max(0.05, float(cell_size_m or 1.0))
     xmin, xmax = float(np.min(all_x)), float(np.max(all_x))
     ymin, ymax = float(np.min(all_y)), float(np.max(all_y))
     span_x = max(xmax - xmin, cell)
@@ -191,6 +256,8 @@ def build_cscan_grid(
     interp = np.sum(weights * all_v[idxs], axis=1) / np.sum(weights, axis=1)
     interp[~near] = np.nan
     grid = interp.reshape(nrows, ncols)
+    if smooth:
+        grid = _masked_gaussian_smooth(grid, sigma=0.8)
 
     label = _MODE_LABELS.get(mode, 'C 扫切片')
     if max_tw_ns > 0.0:
