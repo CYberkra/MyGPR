@@ -674,8 +674,11 @@ class ProcessingChain:
 
     def on_cscan_preview_requested(self, line_ids: list, _slice_frac: float = 0.5,
                                    _window_frac: float = 0.04, _cell_size_m: float = 1.0,
-                                   _mode: str = 'rms') -> None:
-        """空间页 C 扫切片段 → 读取勾选测线预览矩阵并触发切片计算。"""
+                                   _mode: str = 'rms', source_mode: str = 'latest_artifact') -> None:
+        """空间页 C 扫切片段 → 后台线程读取真实测线/产物矩阵并回填视图。"""
+        from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+        from ui.pages.spatial_cscan import read_cscan_sources
+
         pc = self._co.project_controller
         if pc is None or not self._co.require_project():
             return
@@ -683,11 +686,39 @@ class ProcessingChain:
         backend = pc._backend()
         if not project_id or backend is None:
             return
-        from ui.pages.spatial_cscan import read_preview_matrices_for_lines
-        matrices = read_preview_matrices_for_lines(backend, str(project_id), list(line_ids or []))
+        gen = getattr(self, '_cscan_generation', 0) + 1
+        self._cscan_generation = gen
+        req_lines = list(line_ids or [])
+        req_mode = str(source_mode or 'latest_artifact')
         spatial = self._co.page('spatialInterface')
-        if matrices:
-            spatial.set_cscan_matrices(matrices)
-        else:
-            spatial.clear_cscan_grid()
-            self._co.infobar('info', 'C 扫切片', '当前勾选测线暂无可用于切片的预览矩阵。')
+
+        class _CScanSignals(QObject):
+            ready = pyqtSignal(int, dict, dict)
+
+        signals = _CScanSignals(spatial)
+
+        def _on_ready(done_gen: int, matrices: dict, meta: dict) -> None:
+            signals.deleteLater()
+            if done_gen != getattr(self, '_cscan_generation', 0):
+                return
+            if matrices:
+                spatial.set_cscan_matrices(matrices, meta)
+            else:
+                spatial.clear_cscan_grid()
+                self._co.infobar('info', 'C 扫切片', '当前勾选测线暂无可用于切片的数据矩阵。')
+
+        signals.ready.connect(_on_ready)
+
+        class _CScanTask(QRunnable):
+            def run(task_self) -> None:
+                matrices, meta = read_cscan_sources(
+                    backend,
+                    str(project_id),
+                    req_lines,
+                    source_mode=req_mode,
+                    cancel_requested=lambda: gen != getattr(self, '_cscan_generation', 0),
+                )
+                if gen == getattr(self, '_cscan_generation', 0):
+                    signals.ready.emit(gen, matrices, meta)
+
+        QThreadPool.globalInstance().start(_CScanTask())

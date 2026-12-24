@@ -77,7 +77,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
     basemap_prefetch_requested = pyqtSignal()   # 预下载当前区域（页面内部已处理，供外部观测）
     depth_preview_requested = pyqtSignal(list, float)  # line_ids, cell_size_m
     save_depth_layer_requested = pyqtSignal(list, float)  # 存为图层（line_ids, cell_size_m）
-    cscan_preview_requested = pyqtSignal(list, float, float, float, str)  # line_ids, slice_frac, window_frac, cell_size_m, mode
+    cscan_preview_requested = pyqtSignal(list, float, float, float, str, str)  # line_ids, slice_frac, window_frac, cell_size_m, mode, source_mode
 
     _PANEL_STATE_PREFIX = 'spatial'
     _AUTO_COLLAPSE_ORDER = ('right', 'left')
@@ -99,6 +99,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._depth_payload_line_ids = []     # 深度切片预览请求的 line_ids（存图层回发用）
         self._depth_cell_size_m = 1.0         # 深度切片网格 cell_size_m（存图层回发用）
         self._cscan_matrices = {}             # C 扫测线缓存 {line_id: 2D np.ndarray}
+        self._cscan_meta = {}                 # C 扫物理轴元数据 {line_id: dict}
         # 延后重绘：_refresh_views 只同步重绘可见视图，其余记在这里，
         # 切段/切页可见时由 _flush_dirty_view 补齐（见 _refresh_views 注释）
         self._dirty_views: set[str] = set()
@@ -392,6 +393,9 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         cscan_row = QHBoxLayout(self._cscan_row_widget)
         cscan_row.setContentsMargins(0, 0, 0, 0)
         cscan_row.setSpacing(constants.CARD_SPACING)
+        self._cscan_source_combo = ComboBox(self._cscan_row_widget)
+        self._cscan_source_combo.addItem('最新产物', userData='latest_artifact')
+        self._cscan_source_combo.addItem('原始测线', userData='raw')
         self._cscan_cell_spin = DoubleSpinBox(self._cscan_row_widget)
         self._cscan_cell_spin.setRange(0.1, 100.0)
         self._cscan_cell_spin.setDecimals(2)
@@ -411,8 +415,10 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._cscan_slider.setRange(0, 100)
         self._cscan_slider.setValue(50)
         self._cscan_value_label = CaptionLabel('层位: 50%', self._cscan_row_widget)
-        self._cscan_value_label.setMinimumWidth(78)
+        self._cscan_value_label.setMinimumWidth(128)
         self._cscan_refresh_btn = PushButton('生成切片', self._cscan_row_widget)
+        cscan_row.addWidget(CaptionLabel('来源', self._cscan_row_widget))
+        cscan_row.addWidget(self._cscan_source_combo)
         cscan_row.addWidget(CaptionLabel('网格', self._cscan_row_widget))
         cscan_row.addWidget(self._cscan_cell_spin)
         cscan_row.addWidget(CaptionLabel('聚合', self._cscan_row_widget))
@@ -513,6 +519,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._depth_slider.valueChanged.connect(self._on_depth_slider_changed)
         self._depth_cell_spin.valueChanged.connect(self._on_depth_cell_changed)
         self._depth_save_btn.clicked.connect(self._on_save_depth_layer_clicked)
+        self._cscan_source_combo.currentIndexChanged.connect(lambda _idx: self._request_cscan_preview())
         self._cscan_slider.valueChanged.connect(self._on_cscan_slider_changed)
         self._cscan_mode_combo.currentIndexChanged.connect(lambda _idx: self._recompute_cscan_slice())
         self._cscan_window_spin.valueChanged.connect(lambda _val: self._recompute_cscan_slice())
@@ -664,9 +671,11 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._depth_value_label.setText('深度: --')
         self._depth_save_btn.setEnabled(False)
 
-    def set_cscan_matrices(self, matrices_by_line: dict) -> None:
-        """缓存当前勾选测线的 2D 矩阵并立即重算 C 扫切片。"""
+    def set_cscan_matrices(self, matrices_by_line: dict,
+                           meta_by_line: dict | None = None) -> None:
+        """缓存当前勾选测线的 2D 矩阵与物理轴元数据，并立即重算 C 扫切片。"""
         self._cscan_matrices = dict(matrices_by_line or {})
+        self._cscan_meta = dict(meta_by_line or {})
         self._recompute_cscan_slice()
 
     def set_cscan_grid(self, payload: dict) -> None:
@@ -686,6 +695,14 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
                 and math.isfinite(cell) and cell > 0.0):
             self.clear_cscan_grid()
             return
+        max_tw_ns = float(payload.get('max_tw_ns') or 0.0)
+        if max_tw_ns > 0.0:
+            slice_ns = float(payload.get('slice_ns') or 0.0)
+            depth_m = float(payload.get('depth_m') or 0.0)
+            self._cscan_value_label.setText(f'{slice_ns:.1f} ns · ≈{depth_m:.2f} m')
+        else:
+            frac = float(payload.get('slice_frac') or 0.0)
+            self._cscan_value_label.setText(f'层位: {int(round(frac * 100))}%')
         self._cscan_view.set_grid(
             matrix,
             x_origin_m=x_origin,
@@ -696,10 +713,13 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
     def clear_cscan_grid(self) -> None:
         """清空 C 扫视图（测线勾选变化或无数据时）。"""
         self._cscan_matrices = {}
+        self._cscan_meta = {}
+        self._cscan_value_label.setText(f'层位: {int(self._cscan_slider.value())}%')
         self._cscan_view.clear_grid()
 
     def _on_cscan_slider_changed(self, value: int) -> None:
-        self._cscan_value_label.setText(f'层位: {int(value)}%')
+        if not self._cscan_matrices:
+            self._cscan_value_label.setText(f'层位: {int(value)}%')
         self._recompute_cscan_slice()
 
     def _request_cscan_preview(self) -> None:
@@ -712,7 +732,9 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         window_frac = float(self._cscan_window_spin.value()) / 100.0
         cell = float(self._cscan_cell_spin.value())
         mode = str(self._cscan_mode_combo.currentData() or 'rms')
-        self.cscan_preview_requested.emit(checked, slice_frac, window_frac, cell, mode)
+        source_mode = str(self._cscan_source_combo.currentData() or 'latest_artifact')
+        self.cscan_preview_requested.emit(
+            checked, slice_frac, window_frac, cell, mode, source_mode)
 
     def _recompute_cscan_slice(self) -> None:
         if not self._cscan_matrices:
@@ -726,6 +748,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
             window_frac=float(self._cscan_window_spin.value()) / 100.0,
             cell_size_m=float(self._cscan_cell_spin.value()),
             mode=str(self._cscan_mode_combo.currentData() or 'rms'),
+            meta_by_line=self._cscan_meta,
         )
         if payload is not None:
             self.set_cscan_grid(payload)
