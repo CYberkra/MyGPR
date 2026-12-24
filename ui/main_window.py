@@ -35,7 +35,6 @@ from ui.logger_config import setup_logger
 from ui.settings_manager import SettingsManager
 from ui.theme_helpers import apply_theme, control_palette
 from ui.theme_qss import build_role_qss
-from ui.widgets.activity_bar import ActivityBar
 from ui.widgets.file_tree_panel import FileTreePanel
 from ui.widgets.segment_tabs import SlimSegment
 
@@ -547,13 +546,6 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_panel = FileTreePanel(self)
         self._file_tree_panel.set_settings_manager(self.settings)
         self.widgetLayout.insertWidget(0, self._file_tree_panel, 0)
-        self._activity_bar = ActivityBar(self)
-        self._activity_bar.page_requested.connect(self._goto_page)
-        if self.output_panel is not None:
-            self._activity_bar.output_toggle_requested.connect(self.output_panel.toggle_panel)
-            self._activity_bar.set_output_checked(self.output_panel.is_open())
-        self._activity_bar.agent_toggle_requested.connect(self._toggle_agent_drawer)
-        self.widgetLayout.insertWidget(0, self._activity_bar, 0)
         self._agent_drawer = AgentPage(self) if AgentPage else None
         if self._agent_drawer is not None:
             self._agent_drawer.setFixedWidth(360)
@@ -618,7 +610,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         actions.setSpacing(4)
         actions.addStretch(1)
         layout.addLayout(actions, 0, 2)
-        # 右端双开关：文件树 (Ctrl+B) / 输出面板 (Ctrl+J)，快捷键入口对等曝光
+        # 右端保留文件树 (Ctrl+B) 与 Agent 副驾驶 (Ctrl+Shift+A)；输出面板由底栏点击或 Ctrl+J 切换。
         self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
         self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
         self._file_tree_btn.setToolTip('文件树 (Ctrl+B)')
@@ -626,14 +618,6 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
         self._file_tree_btn.clicked.connect(self._toggle_file_tree)
         actions.addWidget(self._file_tree_btn)
-        self._output_btn = TransparentToolButton(WorkbenchIcon.TASK_LIST, bar)
-        self._output_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
-        self._output_btn.setToolTip('输出面板：日志 / 任务 (Ctrl+J)')
-        self._output_btn.setAccessibleName('输出面板：日志和任务')
-        self._output_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
-        if self.output_panel is not None:
-            self._output_btn.clicked.connect(self.output_panel.toggle_panel)
-        actions.addWidget(self._output_btn)
         self._agent_btn = TransparentToolButton(FIF.ROBOT, bar)
         self._agent_btn.setCheckable(True)
         self._agent_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
@@ -691,18 +675,15 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             tree_button.setVisible(state != 'startup' and current_name != 'processingInterface')
             tree_button.setEnabled(state != 'startup')
             tree_button.setToolTip('文件树 (Ctrl+B)' if state != 'startup' else '打开项目后可查看项目资源')
-        bar = getattr(self, '_activity_bar', None)
         for key in ('processingInterface', 'interpretationInterface', 'spatialInterface'):
             item = nav.items.get(key)
+            if item is None:
+                continue
+            item.setVisible(state != 'startup')
             reason = '' if ready and state == 'ledger' else (
                 '后端尚未就绪' if not ready else '请先打开项目' if state == 'startup' else '请先导入测线')
-            if item is not None:
-                item.setVisible(state != 'startup')
-                item.setEnabled(not reason)
-                item.setToolTip(reason)
-            if bar is not None:
-                bar.set_page_visible(key, state != 'startup')
-                bar.set_page_enabled(key, not reason, reason)
+            item.setEnabled(not reason)
+            item.setToolTip(reason)
 
     def _apply_role_qss(self, dark: bool) -> None:
         """Apply declarative [uiRole=...] and #ideActivityBar QSS from design_tokens."""
@@ -769,9 +750,6 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
 
     def _on_output_open_toggled(self, open_: bool) -> None:
         """输出面板收/展：下格在「展开高 ↔ 仅头部栏」间切换。"""
-        bar = getattr(self, '_activity_bar', None)
-        if bar is not None:
-            bar.set_output_checked(bool(open_))
         if open_:
             self._set_output_panel_height(self._output_panel_target_height())
         else:
@@ -817,9 +795,6 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         btn = getattr(self, '_agent_btn', None)
         if btn is not None:
             btn.setChecked(open_)
-        bar = getattr(self, '_activity_bar', None)
-        if bar is not None:
-            bar.set_agent_checked(open_)
         if remember and self.settings is not None:
             self.settings.set('agent_drawer_open', open_)
             self.settings.save()
@@ -1235,7 +1210,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             layout.setTextOption(option)
             layout.beginLayout()
             while (line := layout.createLine()).isValid():
-                line.setLineWidth(500)
+                line.setLineWidth(540)
                 start = 2 * line.textStart()
                 stop = start + 2 * line.textLength()
                 lines.append(data[start:stop].decode('utf-16-le'))
@@ -1261,15 +1236,12 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             self.switchTo(page)
 
     def _on_page_switched(self, index: int) -> None:
-        """页面切换 → 顶部页签/左侧 ActivityBar 选中态同步 + 文件树按该页记忆的展开态收/放。"""
+        """页面切换 → 顶部页签选中态同步 + 文件树按该页记忆的展开态收/放。"""
         widget = self.stackedWidget.widget(index)
         name = str(widget.objectName() or '') if widget is not None else ''
         top_nav = getattr(self, '_top_nav', None)
         if name and top_nav is not None:
             top_nav.setCurrentItem(name)
-        bar = getattr(self, '_activity_bar', None)
-        if name and bar is not None:
-            bar.set_active_page(name)
         if name and self._file_tree_panel is not None:
             self._file_tree_panel.apply_page(name)
         self._update_workspace_navigation()

@@ -18,7 +18,6 @@ def build_role_qss(dark: bool) -> str:
     r_lg = radius('lg')
     mono = ', '.join(f'"{f}"' if ' ' in f else f for f in constants.FONT_MONO_STACK)
     accent_soft = rgba('primary', 0.14 if dark else 0.10, dark)
-    accent_line = rgba('primary', 0.45, dark)
     warn_soft = rgba('warning', 0.12 if dark else 0.08, dark)
     warn_line = rgba('warning', 0.35, dark)
     return f"""
@@ -52,29 +51,6 @@ QLabel[uiRole="warning-callout"], QPlainTextEdit[uiRole="warning-callout"] {{
     border: 1px solid {warn_line};
     border-radius: {r_md}px;
     color: {t['text_primary']};
-}}
-
-/* ---------- IDE Left Activity Bar ---------- */
-QWidget#ideActivityBar {{
-    background: {t['bg_surface']};
-    border-right: 1px solid {t['border_default']};
-}}
-QToolButton[uiRole="activity-btn"] {{
-    background: transparent;
-    border: 1px solid transparent;
-    border-left: 2px solid transparent;
-    border-radius: {r_md}px;
-    color: {t['text_muted']};
-}}
-QToolButton[uiRole="activity-btn"]:hover {{
-    background: {t['bg_subtle']};
-    color: {t['text_primary']};
-}}
-QToolButton[uiRole="activity-btn"]:checked {{
-    background: {accent_soft};
-    border-left: 2px solid {t['primary']};
-    border-color: {accent_line};
-    color: {t['primary']};
 }}
 """
 
