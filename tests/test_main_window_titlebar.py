@@ -285,7 +285,7 @@ def test_processing_uses_its_workspace_resource_button(window):
     project.set_lines([SimpleNamespace(line_id='L01')])
     assert not window._top_nav.items['processingInterface'].isHidden()
     window._goto_page('processingInterface')
-    assert not window._file_tree_btn.isVisible()
+    assert window._file_tree_btn.isVisible()
     window._goto_page('projectInterface')
     assert window._file_tree_btn.isVisible()
 

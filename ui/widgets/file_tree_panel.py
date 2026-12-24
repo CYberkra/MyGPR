@@ -139,6 +139,9 @@ class FileTreePanel(DockPanel):
 
     def __init__(self, parent=None) -> None:
         super().__init__('项目资源', constants.FILE_TREE_PANEL_WIDTH, parent)
+        self.setObjectName('fileTreePanel')
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._hide_when_collapsed = True
         self._lines: list = []
         self.rename_allowed = lambda:False
         self._rename_shortcut = QShortcut(QKeySequence('F2'), self,
@@ -972,6 +975,9 @@ class FileTreePanel(DockPanel):
         深色底上对比度约 3.5:1 不达 WCAG AA，且模块常量不参与重刷。
         """
         super().apply_theme(dark)
+        self.setStyleSheet(
+            f'QWidget#fileTreePanel {{ background: {color("bg_surface", dark)}; '
+            f'border-right: 1px solid {color("border_default", dark)}; }}')
         self._title_label.setStyleSheet(
             f'font-size: {constants.FONT_SIZE_BODY}pt; font-weight: 600; '
             f'color: {color("text_primary", dark)};')
