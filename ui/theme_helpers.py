@@ -230,6 +230,13 @@ def font_families_qss() -> str:
     return f'{quoted}, sans-serif'
 
 
+def mono_font_families_qss() -> str:
+    """QSS 等宽字体 ``font-family`` 单源（日志、坐标读数、数值表）。"""
+    parts = [f'"{name}"' if ' ' in name else name
+             for name in constants.FONT_MONO_STACK]
+    return ', '.join(parts)
+
+
 def badge_colors(key: str) -> tuple:
     """药丸徽章配色 ``(文字色, 底色)``（随主题查表）。
 
@@ -285,12 +292,12 @@ def native_views_qss(dark: bool) -> str:
         'QHeaderView::section {'
         ' background-color: palette(alternate-base); color: palette(text);'
         ' border: none;'
-        ' border-right: 1px solid palette(midlight); border-bottom: 1px solid palette(midlight);'
-        ' padding: 6px 8px; font-weight: 500;'
+        ' border-bottom: 1px solid palette(mid);'
+        ' padding: 6px 10px; font-weight: 600;'
         ' }'
         'QTableCornerButton::section {'
         ' background-color: palette(alternate-base); border: none;'
-        ' border-right: 1px solid palette(midlight); border-bottom: 1px solid palette(midlight);'
+        ' border-bottom: 1px solid palette(mid);'
         ' }'
         'QTabWidget::pane {'
         ' border: 1px solid palette(mid); background: palette(base);'
@@ -435,9 +442,9 @@ def log_panel_qss(variant: str = 'terminal') -> str:
         f' background-color: {bg};'
         f' color: {fg};'
         f' border: 1px solid {border};'
-        ' border-radius: 4px;'
-        ' padding: 5px;'
-        " font-family: 'Consolas', 'Courier New', monospace;"
+        ' border-radius: 6px;'
+        ' padding: 6px 8px;'
+        f' font-family: {mono_font_families_qss()};'
         f' font-size: {constants.FONT_SIZE_SECONDARY}pt;'
         ' }'
     )

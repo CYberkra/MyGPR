@@ -103,6 +103,26 @@ class TestPageStepEditorWiring:
         finally:
             page.close()
 
+    def test_reverting_all_edits_clears_pending_without_rewriting_step(self, qapp):
+        page = _page_with_methods(qapp)
+        try:
+            page._add_method_to_pipeline('dewow')
+            page._open_step_editor(0)
+            editors = page._param_form._editors
+            editors['window'].setValue(42)
+            editors['gain'].setValue(3.0)
+            editors['window'].setValue(5)
+            assert page._commit_step_btn.isEnabled()
+            editors['gain'].setValue(2.0)
+            assert not page._commit_step_btn.isEnabled()
+            assert page._discard_step_btn.isHidden()
+            runs = []
+            page.run_requested.connect(runs.append)
+            page._on_run_clicked()
+            assert runs[0]['steps'][0]['params'] == {'window': 5, 'gain': 2.0}
+        finally:
+            page.close()
+
     def test_unapplied_params_not_written(self, qapp):
         """Parameter changes stay pending while interacting with the plot."""
         page = _page_with_methods(qapp)

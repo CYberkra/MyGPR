@@ -245,17 +245,17 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
 
         self._colorbar = None
         if with_colorbar:
-            # 瘦身：去掉竖排「幅度」label、刻度 7pt 小字——值条语义自明
+            # 瘦身：去掉竖排「幅度」label、刻度沿用图表字号——值条语义自明
             # （幅度由上下文与读数浮层表达），每图省 ~25px 宽还给画布。
             self._colorbar = pg.ColorBarItem(interactive=False)
             self._colorbar.setImageItem(self._image_item,
                                         insert_in=self._plot)
             self._colorbar.axis.setStyle(
-                tickFont=QFont(constants.FONT_FAMILY, 7))
+                tickFont=QFont(constants.FONT_FAMILY, constants.CHART_TICK_FONT_SIZE))
 
         # overlay 标注散点（解释页）
         self._scatter = pg.ScatterPlotItem(
-            size=8, pen=None,
+            size=8, pen=pg.mkPen((25, 25, 25, 190), width=1),
             brush=pg.mkBrush(constants.CHART_OVERLAY_COLOR))
         self._plot.addItem(self._scatter)
 
@@ -268,7 +268,7 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
             return
         self._colorbar = pg.ColorBarItem(interactive=False)
         self._colorbar.setImageItem(self._image_item, insert_in=self._plot)
-        self._colorbar.axis.setStyle(tickFont=QFont(constants.FONT_FAMILY, 7))
+        self._colorbar.axis.setStyle(tickFont=QFont(constants.FONT_FAMILY, constants.CHART_TICK_FONT_SIZE))
         self._colorbar.setVisible(self._colorbar_visible)
         self.set_colormap('seismic')
 
@@ -332,6 +332,7 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
         self._marker_pins.sig_selection_changed.connect(self._on_marker_selected)
         self.init_marker_events(layout)
 
+        self._fullscreen_in_toolbar = False
         self._fullscreen_btn = ToolButton(FIF.FULL_SCREEN, self)
         self._fullscreen_btn.setToolTip('全屏：在独立窗口中展开（Esc 退出）')
         self._fullscreen_btn.setFixedSize(*constants.TOOL_BTN_COMPACT)

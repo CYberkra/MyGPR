@@ -97,5 +97,5 @@ class EmptyStateOverlay(QWidget):
         if self._icon_base is not None:
             icon_color = QColor(status_color('secondary'))
             self._icon_label.setPixmap(
-                self._icon_base.icon(icon_color).pixmap(
+                self._icon_base.icon(color=icon_color).pixmap(
                     _ICON_SIZE, _ICON_SIZE))

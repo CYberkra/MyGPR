@@ -149,6 +149,11 @@ def test_auto_scroll_pauses_when_user_scrolls_up(qapp, panel):
 
 def test_auto_scroll_toggle_button(qapp, panel):
     _show_panel(qapp, panel)
+    assert panel._fold_btn.accessibleName() == '收起面板'
+    panel._fold_btn.click()
+    assert panel._fold_btn.accessibleName() == '展开面板'
+    panel._fold_btn.click()
+    assert panel._auto_scroll_btn.isChecked()
     for i in range(100):
         panel.append_log(f'INFO line {i}')
     qapp.processEvents()

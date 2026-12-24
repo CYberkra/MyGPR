@@ -6,7 +6,7 @@
 
 - 字号跟随全局正文（``FONT_SIZE_BODY`` 10pt ≈ 13px，库版固定 14px）；
 - 纵向 padding 收紧到 3px；
-- ``paintEvent`` 只画滑块胶囊、不画底部指示条（滑块已足够表达选中态）。
+- ``paintEvent`` 默认绘制胶囊滑块；主导航使用底部短线，避免与子标签混淆。
 
 轨道与滑块样式沿用库版并随主题切换。全 app 三处子标签统一用本控件：
 输出面板（日志/任务）、处理页「数据预览」卡、空间页「空间视图」卡。
@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import QWidget
 from qfluentwidgets import SegmentedWidget, isDarkTheme, setCustomStyleSheet
 
 from ui import constants, motion
+from ui.design_tokens import color
 
 __all__ = ['SlimSegment']
 
@@ -33,9 +34,19 @@ class SlimSegment(SegmentedWidget):
         'SegmentedItem[isSelected=true] { padding-top: 3px; padding-bottom: 3px; }'
     )
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, navigation=False):
+        self._navigation = navigation
         super().__init__(parent)
-        setCustomStyleSheet(self, self._QSS, self._QSS)
+        if navigation:
+            def style(dark):
+                return (
+                    'SlimSegment {background: transparent; border: none;}'
+                    'SegmentedItem {padding: 5px 14px; margin: 0; border: none;}'
+                    f'SegmentedItem[isSelected=true] {{color: {color("primary", dark)};}}'
+                    f'SegmentedItem:disabled {{color: {color("disabled", dark)};}}')
+            setCustomStyleSheet(self, style(False), style(True))
+        else:
+            setCustomStyleSheet(self, self._QSS, self._QSS)
 
     def addItem(self, routeKey, text, onClick=None, icon=None):
         item = super().addItem(routeKey, text, onClick, icon)
@@ -63,6 +74,12 @@ class SlimSegment(SegmentedWidget):
             return
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing)
+        if self._navigation:
+            x = int(self.slideAni.value())
+            painter.setPen(QColor(color('primary')))
+            painter.setBrush(QColor(color('primary')))
+            painter.drawRoundedRect(x + (item.width() - 20) // 2, self.height() - 3, 20, 2, 1, 1)
+            return
         if isDarkTheme():
             painter.setPen(QColor(255, 255, 255, 14))
             painter.setBrush(QColor(255, 255, 255, 15))

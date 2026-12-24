@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -45,13 +47,19 @@ class AgentPage(QWidget):
         self._busy = False
         self._plan = None
         root = QVBoxLayout(self)
-        root.setContentsMargins(*constants.PAGE_MARGINS)
+        root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(constants.PANEL_SPACING)
         root.addLayout(self._build_header())
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self._build_input_panel(splitter))
-        splitter.addWidget(self._build_result_panel(splitter))
+        self._result_scroll = QScrollArea(splitter)
+        self._result_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._result_scroll.setWidgetResizable(True)
+        self._result_scroll.viewport().setAutoFillBackground(False)
+        self._result_scroll.setWidget(self._build_result_panel(self._result_scroll))
+        self._result_scroll.widget().setAutoFillBackground(False)
+        splitter.addWidget(self._result_scroll)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes((360, 760))
@@ -90,9 +98,14 @@ class AgentPage(QWidget):
         self._line_combo.setObjectName("agentLineSelector")
         self._input_combo = ComboBox(panel)
         self._input_combo.setObjectName("agentInputSelector")
-        form.addRow("项目", self._project_combo)
-        form.addRow("测线", self._line_combo)
-        form.addRow("输入", self._input_combo)
+        self._project_combo.setPlaceholderText("未打开项目")
+        self._line_combo.setPlaceholderText("暂无测线")
+        for title, selector in (("项目", self._project_combo), ("测线", self._line_combo),
+                                ("输入", self._input_combo)):
+            label = BodyLabel(title, panel)
+            label.setBuddy(selector)
+            selector.setAccessibleName(title)
+            form.addRow(label, selector)
         layout.addLayout(form)
         requirement_label = BodyLabel("处理目标", panel)
         layout.addWidget(requirement_label)
@@ -130,7 +143,8 @@ class AgentPage(QWidget):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 0, 0, 0)
         layout.setSpacing(6)
-        layout.addWidget(StrongBodyLabel("数据发现", panel))
+        metrics_title = StrongBodyLabel("数据发现", panel)
+        layout.addWidget(metrics_title)
         self._metrics = QTableWidget(0, 4, panel)
         self._metrics.setObjectName("agentDataMetrics")
         self._metrics.setHorizontalHeaderLabels(("指标", "值", "指标", "值"))
@@ -138,13 +152,18 @@ class AgentPage(QWidget):
         self._metrics.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self._metrics.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._metrics.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self._metrics.setFixedHeight(186)
+        self._metrics.setFixedHeight(180)
+        self._metrics.verticalHeader().setMinimumSectionSize(
+            self._metrics.fontMetrics().height() + 4)
+        self._metrics.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self._metrics)
         self._plan_summary = BodyLabel("尚未生成方案。", panel)
         self._plan_summary.setObjectName("agentPlanSummary")
+        self._plan_summary.setTextFormat(Qt.TextFormat.PlainText)
         self._plan_summary.setWordWrap(True)
         layout.addWidget(self._plan_summary)
-        layout.addWidget(StrongBodyLabel("建议步骤", panel))
+        steps_title = StrongBodyLabel("建议步骤", panel)
+        layout.addWidget(steps_title)
         self._steps = QTableWidget(0, 4, panel)
         self._steps.setObjectName("agentPlanSteps")
         self._steps.setHorizontalHeaderLabels(("顺序", "方法", "参数", "理由"))
@@ -152,6 +171,9 @@ class AgentPage(QWidget):
         self._steps.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._steps.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self._steps.setWordWrap(True)
+        # QTableWidget's 192px size hint otherwise pushes warnings below the fold.
+        self._steps.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self._steps.setMinimumHeight(88)
         header = self._steps.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -159,16 +181,36 @@ class AgentPage(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._steps.setColumnWidth(2, 180)
         layout.addWidget(self._steps, 1)
-        layout.addWidget(StrongBodyLabel("警告与限制", panel))
+        warnings_title = StrongBodyLabel("警告与限制", panel)
+        layout.addWidget(warnings_title)
         self._warnings = PlainTextEdit(panel)
         self._warnings.setObjectName("agentPlanWarnings")
         self._warnings.setReadOnly(True)
+        self._warnings.setMinimumHeight(54)
         self._warnings.setMaximumHeight(88)
         layout.addWidget(self._warnings)
         scope = CaptionLabel("方案仅供人工审查，本阶段不会自动执行或写入处理成果。", panel)
         scope.setWordWrap(True)
         layout.addWidget(scope)
+        for table in (self._metrics, self._steps):
+            table.horizontalHeader().setDefaultAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            table.setShowGrid(False)
+            table.setAlternatingRowColors(True)
+        self._result_fields = (metrics_title, self._metrics, steps_title,
+                               self._steps, warnings_title, self._warnings)
+        self._sync_result_visibility()
         return panel
+
+    def _sync_result_visibility(self):
+        has_plan = self._plan is not None
+        for field in self._result_fields:
+            field.setVisible(has_plan)
+        self._plan_summary.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            if has_plan else Qt.AlignmentFlag.AlignCenter)
+        layout = self._plan_summary.parentWidget().layout()
+        layout.setStretch(layout.indexOf(self._plan_summary), 0 if has_plan else 1)
 
     def _connect_local_signals(self):
         self._settings_button.clicked.connect(self.open_settings_requested)
@@ -205,7 +247,7 @@ class AgentPage(QWidget):
         for project in self._projects:
             self._project_combo.addItem(project.name, userData=project.project_id)
         index = self._project_combo.findData(project_id)
-        self._project_combo.setCurrentIndex(max(0, index))
+        self._project_combo.setCurrentIndex(max(0, index) if self._projects else -1)
         self._project_combo.blockSignals(False)
         self._populate_lines(line_id, artifact_id)
         if not self._projects:
@@ -234,7 +276,7 @@ class AgentPage(QWidget):
         for line in project.lines if project is not None else ():
             self._line_combo.addItem(f"{line.line_id} · {line.name}", userData=line.line_id)
         index = self._line_combo.findData(line_id)
-        self._line_combo.setCurrentIndex(max(0, index))
+        self._line_combo.setCurrentIndex(max(0, index) if self._line_combo.count() else -1)
         self._line_combo.blockSignals(False)
         self._populate_inputs(artifact_id)
 
@@ -307,6 +349,8 @@ class AgentPage(QWidget):
             self._state.setText("返回方案与当前输入不一致，已忽略。")
             return
         self._plan = plan
+        self._sync_result_visibility()
+        self._result_scroll.verticalScrollBar().setValue(0)
         self._plan_summary.setText(plan.summary or "模型未提供额外概述。")
         self._populate_metrics(plan.data_summary.values)
         self._steps.setRowCount(len(plan.steps))
@@ -341,6 +385,7 @@ class AgentPage(QWidget):
 
     def _clear_result(self, message: str) -> None:
         self._plan = None
+        self._sync_result_visibility()
         self._metrics.setRowCount(0)
         self._steps.setRowCount(0)
         self._plan_summary.setText("尚未生成方案。")
@@ -370,9 +415,10 @@ class AgentPage(QWidget):
         for index, (label, value) in enumerate(metrics):
             row, pair = divmod(index, 2)
             label_column = pair * 2
-            self._metrics.setItem(row, label_column, QTableWidgetItem(label))
-            self._metrics.setItem(row, label_column + 1, QTableWidgetItem(value))
-        self._metrics.resizeRowsToContents()
+            for column, text in enumerate((label, value), start=label_column):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                self._metrics.setItem(row, column, item)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

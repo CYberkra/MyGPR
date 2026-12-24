@@ -41,6 +41,30 @@ def page(qapp):
     value.deleteLater()
 
 
+def test_short_panel_keeps_method_action_outside_scrolling_form(page, qapp):
+    methods = _methods()
+    methods[0]['parameter_schema'] = [
+        {'name': f'window_{i}', 'label': f'窗口 {i}', 'type': 'int',
+         'default': 5, 'min': 1, 'max': 100} for i in range(12)]
+    page.set_methods(methods)
+    page.resize(960, 450)
+    page._open_method_picker()
+    page._method_browser.select_method('dewow')
+    qapp.processEvents()
+    button = page._commit_step_btn
+    assert button.isVisible() and button.isEnabled()
+    center = button.mapToGlobal(button.rect().center())
+    assert page.rect().contains(page.mapFromGlobal(center))
+    scrollbar = page._chain_scroll.verticalScrollBar()
+    assert scrollbar.maximum() > 0
+    scrollbar.setValue(scrollbar.maximum())
+    qapp.processEvents()
+    assert button.mapToGlobal(button.rect().center()) == center
+    button.setFocus()
+    QTest.keyClick(button, Qt.Key.Key_Escape)
+    assert page._picker_context is None
+
+
 @pytest.mark.parametrize('search', ['agc', '无匹配'])
 def test_filter_clears_selection_and_rejects_hidden_method(page, search):
     page._open_method_picker()
@@ -76,7 +100,8 @@ def test_inline_library_keeps_search_after_configured_add_and_default_enter(page
     page._chain_strip.add_button().click()
     browser = page._method_browser
     assert browser.window() is page and browser.isVisibleTo(page)
-    assert page._tools_panel.currentWidget() is page._chain_scroll
+    assert page._tools_panel.currentWidget() is page._chain_tab
+    assert page._chain_scroll.isVisibleTo(page._chain_tab)
     browser._search.setText('dewow')
     browser.select_method('dewow')
     page._param_form._editors['window'].setValue(23)

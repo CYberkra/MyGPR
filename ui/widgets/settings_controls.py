@@ -112,7 +112,7 @@ def settings_stylesheet(dark: bool) -> str:
     return f"""
         QWidget#settingsSurface, QWidget#settingsPanel {{ background: {paper}; }}
         QWidget#settingsSidebar {{ background: {rail}; border-right: 1px solid {edge}; }}
-        QLabel[settingsRole="title"] {{ color: {text}; font-size: 24px; font-weight: 700; }}
+        QLabel[settingsRole="title"] {{ color: {text}; font-size: 18px; font-weight: 600; }}
         QLabel[settingsRole="label"] {{ color: {text}; font-weight: 600; }}
         QLabel[settingsRole="hint"] {{ color: {muted}; }}
         QLabel[settingsRole="error"] {{ color: {error}; }}

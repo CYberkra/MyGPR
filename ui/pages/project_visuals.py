@@ -145,11 +145,18 @@ def configure_ledger_table(table: QTableWidget, *, artifacts: bool = False) -> N
     table.setObjectName('projectArtifactsTable' if artifacts else 'projectLinesTable')
     table.verticalHeader().setVisible(False)
     table.verticalHeader().setDefaultSectionSize(constants.BTN_HEIGHT + constants.SPACE_1)
+    table.setAlternatingRowColors(True)
     table.setShowGrid(False)
     table.setWordWrap(False)
     table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
     header = table.horizontalHeader()
     header.setStretchLastSection(False)
+    if not artifacts:
+        for column in (2, 3, 4):
+            table.horizontalHeaderItem(column).setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        table.horizontalHeaderItem(1).setTextAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     header.setMinimumSectionSize(constants.SPACE_6 * 2)
     header.setSectionResizeMode(0 if artifacts else 1, QHeaderView.ResizeMode.Stretch)
     if artifacts:
@@ -242,5 +249,7 @@ def style_ledger_items(lines_table: QTableWidget, artifacts_table: QTableWidget,
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     font.setPointSize(constants.FONT_SIZE_SECONDARY)
                 item.setFont(font)
-                item.setForeground(QBrush(QColor(color(
-                    'text_muted' if numeric or not item.flags() else 'text_primary', dark))))
+                tone = 'text_muted' if numeric or not item.flags() else 'text_primary'
+                if table is lines_table and col == 5 and item.text() == '警告':
+                    tone = 'warning'
+                item.setForeground(QBrush(QColor(color(tone, dark))))

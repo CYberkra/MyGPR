@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QDialog, QFormLayout, QHBoxLayout, QLabel, QSplitter, QToolButton,
+    QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QSplitter, QToolButton,
     QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
@@ -194,9 +194,11 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.stackedWidget.setAnimationEnabled(False)
         # 禁用 Mica 亚克力背景：Win11 24H2 上浅色 Mica Backdrop 渲染失效，
         # 会导致标题栏/导航栏整片透明、透出桌面（浅色主题"基本不可用"的根因）。
-        # 禁用后窗口自行绘制实色背景（浅 #f0f4f9 / 深 #202020），
+        # 禁用后窗口使用工作台的主题底色，
         # 深浅主题都能稳定渲染，且在 Win10/Win11 各版本表现一致。
         self.setMicaEffectEnabled(False)
+        from ui.design_tokens import color
+        self.setCustomBackgroundColor(color('bg_surface', False), color('bg_surface', True))
         # 屏幕自适应：目标 1450×850，但不超过可用桌面的 92%；最小尺寸同样
         # 受屏幕约束，避免小屏/高缩放机器上窗口比屏幕大、按钮被挤出可视区。
         from PyQt6.QtWidgets import QApplication
@@ -549,7 +551,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         """
         bar = QWidget(self)
         bar.setObjectName('topNavBar')
-        layout = QHBoxLayout(bar)
+        layout = QGridLayout(bar)
+        layout.setColumnStretch(0, 1)
+        layout.setColumnStretch(2, 1)
         layout.setContentsMargins(16, 48, 16, 0)
         bar.setFixedHeight(48 + constants.NAV_TOP_BAR_HEIGHT)
         self._top_nav_bar = bar
@@ -557,10 +561,10 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         track = QWidget(bar)
         track.setObjectName('topNavTrack')
         track_layout = QHBoxLayout(track)
-        track_layout.setContentsMargins(3, 3, 3, 3)
+        track_layout.setContentsMargins(0, 0, 0, 0)
         track_layout.setSpacing(0)
         self._top_nav_track = track
-        self._top_nav = SlimSegment(track)
+        self._top_nav = SlimSegment(track, navigation=True)
         for object_name, text in self._nav_specs:
             self._top_nav.addItem(object_name, text)
         self._top_nav.currentItemChanged.connect(self._on_top_nav_changed)
@@ -572,10 +576,12 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._project_switch_btn.setToolTip('切换项目 / 新建 / 打开 / 关闭')
         self._project_switch_btn.setAccessibleName('项目切换')
         self._project_switch_btn.clicked.connect(self._show_project_switch_menu)
-        layout.addWidget(self._project_switch_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addStretch(1)
-        layout.addWidget(track, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addStretch(1)
+        layout.addWidget(self._project_switch_btn, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(track, 0, 1, Qt.AlignmentFlag.AlignCenter)
+        actions = QHBoxLayout()
+        actions.setSpacing(4)
+        actions.addStretch(1)
+        layout.addLayout(actions, 0, 2)
         # 右端双开关：文件树 (Ctrl+B) / 输出面板 (Ctrl+J)，快捷键入口对等曝光
         self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
         self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
@@ -583,7 +589,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_btn.setAccessibleName('文件树')
         self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
         self._file_tree_btn.clicked.connect(self._toggle_file_tree)
-        layout.addWidget(self._file_tree_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions.addWidget(self._file_tree_btn)
         self._output_btn = TransparentToolButton(WorkbenchIcon.TASK_LIST, bar)
         self._output_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
         self._output_btn.setToolTip('输出面板：日志 / 任务 (Ctrl+J)')
@@ -591,7 +597,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._output_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
         if self.output_panel is not None:
             self._output_btn.clicked.connect(self.output_panel.toggle_panel)
-        layout.addWidget(self._output_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions.addWidget(self._output_btn)
         self._apply_top_nav_style()
         # 初始选中第一个页面（与 addSubInterface 的初始 stack 页一致）
         if self._nav_specs:
@@ -652,16 +658,13 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             item.setToolTip(reason)
 
     def _apply_top_nav_style(self) -> None:
-        """页签条底部分隔线 + 药丸轨道底色，深浅主题跟随（control_palette 单源）。"""
+        """页签条底色和分隔线跟随工作台主题。"""
         pal = control_palette(isDarkTheme())
         line = pal['nav_line']
-        track = pal['nav_track']
-        from ui.design_tokens import color, radius
         if getattr(self, '_top_nav_bar', None) is not None:
             self._top_nav_bar.setStyleSheet(
                 f'#topNavBar {{ background: {pal["surface"]}; border-bottom: 1px solid {line}; }}'
-                f'#topNavTrack {{ background: {track}; border: 1px solid {color("border_default")};'
-                f' border-radius: {radius("lg")}px; }}')
+                '#topNavTrack { background: transparent; border: none; }')
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -1106,9 +1109,30 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if duration is None:
             duration = {'success': 2000, 'info': 2000,
                         'warning': 3000, 'error': 15000}[level]  # 错误常驻更久，避免来不及读
-        fn(title=title, content=str(content),
+        # 按提示栏正文的实际字宽折行，避免长路径横跨两侧工具区。
+        from PyQt6.QtGui import QFont, QTextLayout, QTextOption
+
+        font = QFont(self.font())
+        font.setPixelSize(14)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        lines = []
+        for paragraph in str(content).split('\n'):
+            # QTextLine 的位置以 UTF-16 码元计，路径可能含非 BMP 字符。
+            data = paragraph.encode('utf-16-le', errors='replace')
+            layout = QTextLayout(paragraph, font)
+            layout.setTextOption(option)
+            layout.beginLayout()
+            while (line := layout.createLine()).isValid():
+                line.setLineWidth(540)
+                start = 2 * line.textStart()
+                stop = start + 2 * line.textLength()
+                lines.append(data[start:stop].decode('utf-16-le'))
+            layout.endLayout()
+        message = '\n'.join(lines)
+        fn(title=title, content=message,
            orient=Qt.Orientation.Horizontal, isClosable=True,
-           position=InfoBarPosition.TOP, duration=duration, parent=self)
+           position=InfoBarPosition.TOP, duration=duration, parent=self.stackedWidget)
 
     def _goto_page(self, object_name: str) -> None:
         """按 objectName 切导航页（HomePage.goto_page / 快速操作）。"""

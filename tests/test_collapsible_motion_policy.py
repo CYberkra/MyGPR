@@ -36,6 +36,11 @@ def test_reduced_motion_folding_reaches_final_state_synchronously(qapp, monkeypa
     assert widget._animation.state() is QAbstractAnimation.State.Stopped
     assert widget._animating is False
     assert states == [True]
+    button = widget._collapse_btn if kind == 'panel' else widget._toggle_btn
+    for dark in (True, False):
+        widget.apply_theme(dark)
+        assert not button.icon().isNull()
+        assert widget.is_collapsed() and states == [True]
     widget.set_collapsed(False)
     assert widget._animation.state() is QAbstractAnimation.State.Stopped
     assert widget._animating is False

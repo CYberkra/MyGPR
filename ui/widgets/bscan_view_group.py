@@ -1,5 +1,5 @@
 """Reusable B-scan tab group and its view controls."""
-from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt
+from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt
 from PyQt6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF, ToolButton, TransparentPushButton, TransparentToolButton
 
@@ -23,15 +23,15 @@ class _ViewGroup(QWidget):
         self.rendered_bundle = None
         self.tabs = _SourceTabBar(self)
         self.more = ToolButton(FIF.MORE, self)
-        self.more.setFixedSize(28, 28)
         self.more.setToolTip('视图组操作')
         self.more.setAccessibleName('视图组操作')
         self.display_settings = TransparentToolButton(FIF.SETTING, self)
-        self.display_settings.setFixedSize(*constants.TOOL_BTN_SIZE)
         self.display_settings.setToolTip('当前视图显示设置')
         self.display_settings.setAccessibleName('当前视图显示设置')
         self.fit_view = TransparentToolButton(FIF.FIT_PAGE, self)
-        self.fit_view.setFixedSize(*constants.TOOL_BTN_SIZE)
+        for button in (self.display_settings, self.fit_view, self.more):
+            button.setFixedSize(*constants.TOOL_BTN_COMPACT)
+            button.setIconSize(QSize(*constants.TOOL_BTN_ICON))
         self.fit_view.setToolTip('适应全图')
         self.fit_view.setAccessibleName('适应全图')
         header = QHBoxLayout()
@@ -44,8 +44,10 @@ class _ViewGroup(QWidget):
         header.addWidget(self.marker_menu)
         header.addWidget(self.display_settings)
         header.addWidget(self.fit_view)
-        header.addWidget(self.more)
         self.view = BScanView(self)
+        self.fullscreen = self.view.create_fullscreen_button(self)
+        header.addWidget(self.fullscreen)
+        header.addWidget(self.more)
         self.view.set_title_visible(False)
         self.display_settings.clicked.connect(lambda: self.view.show_display_menu(
             self.display_settings.mapToGlobal(self.display_settings.rect().bottomLeft())))
@@ -86,6 +88,9 @@ class _ViewGroup(QWidget):
         compact = event.size().width() < 280
         self.display_settings.setVisible(not compact)
         self.fit_view.setVisible(not compact)
+        wide = event.size().width() >= 340
+        self.fullscreen.setVisible(wide)
+        self.view.set_fullscreen_in_toolbar(wide)
 
     def set_hint_visible(self, visible):
         self.hint_animation.stop()

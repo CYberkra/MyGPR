@@ -19,7 +19,7 @@ WINDOW_HEIGHT = 850
 WINDOW_MIN_WIDTH = 1200
 WINDOW_MIN_HEIGHT = 700
 # 顶部横排页签条（Pivot，替代竖导航；竖导航已退役，NAV_EXPAND_WIDTH 随之移除）
-NAV_TOP_BAR_HEIGHT = 36
+NAV_TOP_BAR_HEIGHT = 40
 SPLASH_DURATION_MS = 600
 
 # 右侧全局折叠面板（style_spec §2.5）
@@ -49,15 +49,18 @@ FILE_TREE_COLLAPSED_WIDTH = DOCK_COLLAPSED_WIDTH
 FONT_FAMILY_STACK = ('Microsoft YaHei UI', 'Microsoft YaHei',
                      'PingFang SC', 'Noto Sans SC')
 FONT_FAMILY = FONT_FAMILY_STACK[0]   # 兼容别名：QFont 单值构造等场景
+FONT_MONO_STACK = ('JetBrains Mono', 'Cascadia Mono', 'Consolas',
+                   'Courier New', 'monospace')
 # 字号层级（唯一来源，QSS 一律引用 token、禁止 px 字面量）：
-# 辅助说明（图表轴刻度）= 徽章/hint < 正文/表单标签 < 分区标题 < 页级标题。
+# 辅助说明（图表轴刻度）= 徽章/hint < 正文/表单标签 < 分区标题 < 副标题 < 页级标题。
 # 注：1pt = 4/3 px @96dpi，9pt 即 12px——原 11px/12px/13px px 字面量已全部
 # 收敛到 SECONDARY/BODY 档（11px→9pt 提升可读性，12px→9pt 等值，13px→10pt）。
 FONT_SIZE_CAPTION = 9    # 辅助说明、图表轴刻度
 FONT_SIZE_SECONDARY = 9  # hint / 徽章 / 次要说明（QSS 用，随主题查色）
 FONT_SIZE_BODY = 10      # 正文与表单标签（全局默认，见 app_qt.py）
 FONT_SIZE_SECTION = 12   # 卡片/分组标题（配 Bold）
-FONT_SIZE_TITLE = 14     # 页级大标题（预留）
+FONT_SIZE_SUBTITLE = 15  # 次级页面标题 / 弹窗标题
+FONT_SIZE_TITLE = 16     # 页级大标题
 
 # 间距 4pt 网格（唯一刻度；布局一律取档位值，不再自造奇数间距）。
 SPACE_1 = 4
@@ -96,29 +99,24 @@ PREVIEW_MIN_HEIGHT = 300
 
 # ---------------------------------------------------------------- 状态色（style_spec §1.2）
 # 浅色值 + 深色变体（(浅色, 深色) 成对）。深色变体沿用 LOG_COLOR_* 的
-# "同色相高亮度"原则（#2b2b2b 系深底对比度）；新代码须经
+# "同色相高亮度"原则（#111316/#1b1e22 系石墨深底对比度）；新代码须经
 # ui.theme_helpers.status_color()/badge_colors() 按主题查表，
 # 以下裸常量仅作兼容别名保留。
-# secondary：辅助说明/hint 专用（浅 #6b7280 对白底 4.84:1、深 #a8b0bd 对
-# #202020 7.4:1，均达 WCAG AA 4.5:1）；disabled 仅限真禁用控件文字。
+# secondary：辅助说明/hint 专用（均达 WCAG AA 4.5:1）；disabled 仅限真禁用控件文字。
 STATUS_COLORS = {
-    # 浅色档已按 WCAG AA 提深（原 #22c55e/#f59e0b 对白底实测仅 2.28 / 2.15:1，
-    # 连非文本 3:1 都不达）——新值对白底与徽章淡底均 ≥ 4.4:1（实测见
-    # tests/test_design_tokens.py::TestContrastMeasured）。深色档同色相高
-    # 亮度，原本达标，不动。
-    'success': ('#15803d', '#34d97b'),
-    'warning': ('#b45309', '#ffb84d'),
-    'error': ('#dc2626', '#ff5c5c'),
-    'info': ('#2563eb', '#5b9dff'),
-    'secondary': ('#6b7280', '#a8b0bd'),
-    'disabled': ('#9ca3af', '#9ca3af'),
+    'success': ('#15803d', '#46d388'),
+    'warning': ('#a65c08', '#f4b860'),
+    'error': ('#c22e2e', '#f07178'),
+    'info': ('#1f5f8b', '#7ab3e8'),
+    'secondary': ('#5f6672', '#9ca5b2'),
+    'disabled': ('#9ca3af', '#7f8997'),
 }
 
-# 强调色（选中态/主操作/链接）。浅色沿用品牌 teal；深色取高亮度变体供
-# 文字/线条使用。ACCENT_SOLID 为双主题同值的实色块用法（表格选中底等），
-# 与 qfluentwidgets 默认主题色对表。
-ACCENT = ('#2563eb', '#60a5fa')
-ACCENT_SOLID = '#2563eb'
+# 强调色（石墨 + 蜜杏品牌体系：与 UAV 滑坡剖面图标统一）。
+# 浅色 #b8561e 对白底对比度 4.79:1（达 WCAG AA ≥ 4.5:1）；
+# 深色取高亮度蜜杏 #f09a5e，对 #1b1e22 对比度 7.56:1。
+ACCENT = ('#b8561e', '#f09a5e')
+ACCENT_SOLID = '#b8561e'
 
 COLOR_SUCCESS = STATUS_COLORS['success'][0]
 COLOR_WARNING = STATUS_COLORS['warning'][0]
@@ -126,16 +124,13 @@ COLOR_ERROR = STATUS_COLORS['error'][0]
 COLOR_INFO = STATUS_COLORS['info'][0]
 COLOR_DISABLED = STATUS_COLORS['disabled'][0]
 
-# 徽章配色对（文字色, 底色）：浅色 = 彩字淡底（style_spec §1.2 逐字值）；
-# 深色 = 白字彩底（参照任务中心徽章的双主题安全做法，淡底在深底上刺眼）。
+# 徽章配色对（文字色, 底色）：浅色 = 彩字淡底；深色 = 白字彩底。
 BADGE_COLOR_SETS = {
-    # 浅色彩字与 STATUS_COLORS 浅色档同步提深（WCAG AA，见上注释）；
-    # 彩字对其淡底实测 ≥ 4.4:1。
-    'success': (('#15803d', '#f0fdf4'), ('#ffffff', '#15803d')),
-    'warning': (('#b45309', '#fffbeb'), ('#ffffff', '#b45309')),
-    'info': (('#2563eb', '#eff6ff'), ('#ffffff', '#1d4ed8')),
-    'error': (('#dc2626', '#fef2f2'), ('#ffffff', '#b91c1c')),
-    'neutral': (('#9ca3af', '#f3f4f6'), ('#e5e7eb', '#4b5563')),
+    'success': (('#15803d', '#edf9f2'), ('#ffffff', '#15803d')),
+    'warning': (('#a65c08', '#fdf5ea'), ('#ffffff', '#a65c08')),
+    'info': (('#1f5f8b', '#edf5fa'), ('#ffffff', '#1f5f8b')),
+    'error': (('#c22e2e', '#fdf0f0'), ('#ffffff', '#b91c1c')),
+    'neutral': (('#5f6672', '#eeece7'), ('#eceef2', '#474f59')),
 }
 
 # RTK 定位状态 → 徽章语义键
@@ -153,37 +148,29 @@ BADGE_COLOR_PAIRS = {
 }
 
 # ---------------------------------------------------------------- 日志（style_spec §1.2/§2.5）
-# 日志配色派生自语义色单轨（任务 F 候选 4：消除 Bootstrap/Tailwind 双轨）。
-# 深底终端上 Tailwind 语义原值明度不足，故取同色相高亮度变体；
-# 色相与语义一一对应，仅明度适配深底（#2b2b2b 系背景）。
-LOG_COLOR_ERROR = '#ff5c5c'    # ← COLOR_ERROR #ef4444 深底增亮
-LOG_COLOR_WARNING = '#ffb84d'  # ← COLOR_WARNING #f59e0b 深底增亮
-LOG_COLOR_SUCCESS = '#34d97b'  # ← COLOR_SUCCESS #22c55e 深底增亮
-LOG_COLOR_INFO = '#5b9dff'     # ← COLOR_INFO #3b82f6 深底增亮
+LOG_COLOR_ERROR = '#f07178'    # ← 石墨深底柔红
+LOG_COLOR_WARNING = '#f4b860'  # ← 石墨深底琥珀
+LOG_COLOR_SUCCESS = '#46d388'  # ← 石墨深底翠绿
+LOG_COLOR_INFO = '#7ab3e8'     # ← 石墨深底钢蓝
 
 # 日志面板 QSS 三套配色（bg / fg / border）
-LOG_QSS_TERMINAL = ('#2b2b2b', '#e0e0e0', '#404040')   # 初始（浅色主题下也用深底）
-LOG_QSS_DARK = ('#1e1e1e', '#e0e0e0', '#333')
-LOG_QSS_LIGHT = ('#f5f5f5', '#333', '#ddd')
+LOG_QSS_TERMINAL = ('#111316', '#eceef2', '#30363e')   # 深色仪器底
+LOG_QSS_DARK = ('#111316', '#eceef2', '#30363e')
+LOG_QSS_LIGHT = ('#f2f1ee', '#1f2328', '#e1ddd5')      # 暖纸石浅底
 
-# ---------------------------------------------------------------- 图表/可视化（任务 F 候选 4：图表色板归一）
-# 测线颜色循环：matplotlib tab10（数据系列用，与语义状态色分命名空间——
-# 图表色编码的是"测线身份"而非"状态"，故独立成板）。
-CHART_TRACK_COLORS = ('#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
-                      '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf')
+# ---------------------------------------------------------------- 图表/可视化
+# 测线颜色循环：克制的科研色板（以蜜杏色为首，避免高饱和 tab10 老气感）。
+CHART_TRACK_COLORS = ('#c86428', '#2a7b9b', '#3f8f5b', '#b8423f', '#7a5fa6',
+                      '#8c6239', '#c4638c', '#636973', '#9d8a22', '#1d8a8e')
 CHART_TRACK_DEFAULT = CHART_TRACK_COLORS[0]
-# 解释标注高亮（SPEC §6.6：pick/overlay 琥珀 #fbbf24）
-CHART_OVERLAY_COLOR = '#fbbf24'
+# 解释标注高亮（与蜜杏品牌体系同族）
+CHART_OVERLAY_COLOR = '#f09a5e'
 
 # pyqtgraph 轴刻度与网格（图表观感统一单源）
-# 刻度字号比正文 10pt 略小是图表惯例；负值 tickLength 让刻度朝内、
-# 配合 stopAxisAtTick 使轴线止于首尾刻度，不悬空。
 CHART_TICK_FONT_SIZE = FONT_SIZE_CAPTION
 CHART_TICK_LENGTH = -4
-# 网格仅供曲线类视图（AScan / 高程剖面）开启；图像类（B-Scan / 深度切片）
-# 套网格会盖住数据，由 style_plot_item(grid=) 控制。
 CHART_GRID_ALPHA_LIGHT = 0.28
-CHART_GRID_ALPHA_DARK = 0.18    # 深底网格更淡，避免抢过数据
+CHART_GRID_ALPHA_DARK = 0.18
 
 # ---------------------------------------------------------------- 日志文件（style_spec §5.4）
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024   # 10MB

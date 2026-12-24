@@ -166,12 +166,12 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
     # ============================================================ UI 构建
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(*constants.PAGE_MARGINS)
-        root.setSpacing(constants.PAGE_SPACING)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(8)
         self._build_spatial_header(root)
 
         columns = QHBoxLayout()
-        columns.setSpacing(constants.PAGE_SPACING)
+        columns.setSpacing(8)
         root.addLayout(columns, 1)
 
         self._build_left_column(columns)
@@ -321,6 +321,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         view_card, view_layout = make_segment_card(
             '', self._view_segment, parent=self)
 
+        view_layout.setContentsMargins(8, 8, 8, 8)
+        view_layout.setSpacing(6)
         self._view_stack = QStackedWidget(view_card)
         self._map_view = MapView(view_card)
         self._map_view.sync_track_button.clicked.connect(self._request_missing_track_sync)
@@ -513,6 +515,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
 
     def _update_track_empty_state(self) -> None:
         self._line_list.parentWidget().setVisible(self._has_track_points)
+        self._prefetch_btn.setEnabled(self._has_track_points)
+        self._prefetch_btn.setToolTip('' if self._has_track_points else '需要测线定位轨迹')
         if not self._lines_by_id and not self._tracks:
             message = '暂无测线'
         elif self._has_track_points and not self._checked_tracks():

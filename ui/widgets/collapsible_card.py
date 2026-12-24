@@ -78,10 +78,7 @@ class CollapsibleCard(CardWidget):
     def __init__(self, title: str, *, parent=None, collapsed: bool = False):
         super().__init__(parent)
         # 美术打磨 C 同款：CardWidget 深色下实测渲染白底，显式主题底色。
-        # **刻意不实现 apply_theme()**：``make_card`` 造的 20+ 张卡都没有，
-        # 主题切换靠主窗口 ``findChildren`` 单轮遍历里的 ``widget.update()``
-        # 触发 CardWidget 重读 ``isDarkTheme()``。本类保持同一策略——单点
-        # 特例反而会让下一个人以为卡片底色需要手动维护。
+        # 底色仍由 CardWidget 自绘，箭头位图则须跟随主题重新生成。
         self.setBackgroundColor(QColor(color('surface_card')))
 
         self._collapsed = bool(collapsed)
@@ -123,8 +120,7 @@ class CollapsibleCard(CardWidget):
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._animation.finished.connect(self._on_animation_finished)
 
-        self._toggle_btn.setIcon(FIF.CHEVRON_RIGHT_MED.icon()
-                                 if self._collapsed else _down_chevron())
+        self._update_button_icon()
         if self._collapsed:
             self._body.setVisible(False)
             self._body.setMaximumHeight(0)
@@ -176,8 +172,7 @@ class CollapsibleCard(CardWidget):
         self._body.setVisible(True)
         # chevron 指示的是「点击后的动作」：收起态给 ›（点开），展开态给 ⌄
         # （点收起）——与 Windows 侧栏 / Win11 设置页的展开器同一约定。
-        self._toggle_btn.setIcon(FIF.CHEVRON_RIGHT_MED.icon()
-                                 if collapsed else _down_chevron())
+        self._update_button_icon()
         self._toggle_btn.setToolTip('展开' if collapsed else '收起')
         self._toggle_btn.setAccessibleName('展开' if collapsed else '收起')
 
@@ -186,6 +181,14 @@ class CollapsibleCard(CardWidget):
         else:
             self._body.setMaximumHeight(target)
             self._on_animation_finished()
+
+    def apply_theme(self, dark: bool) -> None:
+        self._update_button_icon()
+        self.update()
+
+    def _update_button_icon(self) -> None:
+        self._toggle_btn.setIcon(FIF.CHEVRON_RIGHT_MED.icon()
+                                 if self._collapsed else _down_chevron())
 
     def toggle(self) -> None:
         self.set_collapsed(not self._collapsed)
