@@ -798,20 +798,66 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         drawer = getattr(self, '_agent_drawer', None)
         if drawer is None:
             return
-        self._set_agent_drawer_open(drawer.isHidden())
+        want_open = not bool(getattr(self, '_agent_drawer_open', not drawer.isHidden()))
+        self._set_agent_drawer_open(want_open)
 
-    def _set_agent_drawer_open(self, open_: bool, *, remember: bool = True) -> None:
+    def _set_agent_drawer_open(
+        self, open_: bool, *, remember: bool = True, animate: bool | None = None
+    ) -> None:
         drawer = getattr(self, '_agent_drawer', None)
         if drawer is None:
             return
+        from PyQt6.QtCore import QEasingCurve, QVariantAnimation
+        from ui.motion import animations_enabled
+
         open_ = bool(open_)
-        drawer.setVisible(open_)
+        self._agent_drawer_open = open_
+        target_w = 360 if open_ else 0
+        use_anim = (animations_enabled() and remember) if animate is None else bool(animate)
+
         btn = getattr(self, '_agent_btn', None)
         if btn is not None:
             btn.setChecked(open_)
         if remember and self.settings is not None:
             self.settings.set('agent_drawer_open', open_)
             self.settings.save()
+
+        anim = getattr(self, '_agent_drawer_anim', None)
+        if anim is not None:
+            anim.stop()
+
+        if not use_anim:
+            drawer.setFixedWidth(360)
+            drawer.setVisible(open_)
+            return
+
+        if open_:
+            start_w = drawer.width() if drawer.isVisible() else 0
+            drawer.setFixedWidth(start_w)
+            drawer.setVisible(True)
+        else:
+            start_w = drawer.width() if drawer.isVisible() else 0
+            if start_w <= 0:
+                drawer.setVisible(False)
+                return
+
+        if anim is None:
+            anim = QVariantAnimation(self)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.setDuration(180)
+            anim.valueChanged.connect(lambda val: drawer.setFixedWidth(int(val)))
+
+            def _on_finished() -> None:
+                if not getattr(self, '_agent_drawer_open', False):
+                    drawer.setVisible(False)
+                    drawer.setFixedWidth(360)
+
+            anim.finished.connect(_on_finished)
+            self._agent_drawer_anim = anim
+
+        anim.setStartValue(int(start_w))
+        anim.setEndValue(int(target_w))
+        anim.start()
 
     def _ensure_processing_page(self):
         page = self.pages.get('processingInterface')

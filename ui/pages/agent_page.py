@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QFrame,
@@ -61,8 +61,10 @@ class _StepCard(QFrame):
         self._apply_button.setObjectName("agentStepApplyBtn")
         self._apply_button.setFixedHeight(22)
         self._apply_button.setToolTip("将该步骤加入当前处理链")
-        self._apply_button.clicked.connect(
-            lambda: self.apply_requested.emit(self.method_id, dict(self.parameters)))
+        self._apply_reset_timer = QTimer(self)
+        self._apply_reset_timer.setSingleShot(True)
+        self._apply_reset_timer.timeout.connect(lambda: self._apply_button.setText("加入"))
+        self._apply_button.clicked.connect(self._on_apply_clicked)
         head_row.addWidget(self._apply_button)
         layout.addLayout(head_row)
 
@@ -85,6 +87,11 @@ class _StepCard(QFrame):
             layout.addWidget(desc)
 
         self.apply_theme(dark)
+
+    def _on_apply_clicked(self) -> None:
+        self.apply_requested.emit(self.method_id, dict(self.parameters))
+        self._apply_button.setText("✓ 已加入")
+        self._apply_reset_timer.start(1200)
 
     def apply_theme(self, dark: bool) -> None:
         self.setStyleSheet(
@@ -498,6 +505,14 @@ class AgentPage(QWidget):
             return
         steps = [(step.method_id, dict(step.parameters)) for step in self._plan.steps]
         self.apply_all_requested.emit(self.selection()[1], steps)
+        self._apply_all_btn.setText("✓ 已全部加入")
+        timer = getattr(self, "_apply_all_reset_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._apply_all_btn.setText("全部加入处理链"))
+            self._apply_all_reset_timer = timer
+        timer.start(1200)
 
     def set_error(self, message: str) -> None:
         self._state.setText(f"生成失败：{message}")
