@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import threading
+import time
 
 import pytest
 
@@ -22,8 +23,13 @@ def test_refresh_context_delivers_open_project_options(qapp, monkeypatch):
     ready = QSignalSpy(controller.contexts_ready)
     failed = QSignalSpy(controller.context_failed)
     controller.refresh_context()
-    assert ready.wait(2000)
-    qapp.processEvents()
+    # Pump Qt events while allowing the Python worker to run; also accept a
+    # result that arrived before the first event-loop iteration.
+    deadline = time.monotonic() + 2
+    while not ready and not failed and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.001)
+    assert len(ready) == 1, f"context refresh failed or timed out: {list(failed)}"
     assert ready[0][0] == contexts
     assert len(failed) == 0
     controller.shutdown()

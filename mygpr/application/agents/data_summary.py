@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from threading import Event
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 
@@ -39,7 +39,21 @@ def _finite_series(metadata: dict[str, np.ndarray], names: tuple[str, ...]) -> b
     return any(name in metadata and _has_finite_values(metadata[name]) for name in names)
 
 
-def _signal_metrics(matrix: np.ndarray) -> dict[str, float | None]:
+class _SignalMetrics(TypedDict):
+    nan_ratio: float
+    inf_ratio: float
+    zero_trace_ratio: float
+    low_energy_trace_ratio: float
+    amplitude_abs_p01: float
+    amplitude_abs_p50: float
+    amplitude_abs_p95: float
+    amplitude_abs_p99: float
+    late_early_energy_ratio: float | None
+    adjacent_trace_similarity: float | None
+    background_strength_ratio: float | None
+
+
+def _signal_metrics(matrix: np.ndarray) -> _SignalMetrics:
     """Calculate all matrix metrics from one already-bounded float64 window."""
     finite_mask = np.isfinite(matrix)
     if not finite_mask.any():
@@ -146,8 +160,7 @@ def summarize_agent_input(
     spacing = length / (trace_count - 1) if length and trace_count > 1 else None
     dielectric = _finite_number(info.dielectric_constant)
     metrics = _signal_metrics(array)
-    metrics["low_frequency_energy_ratio"] = _frequency_ratio(
-        array, time_axis_available=dt is not None)
+    low_frequency_energy_ratio = _frequency_ratio(array, time_axis_available=dt is not None)
     warnings: list[str] = []
     if array.shape != (sample_count, trace_count):
         warnings.append("统计来自全网格均匀抽样，不代表未抽样位置的完整质量。")
@@ -174,6 +187,7 @@ def summarize_agent_input(
         trajectory_available=trajectory,
         elevation_available=elevation,
         local_warnings=tuple(warnings),
+        low_frequency_energy_ratio=low_frequency_energy_ratio,
         **metrics,
     )
 
