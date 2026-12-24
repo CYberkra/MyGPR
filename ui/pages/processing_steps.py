@@ -132,14 +132,27 @@ class ProcessingSteps:
         schema = self._methods_by_id.get(method_id, {}).get('parameter_schema') or []
         return {item['name']: item.get('default') for item in schema if item.get('name')}
 
+    def _remember_method_params(self, method_id: str, params: dict) -> None:
+        if not method_id or not isinstance(params, dict):
+            return
+        cache = getattr(self, '_last_method_params', None)
+        if cache is None:
+            cache = {}
+            self._last_method_params = cache
+        cache[method_id] = deepcopy(params)
+
     def _add_method_to_pipeline(self, method_id: str, params=None, *, record_undo: bool = True) -> bool:
         if self._draft_locked():
             return False
         if record_undo:
             self._push_undo_snapshot()
+        if params is None:
+            cache = getattr(self, '_last_method_params', None) or {}
+            resolved = deepcopy(cache[method_id]) if method_id in cache else self._method_defaults(method_id)
+        else:
+            resolved = params
         self._pipeline_list.add_step(
-            method_id, self._display_name(method_id),
-            self._method_defaults(method_id) if params is None else params)
+            method_id, self._display_name(method_id), resolved)
         return True
 
     def _on_step_selected(self, index: int) -> None:
@@ -252,7 +265,9 @@ class ProcessingSteps:
         index = self._tune_target_index(target)
         self._autotune_result = None
         self._open_step_editor(index)
-        self._pipeline_list.update_step_params(index, {**target.params, **params})
+        merged = {**target.params, **params}
+        self._pipeline_list.update_step_params(index, merged)
+        self._remember_method_params(target.method_id, merged)
         self._step_feedback.setText(f'已将建议参数应用到第 {index + 1} 步')
         self._sync_step_tools()
 
