@@ -624,12 +624,12 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         actions.addStretch(1)
         layout.addLayout(actions, 0, 2)
         # 右端保留 Agent 副驾驶 (Ctrl+Shift+A)；输出面板由底栏点击或 Ctrl+J 切换。
-        self._agent_btn = TransparentToolButton(FIF.ROBOT, bar)
+        self._agent_btn = PushButton('Agent', bar, FIF.ROBOT)
+        self._agent_btn.setObjectName('topAgentPill')
         self._agent_btn.setCheckable(True)
-        self._agent_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        self._agent_btn.setFixedHeight(constants.TOOL_BTN_SIZE[1])
         self._agent_btn.setToolTip('Agent 副驾驶 (Ctrl+Shift+A)')
         self._agent_btn.setAccessibleName('Agent 副驾驶')
-        self._agent_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
         self._agent_btn.clicked.connect(self._toggle_agent_drawer)
         actions.addWidget(self._agent_btn)
         self._apply_top_nav_style()
@@ -675,12 +675,10 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if tree is not None:
             tree.setVisible(state != 'startup')
         tree_button = getattr(self, '_file_tree_btn', None)
-        current = self.stackedWidget.currentWidget()
-        current_name = current.objectName() if current is not None else ''
         if tree_button is not None:
-            tree_button.setVisible(state != 'startup' and current_name != 'processingInterface')
+            tree_button.setVisible(state != 'startup')
             tree_button.setEnabled(state != 'startup')
-            tree_button.setToolTip('文件树 (Ctrl+B)' if state != 'startup' else '打开项目后可查看项目资源')
+            tree_button.setToolTip('项目资源 (Ctrl+B)' if state != 'startup' else '打开项目后可查看项目资源')
         for key in ('processingInterface', 'interpretationInterface', 'spatialInterface'):
             item = nav.items.get(key)
             if item is None:
@@ -692,19 +690,29 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             item.setToolTip(reason)
 
     def _apply_role_qss(self, dark: bool) -> None:
-        """Apply declarative [uiRole=...] and #ideActivityBar QSS from design_tokens."""
+        """Apply declarative [uiRole=...] QSS from design_tokens."""
         target = getattr(self, '_right_area', None)
         if target is not None:
             target.setStyleSheet(build_role_qss(bool(dark)))
 
     def _apply_top_nav_style(self) -> None:
-        """页签条底色和分隔线跟随工作台主题。"""
-        pal = control_palette(isDarkTheme())
+        """页签条底色、分隔线与右上 Agent 胶囊高亮跟随工作台主题。"""
+        from ui.design_tokens import color as token_color, rgba as token_rgba
+        dark = isDarkTheme()
+        pal = control_palette(dark)
         line = pal['nav_line']
+        accent = token_color('primary', dark)
+        accent_soft = token_rgba('primary', 0.16 if dark else 0.10, dark)
+        accent_line = token_rgba('primary', 0.48, dark)
         if getattr(self, '_top_nav_bar', None) is not None:
             self._top_nav_bar.setStyleSheet(
                 f'#topNavBar {{ background: {pal["surface"]}; border-bottom: 1px solid {line}; }}'
-                '#topNavTrack { background: transparent; border: none; }')
+                '#topNavTrack { background: transparent; border: none; }'
+                f'PushButton#topAgentPill {{ padding: 0 10px; border-radius: 6px; '
+                f'border: 1px solid {accent_line}; color: {accent}; background: transparent; }}'
+                f'PushButton#topAgentPill:hover {{ background: {accent_soft}; }}'
+                f'PushButton#topAgentPill:checked {{ background: {accent_soft}; '
+                f'border: 1px solid {accent}; font-weight: 600; }}')
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
