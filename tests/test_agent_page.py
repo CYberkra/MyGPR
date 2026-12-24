@@ -135,6 +135,7 @@ def test_agent_page_emits_apply_step_and_apply_all_signals(qapp, monkeypatch):
     page._step_cards[0]._apply_button.click()
     assert len(step_spy) == 1
     assert step_spy[0] == ["l1", "dewow", {"window": 31}]
+    assert page._step_cards[0]._apply_button.text() == "加入"
 
     page._apply_all_btn.click()
     assert len(all_spy) == 1
@@ -142,8 +143,19 @@ def test_agent_page_emits_apply_step_and_apply_all_signals(qapp, monkeypatch):
         "l1",
         [("dewow", {"window": 31}), ("bandpass", {"low_mhz": 80, "high_mhz": 600})],
     ]
+    assert page._apply_all_btn.text() == "全部加入处理链"
+
+    page.apply_step_requested.connect(lambda *_: page.confirm_apply())
+    page.apply_all_requested.connect(lambda *_: page.confirm_apply())
+    page._step_cards[0]._apply_button.click()
+    assert page._step_cards[0]._apply_button.text() == "✓ 已加入"
+    page._apply_all_btn.click()
+    assert page._apply_all_btn.text() == "✓ 已全部加入"
+
     page.set_busy(True)
     page.set_busy(False)
+    assert page._step_cards[0]._apply_button.text() == "加入"
+    assert page._apply_all_btn.text() == "全部加入处理链"
     assert page.applicable_plan() is None
     assert not page._apply_all_btn.isEnabled()
     page.close()

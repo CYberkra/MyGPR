@@ -398,3 +398,30 @@ class TestOutputPanelSplitter:
             qapp.thread().msleep(15)
         assert sticky and sticky[0] >= 240, (
             f'事件排空后高度丢失（重算洗掉）: {sticky}')
+
+
+def test_agent_drawer_animation_reversal_and_reduced_motion(window, monkeypatch):
+    from PyQt6.QtCore import QVariantAnimation
+    from PyQt6.QtTest import QTest
+
+    monkeypatch.setattr("ui.motion.animations_enabled", lambda: True)
+    window._set_agent_drawer_open(False, remember=False)
+    window._set_agent_drawer_open(True, remember=False, animate=True)
+    QTest.qWait(35)
+    assert window._agent_drawer_open
+    window._toggle_agent_drawer()
+    assert not window._agent_drawer_open
+    window._toggle_agent_drawer()
+    QTest.qWait(250)
+    assert window._agent_drawer_open
+    assert not window._agent_drawer.isHidden()
+    assert window._agent_drawer.width() == 360
+    assert window._agent_drawer_anim.state() == QVariantAnimation.State.Stopped
+
+    monkeypatch.setattr("ui.motion.animations_enabled", lambda: False)
+    window._set_agent_drawer_open(False, remember=False, animate=True)
+    assert window._agent_drawer.isHidden()
+    assert not window._agent_drawer_open
+    window._set_agent_drawer_open(True, remember=False, animate=True)
+    assert not window._agent_drawer.isHidden()
+    assert window._agent_drawer.width() == 360
