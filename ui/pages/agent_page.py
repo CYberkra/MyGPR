@@ -582,6 +582,7 @@ class AgentPage(QWidget):
     def _clear_step_cards(self) -> None:
         self._reset_apply_all_feedback()
         for card in self._step_cards:
+            card.reset_apply_feedback()
             self._steps_layout.removeWidget(card)
             card.deleteLater()
         self._step_cards.clear()

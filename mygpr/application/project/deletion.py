@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from mygpr.application.project.errors import ProjectApplicationError
+
+_STALE_RECENT_FINGERPRINT = "stale_recent_entry"
 
 
 @dataclass(frozen=True)
@@ -22,11 +25,34 @@ class PermanentDeletionService:
     def __init__(self, projects):
         self.projects = projects
 
+    def _plan_stale_project(self, root: str, reason: str) -> DeletionPlan:
+        path = Path(root).expanduser()
+        display = path.name or str(path)
+        return DeletionPlan(
+            kind='project',
+            project_id='',
+            root=str(path),
+            line_id='',
+            targets=(str(path),),
+            names=(
+                display,
+                f'项目清单缺失或损坏（{reason}）· 将仅从最近项目列表中移除，不删除未知目录文件',
+            ),
+            fingerprint=_STALE_RECENT_FINGERPRINT,
+        )
+
     def preview(self, kind, project_id, targets=(), *, line_id="", root=""):
         temporary = False
         if kind == 'project' and root:
             existing = {p.project_id for p in self.projects.list_open_projects()}
-            summary = self.projects.open_project(root)
+            try:
+                summary = self.projects.open_project(root)
+            except Exception as exc:
+                root_path = Path(root).expanduser()
+                manifest = root_path / 'project.json'
+                if not root_path.exists() or not manifest.is_file() or '文档损坏或无法验证' in str(exc):
+                    return self._plan_stale_project(root, str(exc))
+                raise
             project_id = summary.project_id
             temporary = project_id not in existing
         try:
@@ -102,6 +128,10 @@ class PermanentDeletionService:
 
     def execute(self, plan: DeletionPlan):
         if plan.kind == 'project':
+            if plan.fingerprint == _STALE_RECENT_FINGERPRINT:
+                self.projects.remove_recent_project(plan.root)
+                return plan.root
+
             def validate(session):
                 if self._plan(session, plan.kind, plan.targets, plan.line_id) != plan:
                     raise ProjectApplicationError('删除范围已变化，请重新确认')
