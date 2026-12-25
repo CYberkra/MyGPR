@@ -136,6 +136,8 @@ class SpatialCScanMixin:
             self._cscan_metric_combo.addItem(label, userData=key)
         self._cscan_metric_combo.setFixedWidth(118)
         self._cscan_metric_combo.setToolTip('每道在时间窗内的幅值指标')
+        self._cscan_metric_combo.currentIndexChanged.connect(
+            self._on_cscan_metric_changed)
         line.addWidget(CaptionLabel('指标', parent))
         line.addWidget(self._cscan_metric_combo)
 
@@ -280,6 +282,11 @@ class SpatialCScanMixin:
         self._cscan_depth_timer.stop()
         if self._cscan_syncing_params:
             return
+        if self._cscan_row_widget.isVisible() and self._checked_tracks():
+            self._request_cscan_preview()
+
+    def _on_cscan_metric_changed(self, _index: int) -> None:
+        """切换幅值指标后，在 C 扫段内直接按新指标刷新预览。"""
         if self._cscan_row_widget.isVisible() and self._checked_tracks():
             self._request_cscan_preview()
 
