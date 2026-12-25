@@ -88,6 +88,22 @@ def protected_source_paths(root: Path) -> set[Path]:
     return sources
 
 
+def safe_rmtree(path: Path) -> None:
+    """Windows-safe directory tree removal with read-only stripping and GC retry."""
+    target = Path(path)
+    if not target.exists() and not is_link_or_reparse_point(target):
+        return
+    _run_with_windows_retry(lambda: shutil.rmtree(target, onerror=_rmtree_onerror), target)
+
+
+def safe_unlink(path: Path) -> None:
+    """Windows-safe file unlink with read-only stripping and GC retry."""
+    target = Path(path)
+    if not target.exists() and not is_link_or_reparse_point(target):
+        return
+    _run_with_windows_retry(lambda: target.unlink(missing_ok=True), target)
+
+
 def remove_owned_path(path: Path, protected: set[Path]) -> None:
     """Leave original source files and their ancestor directories in place."""
     if not path.exists() and not is_link_or_reparse_point(path):
@@ -101,9 +117,9 @@ def remove_owned_path(path: Path, protected: set[Path]) -> None:
             if not any(path.iterdir()):
                 _run_with_windows_retry(lambda: path.rmdir(), path)
         else:
-            _run_with_windows_retry(lambda: shutil.rmtree(path, onerror=_rmtree_onerror), path)
+            safe_rmtree(path)
     else:
-        _run_with_windows_retry(lambda: path.unlink(missing_ok=True), path)
+        safe_unlink(path)
 
 
 def is_link_or_reparse_point(path: Path) -> bool:

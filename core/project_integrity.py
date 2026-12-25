@@ -744,11 +744,11 @@ class ProjectIntegrityAuditor:
             repaired = False
             if clean and not bool(getattr(self.project, "read_only", False)):
                 try:
+                    from core.permanent_delete import safe_rmtree, safe_unlink
                     if path.is_dir():
-                        import shutil
-                        shutil.rmtree(path)
+                        safe_rmtree(path)
                     else:
-                        path.unlink(missing_ok=True)
+                        safe_unlink(path)
                     repairs.append(f"清理遗留临时项：{rel}")
                     repaired = True
                 except OSError:
