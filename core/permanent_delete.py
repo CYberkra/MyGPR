@@ -1,46 +1,124 @@
 """Direct managed-file deletion with durable progress, never recovery copies."""
 from __future__ import annotations
 
+import gc
 import json
+import os
 import re
 import shutil
 import stat
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from core.field_project_errors import FieldProjectOperationError
 from core.storage_primitives import atomic_write_json
 
+_WINDOWS_RETRYABLE_WINERRORS = {5, 32, 33, 145}
+_DELETE_RETRY_DELAYS_S = (0.05, 0.15, 0.35)
+
+
+def _make_writable(path: Path | str) -> None:
+    # Windows read-only attributes are not POSIX permission bits.
+    # Never change parent or link permissions during cleanup.
+    if os.name != "nt" or is_link_or_reparse_point(Path(path)):
+        return
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+
+
+def _is_retryable_fs_error(exc: BaseException) -> bool:
+    winerror = getattr(exc, "winerror", None)
+    return isinstance(exc, OSError) and winerror in _WINDOWS_RETRYABLE_WINERRORS
+
+
+def _run_with_windows_retry(action: Callable[[], None], target: Path) -> None:
+    last_exc: BaseException | None = None
+    for attempt, delay in enumerate((0.0, *_DELETE_RETRY_DELAYS_S)):
+        if attempt > 0:
+            gc.collect()
+            time.sleep(delay)
+        try:
+            action()
+            return
+        except FileNotFoundError:
+            return
+        except BaseException as exc:
+            if not _is_retryable_fs_error(exc):
+                raise
+            _make_writable(target)
+            last_exc = exc
+    if last_exc is not None:
+        raise last_exc
+
+
+def _rmtree_onerror(func, path_str, _exc_info) -> None:
+    if not _is_retryable_fs_error(_exc_info[1]):
+        raise _exc_info[1]
+    _make_writable(path_str)
+    gc.collect()
+    func(path_str)
+
 
 def protected_source_paths(root: Path) -> set[Path]:
     """Original imports are never owned deletion targets, even inside a project."""
     from core.source_file_registry import load_source_registry
     root = root.resolve()
-    sources = {Path(r.source_path).expanduser().resolve() for r in load_source_registry(root) if r.source_path}
+    try:
+        records = load_source_registry(root)
+    except Exception:
+        records = ()
+    sources = {Path(r.source_path).expanduser().resolve() for r in records if getattr(r, "source_path", None)}
     for manifest in (root / 'raw').glob('*/import_manifest.json'):
-        payload = json.loads(manifest.read_text(encoding='utf-8'))
-        if payload.get('source_path'):
+        try:
+            payload = json.loads(manifest.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get('source_path'):
             sources.add(Path(payload['source_path']).expanduser().resolve())
     retained = root / 'metadata' / 'protected_originals.json'
     if retained.is_file():
-        sources.update(Path(p).resolve() for p in json.loads(retained.read_text(encoding='utf-8')))
+        try:
+            sources.update(Path(p).resolve() for p in json.loads(retained.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            pass
     return sources
+
+
+def safe_rmtree(path: Path) -> None:
+    """Windows-safe directory tree removal with read-only stripping and GC retry."""
+    target = Path(path)
+    if not target.exists() and not is_link_or_reparse_point(target):
+        return
+    _run_with_windows_retry(lambda: shutil.rmtree(target, onerror=_rmtree_onerror), target)
+
+
+def safe_unlink(path: Path) -> None:
+    """Windows-safe file unlink with read-only stripping and GC retry."""
+    target = Path(path)
+    if not target.exists() and not is_link_or_reparse_point(target):
+        return
+    _run_with_windows_retry(lambda: target.unlink(missing_ok=True), target)
 
 
 def remove_owned_path(path: Path, protected: set[Path]) -> None:
     """Leave original source files and their ancestor directories in place."""
+    if not path.exists() and not is_link_or_reparse_point(path):
+        return
     if path.resolve() in protected:
         return
     if path.is_dir():
         if any(p.is_relative_to(path.resolve()) for p in protected):
-            for child in path.iterdir():
+            for child in list(path.iterdir()):
                 remove_owned_path(child, protected)
             if not any(path.iterdir()):
-                path.rmdir()
+                _run_with_windows_retry(lambda: path.rmdir(), path)
         else:
-            shutil.rmtree(path)
+            safe_rmtree(path)
     else:
-        path.unlink(missing_ok=True)
+        safe_unlink(path)
 
 
 def is_link_or_reparse_point(path: Path) -> bool:
@@ -153,13 +231,14 @@ def delete_project_tree(root: Path) -> None:
         for name in ('catalog.sqlite-wal', 'catalog.sqlite-shm', 'catalog.sqlite', 'metadata', 'project.json'):
             remove_owned_path(root / name, protected)
 
+    gc.collect()
     try:
         permanently_delete_paths(root, paths, key='project', finalize=finalize)
         journal_dir = root / '.delete_operations'
         if journal_dir.exists():
             remove_owned_path(journal_dir, protected)
         if not any(root.iterdir()):
-            root.rmdir()
+            _run_with_windows_retry(lambda: root.rmdir(), root)
     except Exception:
         # Only metadata is reconstructed. Irreversibly removed data stays removed.
         atomic_write_json(root / 'project.json', manifest)

@@ -173,10 +173,13 @@ def test_agent_steps_append_only_to_matching_editable_draft(project, line, artif
     from ui.pages.processing_steps import ProcessingSteps
 
     added = []
+    checkpoints = []
     draft = SimpleNamespace(
         _project_id="p1", _line_id="l1", _input_artifact_id=lambda: "a1",
         _can_edit_chain=lambda: editable, _methods_by_id={"dewow": {}},
-        _add_method_to_pipeline=lambda method, params: added.append((method, params)),
+        _push_undo_snapshot=lambda: checkpoints.append(True),
+        _add_method_to_pipeline=lambda method, params, *, record_undo: added.append((method, params, record_undo)),
     )
     assert ProcessingSteps.append_agent_steps(draft, project, line, artifact, steps) is accepted
-    assert added == (steps if accepted else [])
+    assert added == ([(method, params, False) for method, params in steps] if accepted else [])
+    assert checkpoints == ([True] if accepted else [])

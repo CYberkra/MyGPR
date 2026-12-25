@@ -235,6 +235,113 @@ class FieldSpatialStoreMixin:
         self.append_log(f"导出项目空间坐标成果：{path.relative_to(self.root).as_posix()}")
         return path
 
+    def _collect_project_spatial_vectors(
+        self,
+        *,
+        prefer_lonlat: bool = False,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """Collect project tracks, basal interface curves, and targets for DXF/KML export."""
+        tracks: list[dict[str, Any]] = []
+        interfaces: list[dict[str, Any]] = []
+        markers: list[dict[str, Any]] = []
+
+        for line in self.list_lines():
+            line_id = validate_line_id(line.line_id)
+            try:
+                trajectory = self.load_trajectory(line_id)
+            except Exception:
+                trajectory = None
+            if trajectory is not None and getattr(trajectory, "points", None):
+                pts: list[tuple[float, float, float]] = []
+                for pt in trajectory.points:
+                    if prefer_lonlat and getattr(pt, "longitude", None) is not None and getattr(pt, "latitude", None) is not None:
+                        x_v, y_v = _to_float(pt.longitude, None), _to_float(pt.latitude, None)
+                    else:
+                        x_v, y_v = _to_float(getattr(pt, "x", None), None), _to_float(getattr(pt, "y", None), None)
+                    z_v = _to_float(getattr(pt, "elevation_m", getattr(pt, "z", 0.0)), 0.0) or 0.0
+                    if x_v is not None and y_v is not None:
+                        pts.append((x_v, y_v, z_v))
+                if len(pts) >= 2:
+                    tracks.append({"name": line.name or line_id, "line_id": line_id, "points": pts})
+
+            for target in self.load_targets(line_id):
+                dist = _to_float(target.get("mileage", target.get("distance_m", 0.0)), 0.0) or 0.0
+                x_v = _to_float(target.get("x"), None)
+                y_v = _to_float(target.get("y"), None)
+                lon_v = _to_float(target.get("longitude"), None)
+                lat_v = _to_float(target.get("latitude"), None)
+                z_v = _to_float(target.get("elevation_m", target.get("z", 0.0)), 0.0) or 0.0
+                if trajectory is not None and (x_v is None or y_v is None):
+                    try:
+                        interp = trajectory.interpolate(dist)
+                        x_v = _to_float(getattr(interp, "x", None), x_v)
+                        y_v = _to_float(getattr(interp, "y", None), y_v)
+                        if lon_v is None:
+                            lon_v = _to_float(getattr(interp, "longitude", None), None)
+                        if lat_v is None:
+                            lat_v = _to_float(getattr(interp, "latitude", None), None)
+                    except Exception:
+                        pass
+                item: dict[str, Any] = {
+                    "z": z_v,
+                    "label": str(target.get("target_id", target.get("name", line_id))),
+                    "description": str(target.get("type", "")),
+                }
+                if prefer_lonlat and lon_v is not None and lat_v is not None:
+                    item["lon"], item["lat"] = lon_v, lat_v
+                    markers.append(item)
+                elif x_v is not None and y_v is not None:
+                    item["x"], item["y"] = x_v, y_v
+                    markers.append(item)
+
+            try:
+                annotation = self.load_basal_interface_annotation(line_id)
+            except Exception:
+                annotation = None
+            if annotation is not None and getattr(annotation, "points", None):
+                iface_csv = self.root / "spatial" / f"{line_id}_basal_interface_xyz.csv"
+                if not iface_csv.exists():
+                    try:
+                        iface_csv = self.export_spatial_interface_curve(line_id, annotation)
+                    except Exception:
+                        iface_csv = None
+                if iface_csv is not None and iface_csv.exists():
+                    iface_pts: list[tuple[float, float, float]] = []
+                    with iface_csv.open("r", encoding="utf-8-sig", newline="") as fh:
+                        for row in csv.DictReader(fh):
+                            x_v = _to_float(row.get("x"), None)
+                            y_v = _to_float(row.get("y"), None)
+                            z_v = _to_float(row.get("interface_z", row.get("z", 0.0)), 0.0) or 0.0
+                            if x_v is not None and y_v is not None:
+                                iface_pts.append((x_v, y_v, z_v))
+                    if len(iface_pts) >= 2:
+                        interfaces.append({"name": f"{line_id}_basal_interface", "points": iface_pts})
+        return tracks, interfaces, markers
+
+    def export_project_spatial_dxf(self, *, filename: str | None = None) -> Path:
+        """Export project tracks, basal interfaces, and targets to AutoCAD DXF R12."""
+        from core.engineering_exports import export_spatial_dxf
+
+        name = filename or "project_spatial_deliverable.dxf"
+        dest = self.root / "spatial" / name
+        tracks, interfaces, markers = self._collect_project_spatial_vectors(prefer_lonlat=False)
+        out = export_spatial_dxf(dest, tracks=tracks, interfaces=interfaces, markers=markers)
+        self.register_project_export(
+            out,
+            export_kind="project_spatial_dxf",
+            metadata={
+                "track_count": len(tracks),
+                "interface_count": len(interfaces),
+                "marker_count": len(markers),
+            },
+        )
+        self.append_log(f"导出项目 DXF 空间成果：{out.relative_to(self.root).as_posix()}")
+        return out
+
+    def export_project_spatial_kml(self, *, filename: str | None = None) -> Path:
+        """Reserved API: do not collect project data while export is deferred."""
+        raise NotImplementedError("新增 KML 工程导出暂缓开放。")
+
 
 def _to_float(value: Any, default: float | None = 0.0) -> float | None:
     if value in (None, ""):

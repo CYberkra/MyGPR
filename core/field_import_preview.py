@@ -18,13 +18,14 @@ import numpy as np
 
 from core.gpr_data_model import detect_mygpr_airborne_sidecar_csv
 from core.gpr_format_registry import get_format_spec
+from core.gpr_vendor_readers import VENDOR_DIRECT_IMPORT_EXTENSIONS
 
 try:
     import h5py  # type: ignore
 except ImportError:  # pragma: no cover
     h5py = None
 
-DIRECT_IMPORT_EXTENSIONS = {".csv", ".txt", ".npy", ".npz", ".h5", ".hdf5"}
+DIRECT_IMPORT_EXTENSIONS = {".csv", ".txt", ".npy", ".npz", ".h5", ".hdf5"} | set(VENDOR_DIRECT_IMPORT_EXTENSIONS)
 CancelCheck = Callable[[], bool] | None
 ProgressCallback = Callable[[str, int, int], None] | None
 
@@ -294,6 +295,102 @@ def _gprmax_preflight(src, suffix, size, dielectric_constant, progress_callback)
     )
 
 
+def _sfcw_postprocessing_preflight(src, suffix, size, dielectric_constant, progress_callback):
+    """Recognize signed UAV-SFCW postprocessing output before matrix fallback."""
+    if h5py is None:
+        return None
+    from core.sfcw_postprocessing_hdf5 import (
+        FORMAT_NAME,
+        SOURCE_KIND,
+        inspect_sfcw_postprocessing_hdf5,
+    )
+
+    with h5py.File(src, "r") as handle:
+        info = inspect_sfcw_postprocessing_hdf5(handle)
+        if info is None:
+            return None
+        low, high = _sample_minmax(handle[info["matrix_dataset"]])
+
+    _emit(progress_callback, "inspect_header", size, size)
+    suggestions = [
+        "B-scan 使用有符号实数 real_bandpass；时间轴读取 delay_s，测线距离由 midpoint_x_m 累积计算",
+        "相对深度按导入时的介电常数换算；仿真结果不含 GPS、姿态或真实采集时间",
+    ]
+    if info["state"].lower() == "diagnostic":
+        suggestions.append("文件标记为 diagnostic，适用于诊断与对照，不代表已完成现场标定")
+    unit_note = f"; 单位={info['unit']}" if info["unit"] else ""
+    scale_note = f"; signed_scale={info['signed_scale']}" if info["signed_scale"] else ""
+    return ImportPreflightResult(
+        path=str(src), exists=True, is_file=True, extension=suffix,
+        format_name=FORMAT_NAME, support="direct", can_import=True,
+        message=("可直接导入；已识别 UAV-SFCW 后处理 B-scan，"
+                 f"{info['sample_count']} 采样点 × {info['trace_count']} 道。"),
+        suggestions=tuple(suggestions),
+        sample_count=info["sample_count"], trace_count=info["trace_count"],
+        length_m=float(info["distance_axis_m"][-1]) if info["distance_axis_m"].size else 0.0,
+        time_window_ns=info["time_window_ns"], dielectric_constant=float(dielectric_constant),
+        data_min=low, data_max=high, source_kind=SOURCE_KIND,
+        has_trajectory=False,
+        column_summary=(f"dtype={info['data_dtype']}; 波形=real_bandpass"
+                        f"{unit_note}{scale_note}"),
+    )
+
+
+def _vendor_preflight(src, suffix, spec, size, dielectric_constant, progress_callback):
+    """Inspect a native-subset vendor binary GPR file via gpr_io."""
+    from core.gpr_io import auto_load_data
+    from core.gpr_vendor_readers import find_vendor_sidecars
+
+    payload = auto_load_data(str(src))
+    matrix = np.asarray(payload["data"], dtype=np.float32)
+    if matrix.ndim != 2 or min(matrix.shape) <= 0:
+        raise ValueError(f"厂商 GPR 矩阵必须为非空二维数组，当前 shape={matrix.shape}")
+    low, high = _sample_minmax(matrix)
+    sample_count, trace_count = int(matrix.shape[0]), int(matrix.shape[1])
+    header = dict(payload.get("header_info") or {})
+    time_window_ns = float(header.get("total_time_ns") or 0.0)
+    if not np.isfinite(time_window_ns) or time_window_ns < 0:
+        time_window_ns = 0.0
+    trace_interval_m = float(header.get("trace_interval_m") or 0.0)
+    length_m = (
+        float(trace_interval_m * max(trace_count - 1, 0))
+        if np.isfinite(trace_interval_m) and trace_interval_m > 0 and trace_count > 1
+        else 0.0
+    )
+    display_name = spec.display_name if spec is not None else suffix
+    suggestions: list[str] = []
+    if spec is not None and spec.notes:
+        suggestions.append(spec.notes)
+    sidecars = find_vendor_sidecars(src)
+    if sidecars:
+        names = "、".join(item.name for item in sidecars)
+        suggestions.append(f"已检测到伴随文件（{names}），导入时将一并复制到项目目录")
+    if time_window_ns <= 0.0 or length_m <= 0.0:
+        suggestions.append("未从文件头提取到完整物理轴，可在导入时手动补录时间窗或道间距")
+    _emit(progress_callback, "inspect_header", size, size)
+    return ImportPreflightResult(
+        path=str(src),
+        exists=True,
+        is_file=True,
+        extension=suffix,
+        format_name=display_name,
+        support="native-subset",
+        can_import=True,
+        message=f"可直接导入；已解析 {display_name}，{sample_count} 采样点 × {trace_count} 道。",
+        suggestions=tuple(suggestions),
+        sample_count=sample_count,
+        trace_count=trace_count,
+        length_m=length_m,
+        time_window_ns=time_window_ns,
+        dielectric_constant=float(dielectric_constant),
+        data_min=low,
+        data_max=high,
+        source_kind=display_name,
+        has_trajectory=False,
+        column_summary=f"dtype={matrix.dtype}; format={payload.get('format', suffix)}",
+    )
+
+
 def build_import_preflight(
     source: str | Path,
     *,
@@ -311,13 +408,17 @@ def build_import_preflight(
     if not src.exists():
         return ImportPreflightResult(str(src), False, False, suffix, display_name, "missing", False, "数据文件不存在。", ("检查文件路径是否正确",))
     if not src.is_file():
-        return ImportPreflightResult(str(src), True, False, suffix, display_name, "directory", False, "当前导入入口只支持单个文件，不支持目录。", ("请选择一个 CSV / NPY / NPZ / H5 文件",))
+        return ImportPreflightResult(str(src), True, False, suffix, display_name, "directory", False, "当前导入入口只支持单个文件，不支持目录。", ("请选择一个支持的 GPR 数据文件",))
 
     if suffix in DIRECT_IMPORT_EXTENSIONS:
         try:
             _check_cancel(cancel_requested)
             size = max(src.stat().st_size, 1)
             _emit(progress_callback, "inspect_header", 0, size)
+            if suffix in VENDOR_DIRECT_IMPORT_EXTENSIONS:
+                return _vendor_preflight(
+                    src, suffix, spec, size, dielectric_constant, progress_callback
+                )
             if suffix in {".csv", ".txt"}:
                 sidecar = detect_mygpr_airborne_sidecar_csv(src)
                 if sidecar is not None:
@@ -357,6 +458,10 @@ def build_import_preflight(
 
                 if h5py is not None:
                     handled = _gprmax_preflight(
+                        src, suffix, size, dielectric_constant, progress_callback)
+                    if handled is not None:
+                        return handled
+                    handled = _sfcw_postprocessing_preflight(
                         src, suffix, size, dielectric_constant, progress_callback)
                     if handled is not None:
                         return handled

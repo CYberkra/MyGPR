@@ -158,6 +158,16 @@ class FieldLineStoreMixin:
                     src, dest, companion_files, copy_file_chunked,
                     cancel_requested=cancel_requested, progress_callback=progress_callback,
                 )
+                from core.gpr_vendor_readers import VENDOR_DIRECT_IMPORT_EXTENSIONS, find_vendor_sidecars
+
+                if src.suffix.lower() in VENDOR_DIRECT_IMPORT_EXTENSIONS:
+                    for sidecar in find_vendor_sidecars(src):
+                        target = dest.parent / sidecar.name
+                        if sidecar.resolve() != target.resolve():
+                            copy_file_chunked(
+                                sidecar, target, cancel_requested=cancel_requested,
+                                progress_callback=progress_callback,
+                            )
         else:
             # If the reference itself is an existing project copy, retain its
             # ownership record for safe cleanup on the next replacement.
@@ -216,7 +226,12 @@ class FieldLineStoreMixin:
         self.append_log(f"导入测线 {line_id}: {dest.name}, size={line.raw_size_mb:.3f}MB")
         dataset = None
         try:
-            if src.suffix.lower() not in {".csv", ".txt", ".npy", ".npz", ".h5", ".hdf5"}:
+            from core.gpr_vendor_readers import VENDOR_DIRECT_IMPORT_EXTENSIONS
+
+            allowed_import_suffixes = {".csv", ".txt", ".npy", ".npz", ".h5", ".hdf5"} | set(
+                VENDOR_DIRECT_IMPORT_EXTENSIONS
+            )
+            if src.suffix.lower() not in allowed_import_suffixes:
                 return self.get_line(line_id)
             dataset = load_gpr_dataset_for_import(
                 dest,
@@ -482,7 +497,8 @@ class FieldLineStoreMixin:
                     ),
                 )
                 if chunked_path.exists():
-                    shutil.rmtree(chunked_path)
+                    from core.permanent_delete import safe_rmtree
+                    safe_rmtree(chunked_path)
                 storage_mode = "npz"
         metadata = dataset.to_metadata()
         metadata["storage_mode"] = storage_mode

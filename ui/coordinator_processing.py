@@ -16,8 +16,11 @@ velocity token）的本类是唯一所有者；当前测线经
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from copy import deepcopy
+
+logger = logging.getLogger(__name__)
 
 
 class ProcessingChain:
@@ -104,10 +107,14 @@ class ProcessingChain:
             interpretation.borehole_compare_requested.connect(ic0.compare_boreholes)
             interpretation.borehole_refresh_requested.connect(ic0.load_boreholes)
 
-        # ---------------- 空间信息页：深度切片域
+        # ---------------- 空间信息页：深度切片域 & C 扫切片域
         spatial.depth_preview_requested.connect(self.on_depth_preview_requested)
         spatial.save_depth_layer_requested.connect(
             self.on_save_depth_layer_requested)
+        if hasattr(spatial, 'cscan_preview_requested'):
+            spatial.cscan_preview_requested.connect(self.on_cscan_preview_requested)
+        if hasattr(spatial, 'cscan_preview_invalidated'):
+            spatial.cscan_preview_invalidated.connect(self.invalidate_cscan_preview)
 
         # ---------------- 处理控制器 → 本链
         prc = co.processing_controller
@@ -669,3 +676,71 @@ class ProcessingChain:
 
     def on_depth_save_failed(self, message: str) -> None:
         self._co.infobar('error', '深度图层', message or '深度图层任务失败', duration=8000)
+
+    def invalidate_cscan_preview(self) -> None:
+        self._cscan_generation = getattr(self, '_cscan_generation', 0) + 1
+
+    def on_cscan_preview_requested(self, line_ids: list, _slice_frac: float = 0.5,
+                                   _window_frac: float = 0.04, _cell_size_m: float = 1.0,
+                                   _mode: str = 'rms', source_mode: str = 'latest_artifact') -> None:
+        """空间页 C 扫切片段 → 后台线程读取真实测线/产物矩阵并回填视图。"""
+        from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+        from ui.pages.spatial_cscan import read_cscan_sources
+
+        pc = self._co.project_controller
+        spatial = self._co.page('spatialInterface')
+        if pc is None or not self._co.require_project():
+            spatial.clear_cscan_grid()
+            return
+        project_id = pc.current_project_id
+        backend = pc._backend()
+        if not project_id or backend is None:
+            spatial.clear_cscan_grid()
+            return
+        self.invalidate_cscan_preview()
+        gen = self._cscan_generation
+        req_lines = list(line_ids or [])
+        req_mode = str(source_mode or 'latest_artifact')
+
+        class _CScanSignals(QObject):
+            ready = pyqtSignal(int, dict, dict, str)
+
+        signals = _CScanSignals(spatial)
+
+        def _on_ready(done_gen: int, matrices: dict, meta: dict, error: str) -> None:
+            signals.deleteLater()
+            if (done_gen != getattr(self, '_cscan_generation', 0)
+                    or pc.current_project_id != project_id):
+                return
+            if matrices:
+                spatial.set_cscan_matrices(matrices, meta)
+            else:
+                spatial.clear_cscan_grid()
+                self._co.infobar('warning' if error else 'info', 'C-Scan',
+                                  error or '\u5f53\u524d\u52fe\u9009\u6d4b\u7ebf\u6682\u65e0\u53ef\u7528\u5207\u7247\u6570\u636e\u3002')
+
+        signals.ready.connect(_on_ready)
+
+        class _CScanTask(QRunnable):
+            def run(task_self) -> None:
+                matrices, meta, error = {}, {}, ''
+                try:
+                    matrices, meta = read_cscan_sources(
+                        backend,
+                        str(project_id),
+                        req_lines,
+                        source_mode=req_mode,
+                        cancel_requested=lambda: gen != getattr(self, '_cscan_generation', 0),
+                    )
+                except Exception:
+                    logger.exception('C-Scan source read failed')
+                    error = '\u5207\u7247\u6570\u636e\u8bfb\u53d6\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5\u3002'
+                finally:
+                    # Even cancelled/stale requests release their owned signal
+                    # object on the UI thread. The generation check drops data.
+                    try:
+                        signals.ready.emit(gen, matrices, meta, error)
+                    except RuntimeError:
+                        pass  # page already destroyed during shutdown
+
+        QThreadPool.globalInstance().start(_CScanTask())

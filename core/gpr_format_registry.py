@@ -54,7 +54,7 @@ GPR_FORMAT_SPECS: tuple[GPRFormatSpec, ...] = (
         display_name="CDUT acquisition / matrix HDF5",
         extensions=("h5", "hdf5"),
         support="native",
-        notes="CDUT traces 道×采样点采集格式、gprMax 4.x 仿真输出，或通用采样点×道二维矩阵；预检按内容分流。",
+        notes="CDUT traces 道×采样点采集格式、gprMax 4.x 仿真输出、UAV-SFCW 后处理 B-scan，或通用采样点×道二维矩阵；预检按内容分流。",
     ),
     GPRFormatSpec(
         key="mala_rd",

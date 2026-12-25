@@ -90,6 +90,9 @@ class ProjectService(ProjectMarkerAccessMixin, ProjectAcquisitionServiceMixin, P
         self._maintenance: set[str] = set()
         self._lock = RLock()
 
+    def remove_recent_project(self, root: str | Path) -> int:
+        return self._repository.remove_recent_project(Path(root).expanduser().resolve())
+
     def create_project(
         self,
         root: str | Path,

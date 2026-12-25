@@ -125,6 +125,7 @@ def read_application_version() -> str:
 # Widget-scoped bindings also appear when their pages have yet to be initialized.
 _CONTEXT_SHORTCUTS = (
     ('运行待执行处理', 'Ctrl+R', '处理页'),
+    ('撤销处理链修改', 'Ctrl+Z', '处理页'),
     ('关闭当前标签', 'Ctrl+W', 'B-scan 成果区'),
     ('恢复最近关闭的标签', 'Ctrl+Shift+T', 'B-scan 成果区'),
     ('切换到下一个标签', 'Ctrl+Tab', 'B-scan 成果区'),
@@ -140,7 +141,8 @@ def _shortcut_rows(window: QWidget) -> list[tuple[str, str, str]]:
     rows = [(f'切换到{title}', sequence, '工作台')
             for sequence, _route, title in getattr(window, '_page_shortcuts', ())]
     bindings = (
-        ('显示或收起文件树', '_file_tree_toggle', '工作台'),
+        ('显示或收起项目资源', '_file_tree_toggle', '工作台'),
+        ('显示或收起 Agent 副驾驶', '_agent_drawer_toggle', '工作台'),
         ('显示或收起输出面板', '_panel_toggle', '工作台'),
         ('打开任务列表', '_show_tasks_shortcut', '工作台'),
         ('打开快捷键清单', '_shortcuts_help', '工作台'),

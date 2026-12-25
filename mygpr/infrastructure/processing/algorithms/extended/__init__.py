@@ -101,10 +101,23 @@ def native_time_to_depth(data: Any, params: dict[str, Any]):
         start = float(header["time_cut_offset_ns"])
     if start is not None and not np.isfinite(start):
         raise ValueError("时间-深度转换输入时间起点无效")
+    model_spec = params.get("velocity_model", "")
+    from mygpr.domain.velocity.velocity_model import VelocityModel1D, parse_velocity_model
+
+    parsed_model = parse_velocity_model(model_spec)
     velocity = float(params.get("v", 0.10))
-    relative_depth = np.linspace(0, float(resolved.get("z_max", 0.0)), output.shape[0])
-    output_time = None if start is None or velocity <= 0 else start + relative_depth * 2.0 / velocity
-    output_depth = None if output_time is None else output_time * velocity / 2.0
+    relative_depth = np.linspace(0.0, float(resolved.get("z_max", 0.0)), output.shape[0])
+    if parsed_model is None:
+        output_time = None if start is None or velocity <= 0 else start + relative_depth * 2.0 / velocity
+        output_depth = None if output_time is None else output_time * velocity / 2.0
+    elif isinstance(parsed_model, VelocityModel1D):
+        base_time = parsed_model.depth_to_time(relative_depth)
+        output_time = None if start is None else start + base_time
+        start_depth = float(parsed_model.time_to_depth([start])[0]) if start is not None and start > 0 else 0.0
+        output_depth = relative_depth + start_depth
+    else:
+        output_time = None
+        output_depth = relative_depth
     resolved.setdefault(
         "header_info_updates",
         {
@@ -112,7 +125,7 @@ def native_time_to_depth(data: Any, params: dict[str, Any]):
             "num_traces": int(output.shape[1]),
             "is_depth": True,
             "is_elevation": False,
-            "depth_max_m": float(output_depth[-1]) if output_depth is not None else float(resolved.get("z_max", 0.0)),
+            "depth_max_m": float(output_depth[-1]) if output_depth is not None and len(output_depth) else float(resolved.get("z_max", 0.0)),
             "total_time_ns": 0.0,
             "time_axis_ns": output_time,
             "depth_axis_m": output_depth,
@@ -129,6 +142,12 @@ def native_mixed_phase_deconvolution(data: Any, params: dict[str, Any]):
 
 def native_inverse_q(data: Any, params: dict[str, Any]):
     return _execute(method_inverse_q, data, params)
+
+
+def native_topography_correction(data: Any, params: dict[str, Any]):
+    from .topography import method_topography_correction
+
+    return _execute(method_topography_correction, data, params)
 
 
 __all__ = [name for name in globals() if name.startswith("native_")]

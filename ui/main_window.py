@@ -10,6 +10,7 @@ PlaceholderPage（QLabel '页面建设中' 居中），controller / 面板为 No
 """
 import logging
 import os
+import re
 from pathlib import Path
 
 from PyQt6.QtCore import (
@@ -26,14 +27,14 @@ from qfluentwidgets import (
     SplashScreen, TransparentToolButton, isDarkTheme,
 )
 
-from ui import constants, file_dialogs
+from ui import constants, design_tokens, file_dialogs
 from ui.icons import WorkbenchIcon
 from ui.main_window_bscan_prefs import BScanPreferenceMixin
 from ui.page_coordinator import PageCoordinator
 from ui.qt_defer import defer_call
 from ui.logger_config import setup_logger
 from ui.settings_manager import SettingsManager
-from ui.theme_helpers import apply_theme, control_palette
+from ui.theme_helpers import apply_theme, control_palette, mono_font_families_qss
 from ui.theme_qss import build_role_qss
 from ui.widgets.file_tree_panel import FileTreePanel
 from ui.widgets.segment_tabs import SlimSegment
@@ -158,12 +159,57 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._start_warmup()
 
     def _import_dropped_file(self, source: str) -> None:
+        from qfluentwidgets import InfoBar
+
+        if not self._backend_ready:
+            InfoBar.warning(
+                title='拖入导入',
+                content='后端尚未初始化完成，请稍后再拖入测线文件。',
+                parent=self)
+            return
+        if not self._current_project_id():
+            p = Path(source)
+            suggested = (p.name if p.is_dir() else p.stem).strip()
+            self._pending_drop_source = ''
+            self._show_new_project_dialog(
+                default_name=suggested,
+                pending_drop_source=source)
+            return
         project = self._page('projectInterface')
-        if self._backend_ready and project.import_dropped_file(source):
+        if project is None:
+            return
+        if getattr(project, '_busy', False):
+            InfoBar.warning(
+                title='拖入导入',
+                content='当前正在执行其他任务，请完成后再拖入测线。',
+                parent=self)
+            return
+        if bool(getattr(getattr(project, '_summary', None), 'read_only', False)):
+            InfoBar.warning(
+                title='拖入导入',
+                content='当前项目为只读状态，无法导入新测线。',
+                parent=self)
+            return
+        if project.import_dropped_file(source):
             self.switchTo(project)
         else:
-            from qfluentwidgets import InfoBar
-            InfoBar.warning(title='拖入导入', content='请先打开可写项目，并等待当前任务或后端初始化完成。', parent=self)
+            InfoBar.warning(
+                title='拖入导入',
+                content='未能导入该文件，请确认文件格式受支持且路径可访问。',
+                parent=self)
+
+    def _on_project_opened_pending_drop(self, _summary=None) -> None:
+        source = getattr(self, '_pending_drop_source', '')
+        if not source:
+            return
+        self._pending_drop_source = ''
+        project = self._page('projectInterface')
+        if project is None:
+            return
+        if project.import_dropped_file(source):
+            self.switchTo(project)
+        else:
+            self._infobar('warning', '拖入导入', '项目已创建，但未能导入拖入的文件，请检查格式或路径。')
 
     def _inject_page_settings(self, changed: set[str] | None = None) -> None:
         """将已保存的默认值传给使用它们的页面。"""
@@ -846,7 +892,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             anim = QVariantAnimation(self)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
             anim.setDuration(180)
-            anim.valueChanged.connect(lambda val: drawer.setFixedWidth(int(val)))
+            anim.valueChanged.connect(lambda val: drawer.setFixedWidth(max(0, int(val))))
 
             def _on_finished() -> None:
                 if not getattr(self, '_agent_drawer_open', False):
@@ -888,6 +934,21 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         drawer.confirm_apply()
         self._infobar('success', 'Agent 建议', f'已将 {len(steps)} 个步骤加入处理链')
 
+    def _undo_processing_step(self) -> None:
+        from PyQt6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit)):
+            if hasattr(focus, 'undo'):
+                focus.undo()
+            return
+        current = self.stackedWidget.currentWidget()
+        if current is None or current.objectName() != 'processingInterface':
+            return
+        undo = getattr(current, 'undo_last_chain_edit', None)
+        if callable(undo) and undo():
+            self._infobar('info', '已撤销', '已恢复上一步处理链修改')
+
     def _on_file_tree_collapsed_changed(self, collapsed: bool) -> None:
         btn = getattr(self, '_file_tree_btn', None)
         if btn is not None:
@@ -905,14 +966,13 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         return self.pages.get(object_name)
 
     def _setup_global_shortcuts(self) -> None:
-        """全局快捷键：Ctrl+1~8 切页签，Ctrl+B 文件树，Ctrl+J 输出面板，F1 清单。"""
+        """全局快捷键：Ctrl+1~5 切页签，Ctrl+B 项目资源，Ctrl+Shift+A Agent，Ctrl+J 输出面板，F1 清单。"""
         self._page_shortcuts = [
             ('Ctrl+1', 'projectInterface', '项目'),
-            ('Ctrl+2', 'projectInterface', '项目'),
-            ('Ctrl+3', 'processingInterface', '处理'),
-            ('Ctrl+4', 'interpretationInterface', '解释'),
-            ('Ctrl+5', 'spatialInterface', '空间信息'),
-            ('Ctrl+8', 'settingsInterface', '设置'),
+            ('Ctrl+2', 'processingInterface', '处理'),
+            ('Ctrl+3', 'interpretationInterface', '解释'),
+            ('Ctrl+4', 'spatialInterface', '空间信息'),
+            ('Ctrl+5', 'settingsInterface', '设置'),
         ]
         for seq, obj_name, _title in self._page_shortcuts:
             sc = QShortcut(QKeySequence(seq), self)
@@ -930,6 +990,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._agent_drawer_toggle = QShortcut(QKeySequence('Ctrl+Shift+A'), self)
         self._agent_drawer_toggle.setContext(Qt.ShortcutContext.WindowShortcut)
         self._agent_drawer_toggle.activated.connect(self._toggle_agent_drawer)
+        self._processing_undo_shortcut = QShortcut(QKeySequence('Ctrl+Z'), self)
+        self._processing_undo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._processing_undo_shortcut.activated.connect(self._undo_processing_step)
         self._shortcuts_help = QShortcut(QKeySequence("F1"), self)
         self._shortcuts_help.setContext(Qt.ShortcutContext.WindowShortcut)
         self._shortcuts_help.activated.connect(self._show_shortcuts_dialog)
@@ -954,6 +1017,10 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 self.backend_controller.backend_ready.connect(self._on_backend_ready)
             if hasattr(self.backend_controller, 'backend_failed'):
                 self.backend_controller.backend_failed.connect(self._on_backend_failed)
+
+        if self.project_controller is not None:
+            self.project_controller.project_opened.connect(
+                self._on_project_opened_pending_drop)
 
         # Agent 只跟随已打开项目的只读目录；上下文变化先取消在途方案请求。
         if self.agent_controller is not None and self.project_controller is not None:
@@ -1131,7 +1198,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._restore_last_project()
 
     # ============================================================ 项目对话框（窗口 UI）
-    def _show_new_project_dialog(self) -> None:
+    def _show_new_project_dialog(self, *, default_name: str = '',
+                                 pending_drop_source: str = '') -> None:
         """新建项目对话框：选目录 + 项目名 + 可选元数据 → create_project。"""
         cancel_restore = getattr(self._page('homeInterface'), 'cancel_pending_restore', None)
         if callable(cancel_restore):
@@ -1144,7 +1212,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if self.project_controller is None:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle('新建项目')
+        dialog.setWindowTitle('新建项目并导入测线' if pending_drop_source else '新建项目')
         dialog.setMinimumWidth(520)
         layout = QVBoxLayout(dialog)
         form = QFormLayout()
@@ -1171,7 +1239,41 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
 
         name_edit = LineEdit(dialog)
         name_edit.setPlaceholderText('例如: 新区道路探测')
+        if default_name:
+            name_edit.setText(default_name)
         form.addRow('项目名称:', name_edit)
+
+        dark = bool(isDarkTheme())
+        mono_qss = mono_font_families_qss()
+        r_md = design_tokens.radius('md')
+
+        def _preview_qss(border_token: str, color_token: str) -> str:
+            return (
+                f'background: {design_tokens.color("bg_subtle", dark)};'
+                f'border: 1px solid {design_tokens.color(border_token, dark)};'
+                f'border-radius: {r_md}px;'
+                'padding: 6px 10px;'
+                f'color: {design_tokens.color(color_token, dark)};'
+                f'font-family: {mono_qss};'
+                f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
+            )
+
+        preview_normal_qss = _preview_qss('border_default', 'text_muted')
+        preview_warn_qss = _preview_qss('warning', 'warning')
+        preview_label = QLabel(dialog)
+        preview_label.setWordWrap(True)
+        preview_label.setStyleSheet(preview_normal_qss)
+        form.addRow('目标路径:', preview_label)
+
+        if pending_drop_source:
+            drop_hint = QLabel(
+                f'创建完成后将自动导入：{Path(pending_drop_source).name}', dialog)
+            drop_hint.setWordWrap(True)
+            drop_hint.setStyleSheet(
+                f'color: {design_tokens.color("info", dark)};'
+                f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
+            )
+            form.addRow('', drop_hint)
 
         # P1-9：6 个可选元数据折叠进"项目详情"，首屏只留根目录+名称
         detail_btn = QToolButton(dialog)
@@ -1205,9 +1307,47 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         detail_btn.toggled.connect(_toggle_detail)
         layout.addLayout(form)
 
+        error_label = QLabel(dialog)
+        error_label.setWordWrap(True)
+        error_label.setVisible(False)
+        error_label.setStyleSheet(
+            f'color: {design_tokens.color("error", dark)};'
+            f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
+            'padding: 2px 2px 0px 2px;'
+        )
+        layout.addWidget(error_label)
+
+        def _update_preview() -> None:
+            root = root_edit.text().strip()
+            name = name_edit.text().strip()
+            if root:
+                target = Path(root) / (name if name else '<项目名称>')
+                if name and target.exists():
+                    preview_label.setStyleSheet(preview_warn_qss)
+                    preview_label.setText(f'目标路径已存在：{target}（请更换名称或直接打开已有项目）')
+                else:
+                    preview_label.setStyleSheet(preview_normal_qss)
+                    preview_label.setText(f'将创建于：{target}')
+            else:
+                preview_label.setStyleSheet(preview_normal_qss)
+                preview_label.setText('将创建于：<请选择项目根目录>')
+            if error_label.isVisible():
+                error_label.clear()
+                error_label.setVisible(False)
+
+        def _show_error(message: str, target_edit: LineEdit) -> None:
+            error_label.setText(message)
+            error_label.setVisible(True)
+            target_edit.setFocus()
+
+        root_edit.textChanged.connect(_update_preview)
+        name_edit.textChanged.connect(_update_preview)
+        _update_preview()
+
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        ok_btn = PrimaryPushButton('创建', dialog)
+        ok_btn = PrimaryPushButton('创建并导入' if pending_drop_source else '创建', dialog)
+        ok_btn.setDefault(True)
         cancel_btn = PushButton('取消', dialog)
         cancel_btn.clicked.connect(dialog.reject)
         btn_row.addWidget(ok_btn)
@@ -1218,18 +1358,29 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             name = name_edit.text().strip()
             root = root_edit.text().strip()
             if not root:
-                self._infobar('warning', '新建项目', '项目根目录不能为空')
+                _show_error('项目根目录不能为空', root_edit)
                 return
             if not name:
-                self._infobar('warning', '新建项目', '项目名称不能为空')
+                _show_error('项目名称不能为空', name_edit)
+                return
+            if re.search(r'[<>:"/\\|?*]', name):
+                _show_error('项目名称不能包含以下字符：< > : " / \\ | ? *', name_edit)
+                return
+            if name in {'.', '..'} or name.endswith('.'):
+                _show_error('项目名称不能为 . 或 ..，且不能以句点结尾', name_edit)
                 return
             meta = {key: edit.text().strip()
                     for key, edit in meta_edits.items() if edit.text().strip()}
+            self._pending_drop_source = pending_drop_source
             dialog.accept()
             self.project_controller.create_project(root, name, meta)
 
         ok_btn.clicked.connect(_accept)
-        dialog.exec()
+        name_edit.setFocus()
+        if default_name:
+            name_edit.selectAll()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self._pending_drop_source = ''
 
     def _open_project_dialog(self) -> None:
         """打开项目：目录对话框 → open_project。"""
@@ -1359,6 +1510,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if not self.page_coordinator.project.confirm_interpretation_close():
             event.ignore()
             return
+        drawer_anim = getattr(self, '_agent_drawer_anim', None)
+        if drawer_anim is not None:
+            drawer_anim.stop()
         shutdown_startup = getattr(self._page('homeInterface'), 'shutdown', None)
         if callable(shutdown_startup):
             shutdown_startup()

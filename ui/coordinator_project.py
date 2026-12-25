@@ -298,6 +298,9 @@ class ProjectChain:
         # 否则非空 payload 守卫会压制 B 项目首次进入深度段的预览请求。
         spatial = co.page('spatialInterface')
         spatial.clear_depth_grid()
+        clear_cscan = getattr(spatial, 'clear_cscan_grid', None)
+        if callable(clear_cscan):
+            clear_cscan()
         # A→B 直切：B 项目首条预览回包到达前，清掉 A 项目残留画面，
         # 与 on_project_closed 的三页清空对称（P0-1）。新建/打开无测线
         # 项目时 lines_updated([]) 不触发新预览，不清则旧 B-Scan 永久残留。
@@ -354,6 +357,9 @@ class ProjectChain:
         if pc is not None:
             pc.invalidate_depth_previews()
         spatial.clear_depth_grid()
+        clear_cscan = getattr(spatial, 'clear_cscan_grid', None)
+        if callable(clear_cscan):
+            clear_cscan()
         co.goto_page('projectInterface')
         co.log_message('INFO 项目已关闭，相关页面恢复未打开项目状态')
 

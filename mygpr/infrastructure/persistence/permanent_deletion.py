@@ -1,6 +1,15 @@
 """Managed paths and original-source safety for destructive project operations."""
 
+from pathlib import Path
 from typing import Any
+
+
+class RecentProjectRepositoryMixin:
+    """Repository boundary for removing only a recent-project list entry."""
+
+    def remove_recent_project(self, root: Path) -> int:
+        from core.field_project_operations import remove_recent_project
+        return remove_recent_project(root)
 
 
 class PermanentDeletionMixin:

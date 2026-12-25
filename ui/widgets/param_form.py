@@ -11,11 +11,15 @@ schema: [{name, label, type('int'|'float'|'str'|'bool'), default, min, max, choi
 - 无法识别的参数类型降级为只读文本行，不阻断整张表单
 """
 
+import logging
+
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (CaptionLabel, CheckBox, ComboBox, DoubleSpinBox,
                             LineEdit, PushButton, SpinBox)
 from qfluentwidgets import FluentIcon as FIF
+
+logger = logging.getLogger(__name__)
 
 _BASIC_LIMIT = 4
 
@@ -97,9 +101,10 @@ class ParamForm(QWidget):
         """按参数类型构建编辑行；未知类型/异常降级为只读文本行。"""
         try:
             return self._build_editor_row(item)
-        except Exception:
+        except Exception as exc:
             # 兜底：识别不了的参数类型不阻断整张表单，降级为只读提示行
             name = str(item.get('name', ''))
+            logger.warning('构建参数表单行失败 (%s, type=%s): %s', name, item.get('type', ''), exc)
             label = str(item.get('label', name))
             lbl = CaptionLabel(label, self)
             hint = QLabel(f'参数类型不支持: {item.get("type", "")} ({name})', self)

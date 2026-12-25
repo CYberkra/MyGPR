@@ -87,3 +87,6 @@ def build_interpretation_tools(page, layout):
     page._borehole_result_label.setPlaceholderText('实测/解释深度与误差结果')
     form.addWidget(page._borehole_result_label)
     layout.addWidget(boreholes)
+
+    from ui.pages.interpretation_analysis import build_quantitative_analysis_tools
+    build_quantitative_analysis_tools(page, layout)

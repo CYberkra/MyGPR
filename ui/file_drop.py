@@ -2,7 +2,11 @@
 from pathlib import Path
 from PyQt6.QtCore import QObject, QEvent
 
-DATA_SUFFIXES = {'.csv', '.txt', '.npy', '.npz', '.h5', '.hdf5'}
+DATA_SUFFIXES = {
+    '.csv', '.txt', '.npy', '.npz', '.h5', '.hdf5',
+    '.rd3', '.rd7', '.rad', '.iprb', '.iprh',
+    '.sgy', '.segy', '.dat', '.hdr', '.dt1', '.hd', '.dzt',
+}
 
 def dropped_data_file(mime):
     if not mime.hasUrls() or len(mime.urls()) != 1:

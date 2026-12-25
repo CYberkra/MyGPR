@@ -479,9 +479,60 @@ def read_gssi_dzt(path: str | os.PathLike[str]) -> dict[str, Any]:
     return {"data": data, "header_info": header, "path": str(p), "format": GprReaderFormat.GSSI_DZT}
 
 
+VENDOR_DIRECT_IMPORT_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".rd3",
+        ".rd7",
+        ".rad",
+        ".iprb",
+        ".iprh",
+        ".sgy",
+        ".segy",
+        ".dat",
+        ".hdr",
+        ".dt1",
+        ".hd",
+        ".dzt",
+    }
+)
+
+_VENDOR_SIDECAR_SUFFIXES: dict[str, tuple[str, ...]] = {
+    ".rd3": (".rad", ".cor"),
+    ".rd7": (".rad", ".cor"),
+    ".rad": (".rd3", ".rd7", ".cor"),
+    ".iprb": (".iprh", ".cor"),
+    ".iprh": (".iprb", ".cor"),
+    ".dt1": (".hd", ".gps"),
+    ".hd": (".dt1", ".gps"),
+    ".dat": (".hdr",),
+    ".hdr": (".dat",),
+    ".dzt": (".dzg",),
+}
+
+
+def find_vendor_sidecars(path: str | os.PathLike[str]) -> list[Path]:
+    """Return existing regular sidecar files (case-insensitive) for a vendor GPR file."""
+    src = Path(path)
+    suffixes = _VENDOR_SIDECAR_SUFFIXES.get(src.suffix.lower(), ())
+    if not suffixes:
+        return []
+    found: list[Path] = []
+    seen: set[Path] = {src.resolve()}
+    for ext in suffixes:
+        candidate = _sidecar_ci(src, ext)
+        if not candidate.exists() or candidate.is_symlink() or not candidate.is_file():
+            continue
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        found.append(candidate)
+    return found
+
+
 def unsupported_known_format_message(path: str | os.PathLike[str], display_name: str, notes: str = "") -> str:
     return (
-        f"{display_name} 已被识别为常见 GPR 数据格式，但 V0.8.40 尚未内置可靠解码器。"
+        f"{display_name} 已被识别为常见 GPR 数据格式，但当前尚未内置可靠解码器。"
         f"建议先用设备软件/RGPR/GPRPy 等转换为 CSV、SEG-Y、ENVI 或 MyGPR-readable 数据后导入。"
         + (f"\n说明：{notes}" if notes else "")
     )
@@ -490,6 +541,8 @@ def unsupported_known_format_message(path: str | os.PathLike[str], display_name:
 __all__ = [
     "GPRFormatReadError",
     "GprReaderFormat",
+    "VENDOR_DIRECT_IMPORT_EXTENSIONS",
+    "find_vendor_sidecars",
     "read_numpy_profile",
     "read_mala_rd",
     "read_impulseradar_iprb",

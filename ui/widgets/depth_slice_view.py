@@ -39,8 +39,11 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
     复制图像）随本类补齐（UI 收敛轮能力补齐）。
     """
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, empty_title: str = '\u6682\u65e0\u6df1\u5ea6\u5207\u7247',
+                 empty_hint: str = '\u8bf7\u6c42\u6df1\u5ea6\u9884\u89c8\u6216\u52fe\u9009\u6d4b\u7ebf\u540e\uff0c\u6b64\u5904\u663e\u793a\u5207\u7247\u573a\u4e0e\u822a\u8ff9',
+                 stop_axis_at_tick: bool = True) -> None:
         super().__init__(parent)
+        self._stop_axis_at_tick = bool(stop_axis_at_tick)
         self._plot_item = self.getPlotItem()
         self._plot_item.setLabel('bottom', '东向坐标', units='m')
         self._plot_item.setLabel('left', '北向坐标', units='m')
@@ -80,8 +83,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
 
         # 空态引导浮层：零网格/零轨迹时替代"只剩坐标轴"的空画布
         self._empty_overlay = EmptyStateOverlay(
-            self, icon=FIF.PHOTO, title='暂无深度切片',
-            hint='请求深度预览或勾选测线后，此处显示切片场与航迹')
+            self, icon=FIF.PHOTO, title=empty_title, hint=empty_hint)
         self.apply_theme(isDarkTheme())
 
     # ------------------------------------------------------------ 网格
@@ -337,6 +339,12 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
         self.setBackground('k' if dark else 'w')
         style_plot_item(self._plot_item, dark,
                         colorbar_axis=self._colorbar.axis)
+        if not self._stop_axis_at_tick:
+            # pyqtgraph 0.14 can supply None tick positions to the clipped
+            # axis-line painter on tiny grids. Only C-Scan opts out of this
+            # decorative line clipping; tick values and data are unchanged.
+            for name in ('bottom', 'left'):
+                self._plot_item.getAxis(name).setStyle(stopAxisAtTick=(False, False))
         self._plot_item.showGrid(
             x=True, y=True,
             alpha=(constants.CHART_GRID_ALPHA_DARK if dark

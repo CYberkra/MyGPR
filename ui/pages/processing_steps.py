@@ -52,10 +52,41 @@ class ProcessingSteps:
         if 0 <= index < len(steps) and steps[index]['enabled'] != enabled:
             self._pipeline_list._toggle_enabled(index)
 
+    def _undo_history(self) -> list:
+        histories = getattr(self, '_chain_undo_histories', None)
+        if histories is None:
+            histories = {}
+            self._chain_undo_histories = histories
+        return histories.setdefault(self._draft_key(), [])
+
+    def _push_undo_snapshot(self) -> None:
+        if not hasattr(self, '_pipeline_list'):
+            return
+        history = self._undo_history()
+        history.append(deepcopy(self._pipeline_list.draft_steps()))
+        if len(history) > 20:
+            del history[:-20]
+
+    def undo_last_chain_edit(self) -> bool:
+        """Revert the latest processing chain edit for the active draft."""
+        if not self._can_edit_chain():
+            return False
+        history = self._undo_history()
+        if not history:
+            return False
+        previous = history.pop()
+        self._step_edits.clear()
+        self._pipeline_list.set_steps(previous)
+        if previous:
+            self._pipeline_list.select_step(min(max(0, self._selected_step), len(previous) - 1))
+        self._pipeline_list.sig_changed.emit()
+        return True
+
     def _on_chain_step_removed(self, index: int) -> None:
         if not self._can_edit_chain():
             self._refuse_chain_edit()
             return
+        self._push_undo_snapshot()
         self._step_edits.pop(self._pipeline_list.step_uid(index), None)
         self._pipeline_list._remove_step(index)
 
@@ -64,6 +95,7 @@ class ProcessingSteps:
         if not self._can_edit_chain():
             self._refuse_chain_edit()
             return
+        self._push_undo_snapshot()
         self._pipeline_list._move_step_to(source, target)
 
     def _on_step_editor_replace(self, index: int) -> None:
@@ -72,6 +104,7 @@ class ProcessingSteps:
     def _duplicate_step(self, index: int) -> None:
         if not self._can_edit_chain() or not self._pipeline_list.step_uid(index):
             return
+        self._push_undo_snapshot()
         steps = self._pipeline_list.draft_steps()
         duplicate = deepcopy(steps[index])
         duplicate.pop('_step_uid')
@@ -83,6 +116,7 @@ class ProcessingSteps:
     def _replace_step_method(self, index: int, method_id: str, params=None) -> None:
         if not self._can_edit_chain() or not self._pipeline_list.step_uid(index):
             return
+        self._push_undo_snapshot()
         steps = self._pipeline_list.draft_steps()
         self._step_edits.pop(self._pipeline_list.step_uid(index), None)
         steps[index] = {
@@ -98,12 +132,28 @@ class ProcessingSteps:
         schema = self._methods_by_id.get(method_id, {}).get('parameter_schema') or []
         return {item['name']: item.get('default') for item in schema if item.get('name')}
 
-    def _add_method_to_pipeline(self, method_id: str, params=None) -> None:
-        if self._draft_locked():
+    def _remember_method_params(self, method_id: str, params: dict) -> None:
+        if not method_id or not isinstance(params, dict):
             return
+        cache = getattr(self, '_last_method_params', None)
+        if cache is None:
+            cache = {}
+            self._last_method_params = cache
+        cache[method_id] = deepcopy(params)
+
+    def _add_method_to_pipeline(self, method_id: str, params=None, *, record_undo: bool = True) -> bool:
+        if self._draft_locked():
+            return False
+        if record_undo:
+            self._push_undo_snapshot()
+        if params is None:
+            cache = getattr(self, '_last_method_params', None) or {}
+            resolved = deepcopy(cache[method_id]) if method_id in cache else self._method_defaults(method_id)
+        else:
+            resolved = params
         self._pipeline_list.add_step(
-            method_id, self._display_name(method_id),
-            self._method_defaults(method_id) if params is None else params)
+            method_id, self._display_name(method_id), resolved)
+        return True
 
     def append_agent_steps(self, project_id: str, line_id: str, artifact_id: str, steps: list) -> bool:
         """Append only to the matching, editable draft; never run processing."""
@@ -111,8 +161,9 @@ class ProcessingSteps:
                 or artifact_id != self._input_artifact_id() or not self._can_edit_chain()
                 or not steps or any(method not in self._methods_by_id for method, _ in steps)):
             return False
+        self._push_undo_snapshot()
         for method_id, params in steps:
-            self._add_method_to_pipeline(method_id, dict(params or {}))
+            self._add_method_to_pipeline(method_id, dict(params or {}), record_undo=False)
         return True
 
     def _on_step_selected(self, index: int) -> None:
@@ -225,7 +276,9 @@ class ProcessingSteps:
         index = self._tune_target_index(target)
         self._autotune_result = None
         self._open_step_editor(index)
-        self._pipeline_list.update_step_params(index, {**target.params, **params})
+        merged = {**target.params, **params}
+        self._pipeline_list.update_step_params(index, merged)
+        self._remember_method_params(target.method_id, merged)
         self._step_feedback.setText(f'已将建议参数应用到第 {index + 1} 步')
         self._sync_step_tools()
 

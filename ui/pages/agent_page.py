@@ -500,6 +500,7 @@ class AgentPage(QWidget):
         if (plan.project_id, plan.line_id, plan.artifact_id) != self.selection():
             self._state.setText("返回方案与当前输入不一致，已忽略。")
             return
+        self._reset_apply_all_button()
         self._plan = plan
         self._plan_stale = False
         self._sync_result_visibility()
@@ -579,9 +580,18 @@ class AgentPage(QWidget):
     def set_context_error(self, message: str) -> None:
         self._state.setText(f"无法读取项目选择：{message}")
 
+    def _reset_apply_all_button(self) -> None:
+        timer = getattr(self, "_apply_all_reset_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._apply_all_btn.setText("全部加入处理链")
+
     def _clear_step_cards(self) -> None:
         self._reset_apply_all_feedback()
         for card in self._step_cards:
+            timer = getattr(card, "_apply_reset_timer", None)
+            if timer is not None:
+                timer.stop()
             self._steps_layout.removeWidget(card)
             card.deleteLater()
         self._step_cards.clear()
@@ -594,6 +604,7 @@ class AgentPage(QWidget):
                 widget.deleteLater()
 
     def _clear_result(self, message: str) -> None:
+        self._reset_apply_all_button()
         self._plan = None
         self._plan_stale = True
         self._sync_result_visibility()

@@ -241,6 +241,8 @@ class ProcessingSidebar:
         params.update(self._param_form.values())
         self._step_edits.pop(self._editor_uid)
         self._pipeline_list.update_step_params(index, params)
+        step_method_id = self._pipeline_list.steps()[index]['method_id']
+        self._remember_method_params(step_method_id, params)
         self._sync_step_tools()
 
     def _commit_library_choice(self):

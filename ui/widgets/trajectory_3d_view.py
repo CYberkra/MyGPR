@@ -79,7 +79,186 @@ _LOGGER = logging.getLogger(__name__)
 
 _TERRAIN_CACHE_ROOT = tile_cache_dir()
 _USER_AGENT = 'MyGPR/1.0 (https://mygpr.local; terrain client)'
-_TERRAIN_GRID = 96               # 地形网格每边最大采样数
+_TERRAIN_GRID = 224              # 地形网格每边采样数（兼顾高清影像与 60fps 旋转）
+
+
+def _smooth_terrain_elevation(z: np.ndarray, sigma: float = 1.6) -> np.ndarray:
+    """Smooth coarse online DEM upsampling facets while preserving finite bounds."""
+    arr = np.asarray(z, dtype=np.float64)
+    if arr.ndim != 2 or arr.size < 9 or sigma <= 0.0:
+        return arr.astype(np.float32)
+    try:
+        from scipy.ndimage import gaussian_filter
+        return gaussian_filter(arr, sigma=float(sigma), mode='nearest').astype(np.float32)
+    except Exception:
+        return arr.astype(np.float32)
+
+
+def _compute_hillshade(z: np.ndarray, dx: float, dy: float,
+                       azimuth_deg: float = 315.0, altitude_deg: float = 45.0) -> np.ndarray:
+    """Pure-NumPy directional hillshade in [0, 1] for crisp 3D terrain relief."""
+    arr = np.asarray(z, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] < 2:
+        return np.ones(arr.shape, dtype=np.float32)
+    step_x = max(abs(float(dx)), 1e-3)
+    step_y = max(abs(float(dy)), 1e-3)
+    dz_dy, dz_dx = np.gradient(arr, step_y, step_x)
+    slope = np.arctan(np.hypot(dz_dx, dz_dy))
+    aspect = np.arctan2(-dz_dx, dz_dy)
+    az = np.deg2rad(azimuth_deg)
+    alt = np.deg2rad(altitude_deg)
+    shade = np.sin(alt) * np.cos(slope) + np.cos(alt) * np.sin(slope) * np.cos(az - aspect)
+    return np.clip(shade, 0.0, 1.0).astype(np.float32)
+
+
+def _diverging_rgba(norm: np.ndarray, opacity: float) -> np.ndarray:
+    """Map normalized values in [-1, 1] to seismic blue-white-red RGBA (float32)."""
+    n = np.clip(np.asarray(norm, dtype=np.float32), -1.0, 1.0)
+    rgba = np.empty(n.shape + (4,), dtype=np.float32)
+    neg = np.clip(-n, 0.0, 1.0)
+    pos = np.clip(n, 0.0, 1.0)
+    rgba[..., 0] = 0.96 - 0.78 * neg + 0.02 * pos
+    rgba[..., 1] = 0.96 - 0.56 * neg - 0.72 * pos
+    rgba[..., 2] = 0.96 - 0.06 * neg - 0.78 * pos
+    rgba[..., 3] = np.where(np.isfinite(norm), float(np.clip(opacity, 0.05, 1.0)), 0.0)
+    return rgba
+
+
+def _sequential_rgba(norm: np.ndarray, opacity: float) -> np.ndarray:
+    """Map normalized values in [0, 1] to warm sequential RGBA (float32)."""
+    n = np.clip(np.asarray(norm, dtype=np.float32), 0.0, 1.0)
+    rgba = np.empty(n.shape + (4,), dtype=np.float32)
+    rgba[..., 0] = np.clip(0.16 + 0.82 * (n ** 0.8), 0.0, 1.0)
+    rgba[..., 1] = np.clip(0.22 + 0.66 * np.sin(n * np.pi * 0.82), 0.0, 1.0)
+    rgba[..., 2] = np.clip(0.46 - 0.34 * n, 0.0, 1.0)
+    rgba[..., 3] = np.where(np.isfinite(norm), float(np.clip(opacity, 0.05, 1.0)), 0.0)
+    return rgba
+
+
+def build_bscan_fence_mesh(
+    track_xyz: np.ndarray,
+    matrix: np.ndarray,
+    depth_m: float,
+    *,
+    origin: np.ndarray,
+    exag: float = 1.0,
+    opacity: float = 0.88,
+    max_traces: int = 160,
+    max_samples: int = 96,
+    vmax: float | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Build a vertical 3D B-scan fence mesh (vertices, faces, vertex_colors) under a track."""
+    pts = np.asarray(track_xyz, dtype=np.float64)
+    mat = np.asarray(matrix, dtype=np.float32)
+    depth = float(depth_m)
+    if pts.ndim != 2 or pts.shape[0] < 2 or pts.shape[1] < 3:
+        return None
+    if mat.ndim != 2 or mat.shape[0] < 2 or mat.shape[1] < 2 or not np.isfinite(depth) or depth <= 0.0:
+        return None
+
+    n_samp, n_tr = mat.shape
+    nz = max(2, min(n_samp, int(max_samples)))
+    nx = max(2, min(n_tr, int(max_traces)))
+    row_idx = np.linspace(0, n_samp - 1, nz).round().astype(np.int64)
+    col_idx = np.linspace(0, n_tr - 1, nx).round().astype(np.int64)
+    sub = mat[np.ix_(row_idx, col_idx)]
+
+    t_src = np.linspace(0.0, 1.0, pts.shape[0])
+    t_dst = np.linspace(0.0, 1.0, nx)
+    tx = np.interp(t_dst, t_src, pts[:, 0]) - float(origin[0])
+    ty = np.interp(t_dst, t_src, pts[:, 1]) - float(origin[1])
+    tz_top = np.interp(t_dst, t_src, pts[:, 2]) - float(origin[2])
+    z_offsets = np.linspace(0.0, depth * max(0.1, float(exag)), nz, dtype=np.float64)
+
+    vx = np.broadcast_to(tx[None, :], (nz, nx))
+    vy = np.broadcast_to(ty[None, :], (nz, nx))
+    vz = tz_top[None, :] - z_offsets[:, None]
+    vertices = np.stack([vx, vy, vz], axis=-1).reshape(-1, 3).astype(np.float32)
+
+    r = np.arange(nz - 1, dtype=np.int32)[:, None]
+    c = np.arange(nx - 1, dtype=np.int32)[None, :]
+    v00 = (r * nx + c).ravel()
+    v01 = v00 + 1
+    v10 = v00 + nx
+    v11 = v10 + 1
+    faces = np.empty((v00.size * 2, 3), dtype=np.int32)
+    faces[0::2] = np.column_stack([v00, v10, v01])
+    faces[1::2] = np.column_stack([v01, v10, v11])
+
+    finite = sub[np.isfinite(sub)]
+    scale = float(vmax) if (vmax is not None and np.isfinite(vmax) and vmax > 0.0) else (
+        float(np.percentile(np.abs(finite), 98)) if finite.size else 1.0
+    )
+    scale = max(scale, 1e-6)
+    colors = _diverging_rgba(sub / scale, opacity).reshape(-1, 4)
+    return vertices, faces, colors
+
+
+def build_horizontal_slice_mesh(
+    payload: dict,
+    z_elevation_m: float,
+    *,
+    origin: np.ndarray,
+    exag: float = 1.0,
+    opacity: float = 0.72,
+    max_dim: int = 128,
+    epsg: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Build a horizontal 3D C-Scan slice mesh (vertices, faces, vertex_colors) from a grid payload."""
+    if not isinstance(payload, dict) or 'matrix' not in payload:
+        return None
+    mat = np.asarray(payload['matrix'], dtype=np.float32)
+    if mat.ndim != 2 or mat.shape[0] < 2 or mat.shape[1] < 2:
+        return None
+    cell = float(payload.get('cell_size_m', 0.0) or 0.0)
+    if not np.isfinite(cell) or cell <= 0.0:
+        return None
+    x0 = float(payload.get('x_origin_m', 0.0))
+    y0 = float(payload.get('y_origin_m', 0.0))
+
+    nrows, ncols = mat.shape
+    nr = max(2, min(nrows, int(max_dim)))
+    nc = max(2, min(ncols, int(max_dim)))
+    r_idx = np.linspace(0, nrows - 1, nr).round().astype(np.int64)
+    c_idx = np.linspace(0, ncols - 1, nc).round().astype(np.int64)
+    sub = mat[np.ix_(r_idx, c_idx)]
+
+    xs = x0 + c_idx.astype(np.float64) * cell
+    ys = y0 - r_idx.astype(np.float64) * cell
+    gx, gy = np.meshgrid(xs, ys)
+    if epsg == 4326:
+        pts_m = _lonlat_xyz_to_mercator(
+            np.column_stack([gx.ravel(), gy.ravel(), np.zeros(gx.size, dtype=np.float64)])
+        )
+        gx = pts_m[:, 0].reshape(nr, nc)
+        gy = pts_m[:, 1].reshape(nr, nc)
+
+    z_local = (float(z_elevation_m) - float(origin[2])) * max(0.1, float(exag))
+    vx = gx - float(origin[0])
+    vy = gy - float(origin[1])
+    vz = np.full((nr, nc), z_local, dtype=np.float64)
+    vertices = np.stack([vx, vy, vz], axis=-1).reshape(-1, 3).astype(np.float32)
+
+    valid = np.isfinite(sub)
+    quad_ok = valid[:-1, :-1] & valid[:-1, 1:] & valid[1:, :-1] & valid[1:, 1:]
+    rr, cc = np.nonzero(quad_ok)
+    if rr.size == 0:
+        return None
+    v00 = (rr * nc + cc).astype(np.int32)
+    v01 = v00 + 1
+    v10 = v00 + nc
+    v11 = v10 + 1
+    faces = np.empty((v00.size * 2, 3), dtype=np.int32)
+    faces[0::2] = np.column_stack([v00, v10, v01])
+    faces[1::2] = np.column_stack([v01, v10, v11])
+
+    finite_vals = sub[valid]
+    vmin = float(payload.get('vmin')) if payload.get('vmin') is not None else float(np.percentile(finite_vals, 2))
+    vmax = float(payload.get('vmax')) if payload.get('vmax') is not None else float(np.percentile(finite_vals, 98))
+    span = max(vmax - vmin, 1e-6)
+    norm = (sub - vmin) / span
+    colors = _sequential_rgba(norm, opacity).reshape(-1, 4)
+    return vertices, faces, colors
 
 
 def _lonlat_xyz_to_mercator(xyz: np.ndarray) -> np.ndarray:
@@ -322,6 +501,7 @@ class _TerrainWorker(QRunnable):
                     if np.isfinite(z).any():
                         mean = float(np.nanmean(z))
                         z = np.where(np.isfinite(z), z, np.float32(mean))
+                        z = _smooth_terrain_elevation(z, sigma=1.6)
                         payload = {'gx': prep['gx'], 'gy': prep['gy'],
                                    'z': z.astype(np.float32)}
             if payload is not None:
@@ -339,6 +519,16 @@ class _TerrainWorker(QRunnable):
                     if rgb is not None and np.isfinite(rgb).any():
                         payload['imagery'] = rgb.reshape(
                             prep['shape'] + (3,)).astype(np.float32)
+                        # Keep the texture and the geometrical mesh independent.
+                        from ui.widgets.textured_surface import build_image_atlas
+                        try:
+                            textured = build_image_atlas(
+                                itiles, (ix0, ix1, iy0, iy1), img_plan['qpx'],
+                                img_plan['qpy'], prep['shape'])
+                            if textured is not None:
+                                payload['image_atlas'], payload['image_uv'] = textured
+                        except Exception as exc:
+                            _LOGGER.warning('影像纹理构建失败，保留逐顶点着色: %s', exc)
         except Exception as exc:  # noqa: BLE001 - 降级平面网格并提示
             _LOGGER.debug('地形构建失败: %s', exc)
             payload = None
@@ -363,6 +553,13 @@ class Trajectory3DView(QWidget):
         self._gl_view = None           # 惰性创建：首次需要 3D 内容时才建（见 _ensure_gl_view）
         self._grid = None
         self._line_items: list = []
+        self._fence_items: list = []
+        self._fence_specs: dict[str, dict] = {}
+        self._fence_visible: bool = True
+        self._fence_opacity: float = 0.88
+        self._slice_item = None
+        self._slice_spec: dict | None = None
+        self._slice_visible: bool = True
         self._terrain_item = None
         self._fallback_label = None
         self._terrain_pool = None
@@ -426,7 +623,7 @@ class Trajectory3DView(QWidget):
             return False
         layout = self.layout()
         self._gl_view = gl.GLViewWidget(self)
-        self._gl_view.setBackgroundColor('k' if self._theme_dark else 'w')
+        self._gl_view.setBackgroundColor('#202833' if self._theme_dark else '#e8edf2')
         self._grid = gl.GLGridItem()
         self._grid.setSize(500.0, 500.0)
         self._grid.setSpacing(20.0, 20.0)
@@ -566,10 +763,12 @@ class Trajectory3DView(QWidget):
         self._start_terrain_build()
 
     def _clear_tracks_content(self) -> None:
-        """清空场景中的测线/地形并回到空态（无有效测线时调用）。"""
+        """清空场景中的测线/地形/栅栏/切片并回到空态（无有效测线时调用）。"""
         if self._gl_view is not None:
             for item in self._line_items:
                 self._gl_view.removeItem(item)
+            self._clear_fences_gl()
+            self._clear_slice_gl()
             self._clear_terrain()
         self._line_items = []
         self._track_data = []
@@ -632,7 +831,7 @@ class Trajectory3DView(QWidget):
         # 有地形时网格保持隐藏（旧逻辑：set_tracks 先清地形再显网格，等价）
         self._grid.setVisible(self._terrain_item is None)
         self._gl_view.setCameraPosition(
-            distance=max(extent * 2.5, 100.0), elevation=30.0, azimuth=45.0)
+            distance=max(extent * 2.5, 100.0), elevation=40.0, azimuth=45.0)
         _, vec = _gl_state()
         self._gl_view.opts['center'] = vec(0.0, 0.0, 0.0)
 
@@ -709,8 +908,8 @@ class Trajectory3DView(QWidget):
             zoom, x0, x1, y0, y1 = tile_grid_for_bbox(
                 min(lons), min(lats), max(lons), max(lats))
             # 源坐标系规则网格 → 经纬度 → Mercator 米（worker 内双线性采样用）
-            steps_x = min(_TERRAIN_GRID, 96)
-            steps_y = min(_TERRAIN_GRID, 96)
+            steps_x = int(_TERRAIN_GRID)
+            steps_y = int(_TERRAIN_GRID)
             gx = np.linspace(x_min, x_max, steps_x)
             gy = np.linspace(y_min, y_max, steps_y)
             mesh_x, mesh_y = np.meshgrid(gx, gy)
@@ -815,6 +1014,15 @@ class Trajectory3DView(QWidget):
             return None
     def _clear_terrain(self) -> None:
         if self._terrain_item is not None and self._gl_view is not None:
+            release_texture = getattr(self._terrain_item, 'release_image_texture', None)
+            if release_texture is not None:
+                try:
+                    self._gl_view.makeCurrent()
+                    release_texture()
+                except Exception as exc:
+                    _LOGGER.debug('纹理释放失败: %s', exc)
+                finally:
+                    self._gl_view.doneCurrent()
             self._gl_view.removeItem(self._terrain_item)
         self._terrain_item = None
 
@@ -848,9 +1056,139 @@ class Trajectory3DView(QWidget):
         self._imagery_on = bool(enabled)
         self._render_terrain()
 
+    # ------------------------------------------------------------ 三维栅栏图与水平切片
+    def set_bscan_fences(self, fences: dict[str, dict] | None) -> None:
+        """设置各测线的 B-Scan 垂直栅栏图数据：{line_id: {'matrix', 'depth_m', 'vmax'}}。"""
+        self._fence_specs = dict(fences or {})
+        self._render_fences()
+
+    def set_fence_visible(self, visible: bool) -> None:
+        self._fence_visible = bool(visible)
+        self._render_fences()
+
+    def set_fence_opacity(self, opacity: float) -> None:
+        self._fence_opacity = float(np.clip(float(opacity), 0.05, 1.0))
+        self._render_fences()
+
+    def clear_fences(self) -> None:
+        self._fence_specs = {}
+        self._clear_fences_gl()
+
+    def set_horizontal_slice(
+        self,
+        payload: dict | None,
+        z_elevation_m: float = 0.0,
+        *,
+        opacity: float = 0.72,
+    ) -> None:
+        """在三维视图中叠加联动水平 C-Scan 切片面（payload=None 时清除）。"""
+        if payload is None:
+            self._slice_spec = None
+            self._clear_slice_gl()
+            return
+        self._slice_spec = {
+            'payload': dict(payload),
+            'z_elevation_m': float(z_elevation_m),
+            'opacity': float(np.clip(float(opacity), 0.05, 1.0)),
+        }
+        self._render_horizontal_slice()
+
+    def set_slice_visible(self, visible: bool) -> None:
+        self._slice_visible = bool(visible)
+        self._render_horizontal_slice()
+
+    def clear_horizontal_slice(self) -> None:
+        self._slice_spec = None
+        self._clear_slice_gl()
+
+    def _clear_fences_gl(self) -> None:
+        if self._gl_view is not None:
+            for item in self._fence_items:
+                self._gl_view.removeItem(item)
+        self._fence_items = []
+
+    def _clear_slice_gl(self) -> None:
+        if self._gl_view is not None and self._slice_item is not None:
+            self._gl_view.removeItem(self._slice_item)
+        self._slice_item = None
+
+    def _render_fences(self) -> None:
+        """沿每条测线轨迹向下构建 B-Scan 三维栅栏曲面。"""
+        self._clear_fences_gl()
+        if not self._fence_visible or not self._fence_specs or not self._track_data:
+            return
+        if self._gl_view is None or self._origin is None:
+            return
+        gl, _ = _gl_state()
+        if gl is None:
+            return
+        origin = self._origin
+        for line_id, _color, xyz in self._track_data:
+            spec = self._fence_specs.get(line_id)
+            if not spec:
+                continue
+            built = build_bscan_fence_mesh(
+                xyz,
+                spec['matrix'],
+                float(spec.get('depth_m', 5.0)),
+                origin=origin,
+                exag=self._exag,
+                opacity=self._fence_opacity,
+                vmax=spec.get('vmax'),
+            )
+            if built is None:
+                continue
+            vertices, faces, colors = built
+            mesh = gl.GLMeshItem(
+                vertexes=vertices,
+                faces=faces,
+                vertexColors=colors,
+                smooth=False,
+                drawEdges=False,
+                glOptions='translucent',
+            )
+            self._gl_view.addItem(mesh)
+            self._fence_items.append(mesh)
+
+    def _render_horizontal_slice(self) -> None:
+        """在三维空间中渲染水平 C-Scan 切片面。"""
+        self._clear_slice_gl()
+        if not self._slice_visible or self._slice_spec is None:
+            return
+        if self._gl_view is None or self._origin is None:
+            return
+        gl, _ = _gl_state()
+        if gl is None:
+            return
+        epsg = self._terrain_src[0] if self._terrain_src is not None else None
+        built = build_horizontal_slice_mesh(
+            self._slice_spec['payload'],
+            self._slice_spec['z_elevation_m'],
+            origin=self._origin,
+            exag=self._exag,
+            opacity=self._slice_spec['opacity'],
+            epsg=epsg,
+        )
+        if built is None:
+            return
+        vertices, faces, colors = built
+        mesh = gl.GLMeshItem(
+            vertexes=vertices,
+            faces=faces,
+            vertexColors=colors,
+            smooth=False,
+            drawEdges=False,
+            glOptions='translucent',
+        )
+        self._gl_view.addItem(mesh)
+        self._slice_item = mesh
+
     def _rebuild_scene(self) -> None:
         if self._track_data:
             self._render_lines()
+            self._render_fences()
+        if self._slice_spec is not None:
+            self._render_horizontal_slice()
         if self._terrain_payload is not None:
             self._render_terrain()
 
@@ -949,15 +1287,36 @@ class Trajectory3DView(QWidget):
                     if valid.any():
                         colors[..., :3][valid] = np.clip(
                             img[valid], 0.0, 255.0).astype(np.uint8)
+            # 轻量方向山体阴影调制：增强地形微起伏立体感而不压暗影像
+            dx_m = float(np.median(np.abs(np.diff(x)))) if len(x) >= 2 else 1.0
+            dy_m = float(np.median(np.abs(np.diff(y)))) if len(y) >= 2 else 1.0
+            shade = _compute_hillshade(z_disp, dx_m, dy_m)
+            light = (0.78 + 0.30 * shade)[..., None]
+            colors[..., :3] = np.clip(
+                colors[..., :3].astype(np.float32) * light, 0.0, 255.0
+            ).astype(np.uint8)
             self._clear_terrain()
             _register_terrain_shader()
             # z/colors 转置为 (len(x), len(y))：pyqtgraph 期望 x 为第一维
-            item = gl.GLSurfacePlotItem(
-                x=x, y=y,
-                z=np.ascontiguousarray(z_disp.T),
-                colors=np.ascontiguousarray(
-                    colors.transpose(1, 0, 2), np.uint8),
-                shader=_TERRAIN_SHADER, smooth=True)
+            z_mesh = np.ascontiguousarray(z_disp.T)
+            fallback_colors = np.ascontiguousarray(colors.transpose(1, 0, 2), np.uint8)
+            image_atlas = payload.get('image_atlas') if self._imagery_on else None
+            image_uv = payload.get('image_uv')
+            item = None
+            if image_atlas is not None and image_uv is not None:
+                try:
+                    from ui.widgets.textured_surface import make_textured_surface
+                    item = make_textured_surface(
+                        gl=gl, x=x, y=y, z=z_mesh,
+                        uv=np.ascontiguousarray(image_uv.transpose(1, 0, 2)),
+                        image=image_atlas, light=np.ascontiguousarray(light[..., 0].T),
+                        fallback_colors=fallback_colors, fallback_shader=_TERRAIN_SHADER)
+                except Exception as exc:
+                    _LOGGER.warning('影像纹理初始化失败，保留逐顶点着色: %s', exc)
+            if item is None:
+                item = gl.GLSurfacePlotItem(
+                    x=x, y=y, z=z_mesh, colors=fallback_colors,
+                    shader=_TERRAIN_SHADER, smooth=True)
             self._gl_view.addItem(item)
             self._terrain_item = item
             self._grid.setVisible(False)   # 地形就位后隐藏平面网格
@@ -966,10 +1325,10 @@ class Trajectory3DView(QWidget):
 
     # ------------------------------------------------------------ 主题
     def apply_theme(self, dark: bool) -> None:
-        """深色黑底 / 浅色白底；GL 未建时缓存语义值，惰性创建时应用。"""
+        """深浅主题使用低干扰中性色底；GL 未建时缓存语义值。"""
         self._theme_dark = bool(dark)
         if self._gl_view is not None:
-            self._gl_view.setBackgroundColor('k' if dark else 'w')
+            self._gl_view.setBackgroundColor('#202833' if dark else '#e8edf2')
 
 
-__all__ = ['Trajectory3DView']
+__all__ = ['Trajectory3DView', 'build_bscan_fence_mesh', 'build_horizontal_slice_mesh']

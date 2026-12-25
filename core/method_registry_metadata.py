@@ -269,16 +269,23 @@ METHOD_METADATA = {
         "maturity": "stable",
         "visibility": "public",
         "display_name": "时间-深度转换",
-        "description": "按传播速度或介电常数将双程时间轴转换为估计深度轴，不等同于偏移成像。 检索别名：时深转换 time-to-depth。",
+        "description": "支持常速、1D 分层速度模型与 2D 横向变速模型（velocity_model）将双程时间轴转换为估计深度轴，不等同于偏移成像。 检索别名：时深转换 速度模型 time-to-depth velocity model。",
+    },
+    "topography_correction": {
+        "category": "depth_conversion",
+        "maturity": "stable",
+        "visibility": "public",
+        "display_name": "地形静校正（高程归位）",
+        "description": "依据逐道地表高程（ground_elevation_m 或 elevation_m）对每道做纵向静态平移，将剖面归位至统一高程轴，不执行偏移成像。 检索别名：地形校正 高程校正 静校正 topography static elevation correction。",
     },
     "sec_gain": {
         "category": "gain",
         "maturity": "stable",
         "visibility": "public",
-        "display_name": "时间幂函数增益",
+        "display_name": "SEC 增益（幂函数 / 物理扩散衰减）",
         "description": (
-            "以归一化时间的幂函数在起始和终止增益之间构造振幅倍率。旧名 SEC 增益；当前实现未包含标准 SEC 的扩散与指数损耗联合补偿。 旧名称：SEC 增益。 检索别名：SEC power time "
-            "gain。"
+            "支持传统时间幂函数模式（power_ramp）与标准物理 SEC 模式（physical，球面扩散与指数衰减联合补偿并带晚时上限钳位）。 旧名称：时间幂函数增益 SEC 增益。 检索别名：SEC power time "
+            "spreading exponential gain。"
         ),
     },
     "sliding_avg": {
@@ -356,6 +363,7 @@ PREFERRED_METHOD_ORDER = [
     "mixed_phase_deconvolution",
     "rtm_migration",
     "time_to_depth",
+    "topography_correction",
 ]
 
 METHOD_TAGS = {
@@ -392,6 +400,7 @@ METHOD_TAGS = {
     "motion_compensation_v2": "推荐",
     "mixed_phase_deconvolution": "实验",
     "inverse_q": "实验",
+    "topography_correction": "推荐",
 }
 
 METHOD_CATEGORY_LABELS = {
