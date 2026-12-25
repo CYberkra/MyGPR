@@ -623,6 +623,29 @@ class TestCScanUi:
         spatial._on_line_check_changed(None)
         assert seen == [True]
 
+    def test_parameter_controls_are_wired_and_schedule_refresh(
+            self, spatial, qapp) -> None:
+        spatial._switch_view('cscan')
+        _settle(qapp, 0.15)
+        spatial._checked_tracks = lambda: [SimpleNamespace(line_id='L01')]
+        spatial._configure_cscan_depth_slider(20.0, 2.0)
+        for spin in (spatial._cscan_cell_spin, spatial._cscan_height_spin,
+                     spatial._cscan_eps_spin, spatial._cscan_thickness_spin):
+            assert spin.receivers(spin.valueChanged) >= 1
+        for spin, value in ((spatial._cscan_eps_spin, 7.5),
+                            (spatial._cscan_height_spin, 8.0),
+                            (spatial._cscan_cell_spin, 0.5),
+                            (spatial._cscan_thickness_spin, 0.5)):
+            spatial._cscan_depth_timer.stop()
+            spin.setValue(value)
+            assert spatial._cscan_depth_timer.isActive(), (
+                f'{spin} 改动后应安排 C 扫防抖刷新')
+        from qfluentwidgets import ComboBox
+
+        assert isinstance(spatial._cscan_metric_combo, ComboBox)
+        assert spatial._cscan_metric_combo.receivers(
+            spatial._cscan_metric_combo.currentIndexChanged) >= 1
+
     def test_spinboxes_use_fluent_style_with_visible_text_area(
             self, spatial, qapp) -> None:
         from qfluentwidgets import DoubleSpinBox, Slider

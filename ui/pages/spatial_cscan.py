@@ -122,6 +122,7 @@ class SpatialCScanMixin:
             parent, 0.05, 1000.0, 2, 0.25, 1.0, _CSCAN_VALUE_WIDTH)
         self._cscan_cell_spin.setSuffix(' m')
         self._cscan_cell_spin.setToolTip('每个网格单元的边长；多条平行测线成面时可调大')
+        self._cscan_cell_spin.valueChanged.connect(self._on_cscan_param_changed)
         line.addSpacing(constants.CARD_SPACING)
         line.addWidget(CaptionLabel('网格尺寸', parent))
         line.addWidget(self._cscan_cell_spin)
@@ -148,6 +149,7 @@ class SpatialCScanMixin:
         self._cscan_height_spin.setToolTip(
             '天线离地高度（m）：自动 = 优先读 gprMax .in 几何，读不到按贴地；\n'
             '填 >0 手工覆盖，用来扣除空气层双程时间')
+        self._cscan_height_spin.valueChanged.connect(self._on_cscan_param_changed)
         line.addSpacing(constants.CARD_SPACING)
         line.addWidget(CaptionLabel('离地', parent))
         line.addWidget(self._cscan_height_spin)
@@ -159,6 +161,7 @@ class SpatialCScanMixin:
             '地下层相对介电常数（空气固定 εr=1）：\n'
             '自动 = 优先 .in 地下介质 εr，其次数据集设置，最后默认 9；\n'
             '填值 = 手工覆盖全部所选测线')
+        self._cscan_eps_spin.valueChanged.connect(self._on_cscan_param_changed)
         line.addSpacing(constants.CARD_SPACING)
         line.addWidget(CaptionLabel('地下 εr', parent))
         line.addWidget(self._cscan_eps_spin)
@@ -285,18 +288,29 @@ class SpatialCScanMixin:
         if self._cscan_row_widget.isVisible() and self._checked_tracks():
             self._request_cscan_preview()
 
+    def _schedule_cscan_preview(self) -> None:
+        """C 扫段内有勾选测线时，合并短时间内的参数改动后刷新。"""
+        if self._cscan_row_widget.isVisible() and self._checked_tracks():
+            self._cscan_depth_timer.start()
+
+    def _on_cscan_param_changed(self, _value: float) -> None:
+        """网格尺寸、离地高度或 εr 改动后防抖刷新。"""
+        if not self._cscan_syncing_params:
+            self._schedule_cscan_preview()
+
     def _on_cscan_metric_changed(self, _index: int) -> None:
         """切换幅值指标后，在 C 扫段内直接按新指标刷新预览。"""
         if self._cscan_row_widget.isVisible() and self._checked_tracks():
             self._request_cscan_preview()
 
     def _mark_cscan_depth_edited(self, _value: float) -> None:
-        """半厚改动后重算滑条可用范围；程序回写结果时不触发。"""
+        """半厚改动后重算滑条范围并防抖刷新；程序回写结果时不触发。"""
         if self._cscan_syncing_params:
             return
         self._cscan_auto_depth_pending = False
         if self._cscan_depth_limit_m > 0.0:
             self._configure_cscan_depth_slider(self._cscan_depth_limit_m)
+        self._schedule_cscan_preview()
 
     def _cscan_metric(self) -> str:
         data = self._cscan_metric_combo.currentData()
