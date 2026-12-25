@@ -938,12 +938,12 @@ def _load_vendor_dataset_for_import(
 ) -> GPRDataSet:
     """Load a native-subset vendor binary GPR file into a normalized GPRDataSet."""
     from core.chunked_gpr_io import check_cancel, emit_progress
-    from core.gpr_io import load_gpr_file
+    from core.gpr_io import auto_load_data
 
     check_cancel(cancel_requested)
     size = max(src.stat().st_size, 1)
     emit_progress(progress_callback, "read_vendor", 0, size)
-    payload = load_gpr_file(str(src))
+    payload = auto_load_data(str(src))
     check_cancel(cancel_requested)
     raw = np.asarray(payload["data"], dtype=np.float32)
     if raw.ndim != 2 or min(raw.shape) <= 0:

@@ -61,7 +61,7 @@ def test_physical_sec_respects_start_time_and_clamps_extreme_attenuation():
     # Late-time gain must be clamped at max_gain=50.0 without overflow
     assert float(np.max(out)) <= 50.0 + 1e-4
     assert meta["clamped_fraction"] > 0.0
-    assert any(w.get("code") == "sec_gain_clamped" for w in meta.get("warnings", []))
+    assert any(w.get("code") == "sec_gain_clamped" for w in meta.get("runtime_warnings", []))
 
 
 def test_compensating_gain_and_agc_stay_finite_under_extreme_inputs():

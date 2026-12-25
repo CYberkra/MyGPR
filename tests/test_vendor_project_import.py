@@ -14,7 +14,7 @@ from core.field_project_operations import (
     validate_import_source,
 )
 from core.gpr_vendor_readers import VENDOR_DIRECT_IMPORT_EXTENSIONS
-from core.recent_projects_store import RecentProjectsStore
+from core.field_project_operations import RecentProjectsStore
 from ui.file_drop import DATA_SUFFIXES
 
 

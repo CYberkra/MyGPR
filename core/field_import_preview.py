@@ -338,10 +338,10 @@ def _sfcw_postprocessing_preflight(src, suffix, size, dielectric_constant, progr
 
 def _vendor_preflight(src, suffix, spec, size, dielectric_constant, progress_callback):
     """Inspect a native-subset vendor binary GPR file via gpr_io."""
-    from core.gpr_io import load_gpr_file
+    from core.gpr_io import auto_load_data
     from core.gpr_vendor_readers import find_vendor_sidecars
 
-    payload = load_gpr_file(str(src))
+    payload = auto_load_data(str(src))
     matrix = np.asarray(payload["data"], dtype=np.float32)
     if matrix.ndim != 2 or min(matrix.shape) <= 0:
         raise ValueError(f"厂商 GPR 矩阵必须为非空二维数组，当前 shape={matrix.shape}")
