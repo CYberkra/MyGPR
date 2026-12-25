@@ -711,12 +711,11 @@ def _delete_project_local_path(src: Path, project_root: Path, deleted: list[str]
     """Delete a project-local file/directory if present and record its path."""
     if not src.exists():
         return
-    from core.permanent_delete import safe_rmtree, safe_unlink
     target = _ensure_within_project(src, project_root)
     if target.is_dir():
-        safe_rmtree(target)
+        shutil.rmtree(target)
     else:
-        safe_unlink(target)
+        target.unlink()
     deleted.append(target.as_posix())
 
 
