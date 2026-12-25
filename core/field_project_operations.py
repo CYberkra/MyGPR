@@ -509,7 +509,8 @@ def _rollback_failed_line_import(store: FieldProjectStore, line_id: str, previou
     """Restore project manifest and raw line directory after a failed formal import."""
     raw_dir = store.root / "raw" / line_id
     if raw_dir.exists():
-        shutil.rmtree(raw_dir)
+        from core.permanent_delete import safe_rmtree
+        safe_rmtree(raw_dir)
     if backup_dir is not None and backup_dir.exists():
         shutil.move(str(backup_dir), str(raw_dir))
     store.manifest.set_lines(previous_lines)
@@ -560,7 +561,8 @@ def import_line_data(
         if not line.gpr_dataset_path:
             raise FieldProjectOperationError(f"文件已复制但未生成可显示的 GPR 矩阵，请检查数据内容：{src.name}")
         if backup_dir is not None and backup_dir.exists():
-            shutil.rmtree(backup_dir)
+            from core.permanent_delete import safe_rmtree
+            safe_rmtree(backup_dir)
         return line
     except Exception:
         _rollback_failed_line_import(store, target_line_id, previous_lines, backup_dir)

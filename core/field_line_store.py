@@ -482,7 +482,8 @@ class FieldLineStoreMixin:
                     ),
                 )
                 if chunked_path.exists():
-                    shutil.rmtree(chunked_path)
+                    from core.permanent_delete import safe_rmtree
+                    safe_rmtree(chunked_path)
                 storage_mode = "npz"
         metadata = dataset.to_metadata()
         metadata["storage_mode"] = storage_mode
