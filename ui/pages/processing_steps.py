@@ -155,6 +155,17 @@ class ProcessingSteps:
             method_id, self._display_name(method_id), resolved)
         return True
 
+    def append_agent_steps(self, project_id: str, line_id: str, artifact_id: str, steps: list) -> bool:
+        """Append only to the matching, editable draft; never run processing."""
+        if (project_id != self._project_id or line_id != self._line_id
+                or artifact_id != self._input_artifact_id() or not self._can_edit_chain()
+                or not steps or any(method not in self._methods_by_id for method, _ in steps)):
+            return False
+        self._push_undo_snapshot()
+        for method_id, params in steps:
+            self._add_method_to_pipeline(method_id, dict(params or {}), record_undo=False)
+        return True
+
     def _on_step_selected(self, index: int) -> None:
         self._selected_step = index if self._pipeline_list.step_uid(index) else -1
         self._chain_strip.select_step(self._selected_step)

@@ -859,7 +859,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         open_ = bool(open_)
         self._agent_drawer_open = open_
         target_w = 360 if open_ else 0
-        use_anim = (animations_enabled() and remember) if animate is None else bool(animate)
+        use_anim = (animations_enabled() and self.isVisible()
+                    and (remember if animate is None else bool(animate)))
 
         btn = getattr(self, '_agent_btn', None)
         if btn is not None:
@@ -878,11 +879,11 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             return
 
         if open_:
-            start_w = drawer.width() if drawer.isVisible() else 0
+            start_w = drawer.width() if not drawer.isHidden() else 0
             drawer.setFixedWidth(start_w)
             drawer.setVisible(True)
         else:
-            start_w = drawer.width() if drawer.isVisible() else 0
+            start_w = drawer.width() if not drawer.isHidden() else 0
             if start_w <= 0:
                 drawer.setVisible(False)
                 return
@@ -896,7 +897,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             def _on_finished() -> None:
                 if not getattr(self, '_agent_drawer_open', False):
                     drawer.setVisible(False)
-                    drawer.setFixedWidth(360)
+                drawer.setFixedWidth(360)
 
             anim.finished.connect(_on_finished)
             self._agent_drawer_anim = anim
@@ -914,53 +915,24 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             self.switchTo(page)
         return page
 
-    def _check_agent_line_match(self, page, line_id: str) -> bool:
-        target = str(line_id or '').strip()
-        active = str(getattr(page, '_line_id', '') or '').strip()
-        if target and active and target != active:
-            self._infobar(
-                'warning', '测线不一致',
-                f'当前方案针对测线 {target}，处理页当前为 {active}，请先切换测线或重新生成方案。')
-            return False
-        return True
-
     def _apply_agent_step(self, line_id: str, method_id: str, params: dict) -> None:
-        page = self._ensure_processing_page()
-        adder = getattr(page, '_add_method_to_pipeline', None)
-        if not callable(adder):
-            return
-        if not self._check_agent_line_match(page, line_id):
-            return
-        if adder(method_id, dict(params or {})) is False:
-            self._infobar('warning', '无法加入处理链', '当前处理链已锁定或暂不可编辑。')
-            return
-        self._infobar('success', 'Agent 建议', f'已将 {method_id} 加入处理链（Ctrl+Z 可撤销）')
+        self._apply_agent_all_steps(line_id, [(method_id, params)])
 
     def _apply_agent_all_steps(self, line_id: str, steps: list) -> None:
         if not steps:
             return
+        drawer = getattr(self, '_agent_drawer', None)
+        plan = drawer.applicable_plan() if drawer is not None else None
+        if plan is None or plan.line_id != line_id:
+            self._infobar('warning', 'Agent 建议', '当前方案已失效，请重新生成。')
+            return
         page = self._ensure_processing_page()
-        adder = getattr(page, '_add_method_to_pipeline', None)
-        if not callable(adder):
+        apply = getattr(page, 'append_agent_steps', None)
+        if not callable(apply) or not apply(plan.project_id, plan.line_id, plan.artifact_id, steps):
+            self._infobar('warning', 'Agent 建议', '请切换到方案对应且可编辑的测线和数据源后再加入。')
             return
-        if not self._check_agent_line_match(page, line_id):
-            return
-        locked = getattr(page, '_draft_locked', None)
-        if callable(locked) and locked():
-            self._infobar('warning', '无法加入处理链', '当前处理链已锁定或暂不可编辑。')
-            return
-        checkpoint = getattr(page, '_push_undo_snapshot', None)
-        if callable(checkpoint):
-            checkpoint()
-        added = 0
-        for method_id, params in steps:
-            result = adder(method_id, dict(params or {}), record_undo=False)
-            if result is not False:
-                added += 1
-        if added == 0:
-            self._infobar('warning', '无法加入处理链', '当前处理链已锁定或暂不可编辑。')
-            return
-        self._infobar('success', 'Agent 建议', f'已将 {added} 个步骤加入处理链（Ctrl+Z 可撤销）')
+        drawer.confirm_apply()
+        self._infobar('success', 'Agent 建议', f'已将 {len(steps)} 个步骤加入处理链')
 
     def _undo_processing_step(self) -> None:
         from PyQt6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit

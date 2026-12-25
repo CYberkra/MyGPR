@@ -1,4 +1,4 @@
-# MyGPR v0.13.0 — UAV-GPR 基覆界面勘探工作台
+# MyGPR v0.14.1 — UAV-GPR 基覆界面勘探工作台
 
 ## 项目概述
 
@@ -6,7 +6,7 @@ MyGPR 是面向 GPR / UAV-GPR 野外勘探项目的桌面软件，PyQt6 + qfluen
 在 [CDUT-UavGPR 总平台](https://github.com/MuseLinn/CDUT-UavGPR-Controller) 中承担处理、成像解释与成果交付；主仓库负责硬件采集、传感器与机载/地面通信。接口或统一发行变更先查 [平台对接说明](docs/developer/CDUT_PLATFORM_INTEGRATION.md)。
 流程：项目建档 → 测线导入与预检 → 雷达/RTK/IMU 同步 → 测线处理 → 界面标注 → 空间成果 → 成果报告。
 
-主界面六个顶层页签（顶部横排 SlimSegment 分段）：`项目 / Agent / 处理 / 解释 / 空间信息 / 设置`。Agent 页当前显示 Kimi Code 订阅连接状态；供应商登录在设置页的 Agent 分类中，任务记录仍在底部输出面板的“任务”页签中。首页启动内容并入项目工作区；旧 `homeInterface` 路由兼容。
+主界面五个顶层页签（顶部横排 SlimSegment 分段）：`项目 / 处理 / 解释 / 空间信息 / 设置`。Agent 位于全局右侧副驾驶抽屉，显示 Kimi Code 连接和处理方案；供应商登录在设置页的 Agent 分类中，任务记录仍在底部输出面板的“任务”页签中。首页启动内容并入项目工作区；旧 `homeInterface` 路由兼容。
 
 页面骨架统一约定（布局统一轮）：页内不再放大标题（页签条已标明当前页）；侧栏一律
 `CollapsiblePanel + make_scroll_column`，宽度两档 `SIDE_TOOL_WIDTH=320` / `SIDE_FORM_WIDTH=360`；

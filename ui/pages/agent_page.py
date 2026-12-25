@@ -89,7 +89,14 @@ class _StepCard(QFrame):
         self.apply_theme(dark)
 
     def _on_apply_clicked(self) -> None:
+        self.reset_apply_feedback()
         self.apply_requested.emit(self.method_id, dict(self.parameters))
+
+    def reset_apply_feedback(self) -> None:
+        self._apply_reset_timer.stop()
+        self._apply_button.setText("加入")
+
+    def show_applied(self) -> None:
         self._apply_button.setText("✓ 已加入")
         self._apply_reset_timer.start(1200)
 
@@ -125,8 +132,10 @@ class AgentPage(QWidget):
         self._connected = False
         self._busy = False
         self._plan = None
+        self._plan_stale = True
         self._dark = isDarkTheme()
         self._step_cards: list[_StepCard] = []
+        self._pending_apply: _StepCard | bool | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 10, 10)
@@ -272,6 +281,9 @@ class AgentPage(QWidget):
         self._apply_all_btn.setObjectName("agentApplyAllBtn")
         self._apply_all_btn.setFixedHeight(24)
         self._apply_all_btn.setToolTip("将全部建议步骤按顺序加入当前处理链")
+        self._apply_all_reset_timer = QTimer(self)
+        self._apply_all_reset_timer.setSingleShot(True)
+        self._apply_all_reset_timer.timeout.connect(self._reset_apply_all_feedback)
         steps_header.addWidget(self._apply_all_btn)
         layout.addLayout(steps_header)
         self._steps_box = QWidget(panel)
@@ -435,6 +447,7 @@ class AgentPage(QWidget):
 
     def _input_changed(self, _index: int | None = None) -> None:
         if self._plan is not None:
+            self._plan_stale = True
             self._state.setText("输入或需求已变化；当前展示的是旧方案，请重新生成。")
         self._sync_enabled()
 
@@ -459,9 +472,19 @@ class AgentPage(QWidget):
             not self._busy and self._connected and has_input
             and bool(self._requirement.toPlainText().strip()))
         self._cancel_button.setVisible(self._busy)
+        enabled = self.applicable_plan() is not None
+        self._apply_all_btn.setEnabled(enabled)
+        for card in self._step_cards:
+            card._apply_button.setEnabled(enabled)
+            if not enabled:
+                card.reset_apply_feedback()
+        if not enabled:
+            self._reset_apply_all_feedback()
 
     def set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
+        if busy:
+            self._plan_stale = True
         self._sync_enabled()
         if not busy:
             return
@@ -479,6 +502,7 @@ class AgentPage(QWidget):
             return
         self._reset_apply_all_button()
         self._plan = plan
+        self._plan_stale = False
         self._sync_result_visibility()
         self._result_scroll.verticalScrollBar().setValue(0)
         self._plan_summary.setText(plan.summary or "模型未提供额外概述。")
@@ -494,26 +518,56 @@ class AgentPage(QWidget):
         warnings = dict.fromkeys(
             [*plan.data_summary.values.get("local_warnings", ()), *plan.warnings])
         self._warnings.setPlainText("\n".join(f"• {item}" for item in warnings) or "无额外警告。")
+        self._sync_enabled()
         self._state.setText(
             "方案已生成并通过本地校验；尚未执行。" if plan.steps else
             "未形成处理步骤；请查看警告后补充处理目标。")
 
+    def applicable_plan(self):
+        """Only the current, validated proposal is allowed to edit a draft."""
+        plan = self._plan
+        if (plan is None or self._plan_stale or self._busy or not plan.steps
+                or (plan.project_id, plan.line_id, plan.artifact_id) != self.selection()):
+            return None
+        return plan
+
     def _emit_apply_step(self, method_id: str, parameters: dict) -> None:
-        self.apply_step_requested.emit(self.selection()[1], method_id, dict(parameters))
+        plan = self.applicable_plan()
+        if plan is None:
+            return
+        card = self.sender()
+        self._pending_apply = card if isinstance(card, _StepCard) else None
+        try:
+            self.apply_step_requested.emit(plan.line_id, method_id, dict(parameters))
+        finally:
+            self._pending_apply = None
 
     def _emit_apply_all(self) -> None:
-        if self._plan is None or not self._plan.steps:
+        self._reset_apply_all_feedback()
+        plan = self.applicable_plan()
+        if plan is None:
             return
-        steps = [(step.method_id, dict(step.parameters)) for step in self._plan.steps]
-        self.apply_all_requested.emit(self.selection()[1], steps)
-        self._apply_all_btn.setText("✓ 已全部加入")
-        timer = getattr(self, "_apply_all_reset_timer", None)
-        if timer is None:
-            timer = QTimer(self)
-            timer.setSingleShot(True)
-            timer.timeout.connect(lambda: self._apply_all_btn.setText("全部加入处理链"))
-            self._apply_all_reset_timer = timer
-        timer.start(1200)
+        steps = [(step.method_id, dict(step.parameters)) for step in plan.steps]
+        self._pending_apply = True
+        try:
+            self.apply_all_requested.emit(plan.line_id, steps)
+        finally:
+            self._pending_apply = None
+
+    def _reset_apply_all_feedback(self) -> None:
+        self._apply_all_reset_timer.stop()
+        self._apply_all_btn.setText("全部加入处理链")
+
+    def confirm_apply(self) -> None:
+        """Acknowledge only after the main window accepts the editable draft."""
+        if self.applicable_plan() is None:
+            return
+        pending = self._pending_apply
+        if isinstance(pending, _StepCard) and pending in self._step_cards:
+            pending.show_applied()
+        elif pending is True:
+            self._apply_all_btn.setText("✓ 已全部加入")
+            self._apply_all_reset_timer.start(1200)
 
     def set_error(self, message: str) -> None:
         self._state.setText(f"生成失败：{message}")
@@ -533,6 +587,7 @@ class AgentPage(QWidget):
         self._apply_all_btn.setText("全部加入处理链")
 
     def _clear_step_cards(self) -> None:
+        self._reset_apply_all_feedback()
         for card in self._step_cards:
             timer = getattr(card, "_apply_reset_timer", None)
             if timer is not None:
@@ -551,6 +606,7 @@ class AgentPage(QWidget):
     def _clear_result(self, message: str) -> None:
         self._reset_apply_all_button()
         self._plan = None
+        self._plan_stale = True
         self._sync_result_visibility()
         self._clear_metrics()
         self._clear_step_cards()
