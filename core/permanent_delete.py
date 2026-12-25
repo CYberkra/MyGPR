@@ -19,6 +19,10 @@ _DELETE_RETRY_DELAYS_S = (0.05, 0.15, 0.35)
 
 
 def _make_writable(path: Path | str) -> None:
+    # Windows read-only attributes are not POSIX permission bits.
+    # Never change parent or link permissions during cleanup.
+    if os.name != "nt" or is_link_or_reparse_point(Path(path)):
+        return
     try:
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
     except OSError:
@@ -26,8 +30,6 @@ def _make_writable(path: Path | str) -> None:
 
 
 def _is_retryable_fs_error(exc: BaseException) -> bool:
-    if isinstance(exc, PermissionError):
-        return True
     winerror = getattr(exc, "winerror", None)
     return isinstance(exc, OSError) and winerror in _WINDOWS_RETRYABLE_WINERRORS
 
@@ -47,18 +49,15 @@ def _run_with_windows_retry(action: Callable[[], None], target: Path) -> None:
             if not _is_retryable_fs_error(exc):
                 raise
             _make_writable(target)
-            if target.parent.exists():
-                _make_writable(target.parent)
             last_exc = exc
     if last_exc is not None:
         raise last_exc
 
 
 def _rmtree_onerror(func, path_str, _exc_info) -> None:
+    if not _is_retryable_fs_error(_exc_info[1]):
+        raise _exc_info[1]
     _make_writable(path_str)
-    parent = os.path.dirname(path_str)
-    if parent:
-        _make_writable(parent)
     gc.collect()
     func(path_str)
 

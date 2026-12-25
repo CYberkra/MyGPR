@@ -33,7 +33,9 @@ def test_remove_owned_path_retries_transient_permission_error(tmp_path: Path):
     def flaky_unlink(self, *args, **kwargs):
         attempts["count"] += 1
         if attempts["count"] == 1:
-            raise PermissionError(13, "Access is denied", str(self))
+            exc = PermissionError(13, "Access is denied", str(self))
+            exc.winerror = 32  # simulate a Windows sharing violation on either CI platform
+            raise exc
         return real_unlink(self, *args, **kwargs)
 
     with patch.object(Path, "unlink", flaky_unlink):
