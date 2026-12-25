@@ -729,6 +729,17 @@ def load_gpr_dataset(
             if is_processing_result(h5):
                 return load_processing_result(h5, source=src, line_id=line_id)
 
+            from core.sfcw_postprocessing_hdf5 import (
+                inspect_sfcw_postprocessing_hdf5,
+                load_sfcw_postprocessing_hdf5,
+            )
+            sfcw = inspect_sfcw_postprocessing_hdf5(h5)
+            if sfcw is not None:
+                return load_sfcw_postprocessing_hdf5(
+                    h5, sfcw, source=src, line_id=line_id,
+                    dielectric_constant=dielectric_constant, length_m=length_m,
+                )
+
             simulation = inspect_gprmax_hdf5(h5)
             if simulation is not None:
                 return load_gprmax_hdf5(
@@ -770,11 +781,23 @@ def _load_hdf5_variant(h5, src, *, line_id, matrix_path, length_m, dielectric_co
     from core.acquisition_hdf5 import inspect_acquisition_hdf5, load_acquisition_hdf5
     from core.gprmax_hdf5 import inspect_gprmax_hdf5, load_gprmax_hdf5
     from core.processing_result_hdf5 import is_processing_result, load_processing_result
+    from core.sfcw_postprocessing_hdf5 import (
+        inspect_sfcw_postprocessing_hdf5,
+        load_sfcw_postprocessing_hdf5,
+    )
 
     if is_processing_result(h5):
         return load_processing_result(
             h5, source=src, line_id=line_id, output_npy=matrix_path,
             cancel_requested=cancel_requested, progress_callback=progress_callback)
+    sfcw = inspect_sfcw_postprocessing_hdf5(h5)
+    if sfcw is not None:
+        return load_sfcw_postprocessing_hdf5(
+            h5, sfcw, source=src, line_id=line_id,
+            dielectric_constant=dielectric_constant, length_m=length_m,
+            output_npy=matrix_path, cancel_requested=cancel_requested,
+            progress_callback=progress_callback,
+        )
     simulation = inspect_gprmax_hdf5(h5)
     if simulation is not None:
         return load_gprmax_hdf5(
@@ -868,6 +891,18 @@ def load_gpr_dataset_for_import(
         matrix = load_hdf5_for_import(src, matrix_path, cancel_requested=cancel_requested, progress_callback=progress_callback)
         fmt = "hdf5-matrix-chunked"
     else:
+        from core.gpr_vendor_readers import VENDOR_DIRECT_IMPORT_EXTENSIONS
+
+        if suffix in VENDOR_DIRECT_IMPORT_EXTENSIONS:
+            return _load_vendor_dataset_for_import(
+                src,
+                line_id=line_id,
+                matrix_path=matrix_path,
+                length_m=length_m,
+                dielectric_constant=dielectric_constant,
+                cancel_requested=cancel_requested,
+                progress_callback=progress_callback,
+            )
         raise ValueError(f"Unsupported GPR data format: {src.suffix}")
     # Matrix-only formats carry no physical calibration.  The numerical
     # fallback axes are useful internally but must not be presented as data.
@@ -878,6 +913,94 @@ def load_gpr_dataset_for_import(
         source_path=str(src), format_name=fmt, metadata=metadata,
     )
     return ds
+
+
+def _json_safe_header(header: dict[str, Any]) -> dict[str, Any]:
+    """Keep scalar/string metadata from vendor headers for JSON persistence."""
+    safe: dict[str, Any] = {}
+    for key, value in header.items():
+        if isinstance(value, (str, bool, int, float)) or value is None:
+            safe[str(key)] = value
+        elif isinstance(value, Path):
+            safe[str(key)] = str(value)
+    return safe
+
+
+def _load_vendor_dataset_for_import(
+    src: Path,
+    *,
+    line_id: str,
+    matrix_path: Path,
+    length_m: float | None,
+    dielectric_constant: float,
+    cancel_requested=None,
+    progress_callback=None,
+) -> GPRDataSet:
+    """Load a native-subset vendor binary GPR file into a normalized GPRDataSet."""
+    from core.chunked_gpr_io import check_cancel, emit_progress
+    from core.gpr_io import load_gpr_file
+
+    check_cancel(cancel_requested)
+    size = max(src.stat().st_size, 1)
+    emit_progress(progress_callback, "read_vendor", 0, size)
+    payload = load_gpr_file(str(src))
+    check_cancel(cancel_requested)
+    raw = np.asarray(payload["data"], dtype=np.float32)
+    if raw.ndim != 2 or min(raw.shape) <= 0:
+        raise ValueError(f"厂商 GPR 数据必须为非空二维矩阵，当前 shape={raw.shape}")
+    if raw.nbytes >= 64 * 1024 * 1024:
+        mm = np.lib.format.open_memmap(matrix_path, mode="w+", dtype=np.float32, shape=raw.shape)
+        for start_row in range(0, raw.shape[0], 256):
+            check_cancel(cancel_requested)
+            end_row = min(raw.shape[0], start_row + 256)
+            mm[start_row:end_row] = raw[start_row:end_row]
+        mm.flush()
+        matrix: np.ndarray = mm
+    else:
+        matrix = np.ascontiguousarray(raw, dtype=np.float32)
+    emit_progress(progress_callback, "read_vendor", size, size)
+
+    header = dict(payload.get("header_info") or {})
+    total_time_ns = float(header.get("total_time_ns") or 0.0)
+    trace_interval_m = float(header.get("trace_interval_m") or 0.0)
+    sample_count, trace_count = int(matrix.shape[0]), int(matrix.shape[1])
+
+    resolved_time_window = total_time_ns if np.isfinite(total_time_ns) and total_time_ns > 0 else None
+    if np.isfinite(trace_interval_m) and trace_interval_m > 0:
+        resolved_length_m: float | None = float(trace_interval_m * max(trace_count - 1, 1)) if trace_count > 1 else 0.0
+        distance_axis_status = "known"
+    elif length_m is not None and float(length_m) > 0:
+        resolved_length_m = float(length_m)
+        distance_axis_status = "provided_length"
+    else:
+        resolved_length_m = None
+        distance_axis_status = "unknown"
+
+    time_axis_status = "known" if resolved_time_window is not None else "unknown"
+    fmt = str(payload.get("format") or f"vendor-{src.suffix.lstrip('.').lower()}")
+    metadata: dict[str, Any] = {
+        "source_name": src.name,
+        "staging_matrix_path": str(matrix_path),
+        "time_axis_status": time_axis_status,
+        "distance_axis_status": distance_axis_status,
+        "physical_axes_source": "vendor_header" if (time_axis_status == "known" or distance_axis_status == "known") else "unknown",
+        "vendor_header": _json_safe_header(header),
+    }
+    if resolved_time_window is not None:
+        metadata["time_step_s"] = resolved_time_window * 1e-9 / max(sample_count - 1, 1)
+    if np.isfinite(trace_interval_m) and trace_interval_m > 0:
+        metadata["trace_interval_m"] = trace_interval_m
+
+    return GPRDataSet.from_matrix(
+        line_id,
+        matrix,
+        length_m=resolved_length_m,
+        time_window_ns=resolved_time_window,
+        dielectric_constant=dielectric_constant,
+        source_path=str(src),
+        format_name=fmt,
+        metadata=metadata,
+    )
 
 
 def apply_time_window_override(dataset: GPRDataSet, window_ns: float) -> None:

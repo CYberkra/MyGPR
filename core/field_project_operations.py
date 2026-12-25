@@ -26,6 +26,7 @@ import logging
 from core.field_project_models import FieldProjectManifest, local_now, validate_line_id
 from core.field_project_store import FieldLineRecord, FieldProjectStore
 from core.gpr_format_registry import get_format_spec, supported_file_dialog_filter
+from core.gpr_vendor_readers import VENDOR_DIRECT_IMPORT_EXTENSIONS
 from core.field_import_preview import build_import_preflight, ImportPreflightResult
 from core.source_file_registry import (
     load_source_registry,
@@ -49,7 +50,7 @@ from core.field_project_source_ops import (
 )
 from core.project_root_guard import validate_project_root_marker
 
-DIRECT_READABLE_EXTENSIONS = {".csv", ".txt", ".npy", ".npz", ".h5", ".hdf5"}
+DIRECT_READABLE_EXTENSIONS = {".csv", ".txt", ".npy", ".npz", ".h5", ".hdf5"} | set(VENDOR_DIRECT_IMPORT_EXTENSIONS)
 PROJECT_MANIFEST_NAME = FieldProjectStore.MANIFEST_NAME
 RECENT_PROJECTS_SCHEMA = "mygpr.recent_projects.v1"
 

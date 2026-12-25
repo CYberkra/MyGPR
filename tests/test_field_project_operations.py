@@ -47,9 +47,9 @@ def test_import_line_data_creates_normalized_dataset(tmp_path: Path) -> None:
 
 
 def test_validate_import_source_rejects_recognized_but_unreadable_vendor_format(tmp_path: Path) -> None:
-    dzt = tmp_path / "profile.dzt"
-    dzt.write_bytes(b"not a readable demo file")
+    gprmax_out = tmp_path / "profile.out"
+    gprmax_out.write_bytes(b"not a readable demo file")
 
     with pytest.raises(FieldProjectOperationError) as excinfo:
-        validate_import_source(dzt)
+        validate_import_source(gprmax_out)
     assert "尚未直接解码" in str(excinfo.value)

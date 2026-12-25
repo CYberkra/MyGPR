@@ -23,13 +23,13 @@ def test_import_preflight_accepts_npy_matrix(tmp_path: Path) -> None:
 
 
 def test_import_preflight_explains_recognized_vendor_format(tmp_path: Path) -> None:
-    source = tmp_path / "profile.dzt"
-    source.write_bytes(b"not a real dzt")
+    source = tmp_path / "profile.out"
+    source.write_bytes(b"not a real gprmax out")
 
     preview = preview_import_source(source, line_id="L01")
 
     assert preview.can_import is False
-    assert "GSSI DZT" in preview.format_name
+    assert "gprMax" in preview.format_name
     assert "尚未直接解码" in preview.message
     assert preview.suggestions
 
