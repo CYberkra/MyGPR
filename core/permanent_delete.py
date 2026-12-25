@@ -44,7 +44,13 @@ def _run_with_windows_retry(action: Callable[[], None], target: Path) -> None:
             action()
             return
         except FileNotFoundError:
-            return
+            # A recursive removal can report a vanished descendant while the
+            # requested root still exists. Only absence of the root is success.
+            try:
+                target.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                return
+            raise
         except BaseException as exc:
             if not _is_retryable_fs_error(exc):
                 raise

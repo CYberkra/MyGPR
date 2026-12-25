@@ -3,6 +3,7 @@
 """Regression tests for Windows read-only/locked file deletion and unavailable project cleanup."""
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -99,3 +100,33 @@ def test_corrupt_protected_originals_manifest_fails_closed(tmp_path: Path):
         with pytest.raises(ValueError):
             permanent_delete.protected_source_paths(tmp_path)
     assert source.is_file()
+
+
+def test_missing_descendant_does_not_complete_parent_deletion(tmp_path: Path):
+    target = tmp_path / "managed"
+    target.mkdir()
+    sibling = target / "remaining.txt"
+    sibling.write_text("keep until retry", encoding="utf-8")
+    finalized = []
+    missing_child = target / "vanished.txt"
+    error = FileNotFoundError(2, "No such file", str(missing_child))
+    with patch("core.source_file_registry.load_source_registry", return_value=()):
+        with patch.object(permanent_delete.shutil, "rmtree", side_effect=error):
+            with pytest.raises(permanent_delete.FieldProjectOperationError):
+                permanent_delete.permanently_delete_paths(
+                    tmp_path, [target], key="descendant",
+                    finalize=lambda: finalized.append(True),
+                )
+    journal = tmp_path / ".delete_operations" / "descendant.json"
+    state = json.loads(journal.read_text(encoding="utf-8"))
+    assert state["state"] == "incomplete"
+    assert state["completed"] == []
+    assert finalized == []
+    assert sibling.is_file()
+
+
+def test_missing_requested_root_is_idempotent(tmp_path: Path):
+    target = tmp_path / "absent"
+    with patch.object(permanent_delete.shutil, "rmtree") as rmtree:
+        permanent_delete.safe_rmtree(target)
+    rmtree.assert_not_called()
