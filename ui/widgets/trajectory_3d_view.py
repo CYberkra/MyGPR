@@ -79,7 +79,36 @@ _LOGGER = logging.getLogger(__name__)
 
 _TERRAIN_CACHE_ROOT = tile_cache_dir()
 _USER_AGENT = 'MyGPR/1.0 (https://mygpr.local; terrain client)'
-_TERRAIN_GRID = 96               # 地形网格每边最大采样数
+_TERRAIN_GRID = 224              # 地形网格每边采样数（兼顾高清影像与 60fps 旋转）
+
+
+def _smooth_terrain_elevation(z: np.ndarray, sigma: float = 1.6) -> np.ndarray:
+    """Smooth coarse online DEM upsampling facets while preserving finite bounds."""
+    arr = np.asarray(z, dtype=np.float64)
+    if arr.ndim != 2 or arr.size < 9 or sigma <= 0.0:
+        return arr.astype(np.float32)
+    try:
+        from scipy.ndimage import gaussian_filter
+        return gaussian_filter(arr, sigma=float(sigma), mode='nearest').astype(np.float32)
+    except Exception:
+        return arr.astype(np.float32)
+
+
+def _compute_hillshade(z: np.ndarray, dx: float, dy: float,
+                       azimuth_deg: float = 315.0, altitude_deg: float = 45.0) -> np.ndarray:
+    """Pure-NumPy directional hillshade in [0, 1] for crisp 3D terrain relief."""
+    arr = np.asarray(z, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] < 2:
+        return np.ones(arr.shape, dtype=np.float32)
+    step_x = max(abs(float(dx)), 1e-3)
+    step_y = max(abs(float(dy)), 1e-3)
+    dz_dy, dz_dx = np.gradient(arr, step_y, step_x)
+    slope = np.arctan(np.hypot(dz_dx, dz_dy))
+    aspect = np.arctan2(-dz_dx, dz_dy)
+    az = np.deg2rad(azimuth_deg)
+    alt = np.deg2rad(altitude_deg)
+    shade = np.sin(alt) * np.cos(slope) + np.cos(alt) * np.sin(slope) * np.cos(az - aspect)
+    return np.clip(shade, 0.0, 1.0).astype(np.float32)
 
 
 def _diverging_rgba(norm: np.ndarray, opacity: float) -> np.ndarray:
@@ -472,6 +501,7 @@ class _TerrainWorker(QRunnable):
                     if np.isfinite(z).any():
                         mean = float(np.nanmean(z))
                         z = np.where(np.isfinite(z), z, np.float32(mean))
+                        z = _smooth_terrain_elevation(z, sigma=1.6)
                         payload = {'gx': prep['gx'], 'gy': prep['gy'],
                                    'z': z.astype(np.float32)}
             if payload is not None:
@@ -868,8 +898,8 @@ class Trajectory3DView(QWidget):
             zoom, x0, x1, y0, y1 = tile_grid_for_bbox(
                 min(lons), min(lats), max(lons), max(lats))
             # 源坐标系规则网格 → 经纬度 → Mercator 米（worker 内双线性采样用）
-            steps_x = min(_TERRAIN_GRID, 96)
-            steps_y = min(_TERRAIN_GRID, 96)
+            steps_x = int(_TERRAIN_GRID)
+            steps_y = int(_TERRAIN_GRID)
             gx = np.linspace(x_min, x_max, steps_x)
             gy = np.linspace(y_min, y_max, steps_y)
             mesh_x, mesh_y = np.meshgrid(gx, gy)
@@ -1238,6 +1268,14 @@ class Trajectory3DView(QWidget):
                     if valid.any():
                         colors[..., :3][valid] = np.clip(
                             img[valid], 0.0, 255.0).astype(np.uint8)
+            # 轻量方向山体阴影调制：增强地形微起伏立体感而不压暗影像
+            dx_m = float(np.median(np.abs(np.diff(x)))) if len(x) >= 2 else 1.0
+            dy_m = float(np.median(np.abs(np.diff(y)))) if len(y) >= 2 else 1.0
+            shade = _compute_hillshade(z_disp, dx_m, dy_m)
+            light = (0.78 + 0.30 * shade)[..., None]
+            colors[..., :3] = np.clip(
+                colors[..., :3].astype(np.float32) * light, 0.0, 255.0
+            ).astype(np.uint8)
             self._clear_terrain()
             _register_terrain_shader()
             # z/colors 转置为 (len(x), len(y))：pyqtgraph 期望 x 为第一维
