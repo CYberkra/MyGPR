@@ -5,12 +5,11 @@
     空间页左栏 320×902 的垂直构成里，「三维显示」卡 260px = **28.8%**，而它
     的 6 个控件在 ``_connect_internal`` 里全部只连 ``self._3d_view``
     （set_vertical_exaggeration / set_track_drape / set_imagery_enabled /
-    地形来源 / 导入 DEM / 清除 DEM）——切到平面地图、高程剖面、深度切片时
-    一行都不生效，却仍然占着位置。同理，中栏底部的深度切片控制行只操作
-    ``_depth_view`` 的等值线，在平面地图下拖动屏幕不会有任何变化。
+    地形来源 / 导入 DEM / 清除 DEM）——切到平面地图、高程剖面时
+    一行都不生效，却仍然占着位置。
 
-本测试钉住三个契约：
-    ① 深度切片行仅在「深度切片」段可见，其余三段隐藏；
+本测试钉住以下契约：
+    ① 「界面深度网格」段及其视图/控制栏已从空间页移除；
     ② 三维显示卡默认收起，切到三维视图时自动展开，切走**不**自动收起
        （手动展开查看是主动行为，替他收掉会打断正在做的调参）；
     ③ 折叠不丢控件状态（DoubleSpinBox 的值 / SwitchButton 的开关态）——
@@ -26,7 +25,6 @@ pytest.importorskip('PyQt6')
 _SEG_MAP = 'planMap'
 _SEG_PROFILE = 'elevationProfile'
 _SEG_3D = 'trajectory3d'
-_SEG_DEPTH = 'depthSlice'
 
 
 @pytest.fixture
@@ -53,32 +51,24 @@ def settle(qapp, wait_s: float = 0.35) -> None:
         qapp.processEvents()
 
 
-class TestDepthRowVisibility:
-    def test_hidden_on_non_depth_segments(self, spatial, qapp):
-        """非深度切片段 → 深度行隐藏。"""
-        for key in (_SEG_MAP, _SEG_PROFILE, _SEG_3D):
-            spatial._switch_view(key)
-            settle(qapp, 0.15)
-            assert not spatial._depth_row_widget.isVisible(), (
-                f'{key} 段不应显示深度切片控制行')
+class TestDepthGridRemoved:
+    def test_depth_grid_ui_not_exposed(self, spatial, qapp):
+        """界面深度网格入口、视图与控制栏均不再创建。"""
+        for attr in ('_depth_view', '_depth_row_widget', '_depth_slider',
+                     '_depth_cell_spin', '_depth_save_btn'):
+            assert not hasattr(spatial, attr), f'残留已移除的深度界面：{attr}'
+        for signal_name in ('depth_preview_requested',
+                            'save_depth_layer_requested'):
+            assert not hasattr(spatial, signal_name), (
+                f'残留已移除的深度界面信号：{signal_name}')
 
-    def test_visible_on_depth_segment(self, spatial, qapp):
-        """深度切片段 → 深度行可见。"""
-        spatial._switch_view(_SEG_DEPTH)
-        settle(qapp, 0.15)
-        assert spatial._depth_row_widget.isVisible()
+    def test_cscan_segment_still_available(self, spatial, qapp):
+        from ui.pages.spatial_page import _SEG_CSCAN
 
-    def test_initial_state_hidden(self, spatial):
-        """初始态（默认平面地图段）就不占那一行。"""
-        assert not spatial._depth_row_widget.isVisible()
-
-    def test_toggle_is_idempotent(self, spatial, qapp):
-        """重复切到同一段不改变显隐（``setVisible`` 幂等）。"""
-        spatial._switch_view(_SEG_DEPTH)
+        spatial._switch_view(_SEG_CSCAN)
         settle(qapp, 0.15)
-        spatial._switch_view(_SEG_DEPTH)
-        settle(qapp, 0.15)
-        assert spatial._depth_row_widget.isVisible()
+        assert spatial._view_stack.currentWidget() is spatial._cscan_view
+        assert spatial._cscan_row_widget.isVisible()
 
 
 class TestView3dCardCollapse:

@@ -60,5 +60,5 @@ class SpatialDeliveryMixin:
         self._view_segment.setCurrentItem(self._delivery_map_route)
         self._switch_view(self._delivery_map_route)
         self._refresh_views()
-        self.clear_depth_grid()
+        self.clear_spatial_previews()
         self._map_view.fit_to_tracks()

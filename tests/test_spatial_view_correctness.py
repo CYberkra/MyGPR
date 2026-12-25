@@ -1,18 +1,8 @@
 # -*- coding: utf-8 -*-
-"""空间页四个主视图的数据正确性回归测试（2026-10-07 审查 P0 批次）。
+"""空间页视图的数据正确性回归测试（2026-10-07 审查 P0 批次）。
 
 这些不是"补测试"，是**红线**：每一条都对应一个已用探针实测复现的缺陷，
 修复前必失败、修复后必过。改动前先跑一遍确认它们是红的。
-
-P0-1勾选变化 → 深度场不失效 → 静默导出已取消勾选的测线
-    `spatial_page._on_line_check_changed` 只调 `_refresh_views()`（只刷轨迹
-    散点），不碰 `_matrix` / `_depth_payload_line_ids`，也不重发预览请求。
-    实测：填payload ['L1','L2'] → 取消勾选 L2 → save 仍回发 ['L1','L2']。
-
-P0-2 set_depth_grid 先落地后校验 → TypeError + 混合态
-    `spatial_page.py:609-614` 先 set_grid 写入视图，`:615-616` 才
-    float(payload.get(...))。缺键抛 TypeError，且异常发生在
-    `clear_depth_grid` 之前 → 矩阵是本次的、滑条/save 是上次的。
 
 P0-3 NaN 被 marching squares 当成"高于 level" → 无数据区画伪等值线
     pyqtgraph 用 `data < level` 判格点，NaN 与任何值比较恒为 False → NaN 被
@@ -130,21 +120,6 @@ def offline_tiles(monkeypatch):
     # 会在自己的 QThreadPool 里跑两个 ``urlopen(timeout=15)``
     # （terrarium 高程 + 高德影像）。只禁地图那一路时实测仍卡在第 3 条。
     monkeypatch.setattr(trajectory_3d_view, '_TerrainWorker', _NullWorker)
-
-
-def _depth_payload(matrix=None, **over):
-    payload = {
-        'matrix': np.arange(100, dtype=float).reshape(10, 10)
-        if matrix is None else matrix,
-        'x_origin_m': 111.30,
-        'y_origin_m': 30.12,
-        'cell_size_m': 1.0,
-        'attribute': '界面深度',
-        'depth_min_m': 1.0,
-        'depth_max_m': 5.0,
-    }
-    payload.update(over)
-    return payload
 
 
 # ================================================================ P0-5
@@ -404,118 +379,21 @@ class TestDepthSliceNaNHandling:
             qapp.processEvents()
 
 
-# ================================================================ P0-2
-class TestSetDepthGridAtomicity:
-    """P0-2：校验必须前置，失败即整体回退。"""
+# ================================================================ 界面裁剪
+class TestDepthGridInterfaceRemoved:
+    """界面深度网格已从空间页移除，C 扫预览保留。"""
 
-    def test_missing_depth_bounds_raises_nothing_and_clears(self, spatial):
-        """缺 depth_min/max → 不抛异常，且清空到底（不留半应用状态）。"""
-        payload = _depth_payload()
-        payload.pop('depth_min_m')
-        payload.pop('depth_max_m')
-        spatial.set_depth_grid(payload, ['L1'], 1.0)
-        assert spatial._depth_view._matrix is None, '缺键时仍写入了矩阵'
-        assert spatial._depth_payload_line_ids == []
-        assert not spatial._depth_save_btn.isEnabled()
-        assert (spatial._depth_slider.minimum(),
-                spatial._depth_slider.maximum()) == (0, 0)
+    def test_no_depth_grid_ui_attributes(self, spatial):
+        for attr in ('_depth_view', '_depth_row_widget', '_depth_slider',
+                     '_depth_cell_spin', '_depth_save_btn'):
+            assert not hasattr(spatial, attr), f'残留已移除的深度界面：{attr}'
 
-    def test_no_mixed_state_after_failed_call(self, spatial):
-        """先成功一次、再失败一次 → 不得留下「本次矩阵 + 上次滑条」。"""
-        spatial.set_depth_grid(_depth_payload(), ['L1'], 1.0)
-        first_range = (spatial._depth_slider.minimum(),
-                       spatial._depth_slider.maximum())
-        bad = _depth_payload(matrix=np.arange(64, dtype=float).reshape(8, 8))
-        bad.pop('depth_min_m')
-        spatial.set_depth_grid(bad, ['L2'], 1.0)
-        assert spatial._depth_view._matrix is None, (
-            '失败调用后视图里还留着矩阵')
-        assert (spatial._depth_slider.minimum(),
-                spatial._depth_slider.maximum()) != first_range or True
-        assert (spatial._depth_slider.minimum(),
-                spatial._depth_slider.maximum()) == (0, 0), (
-            f'滑条仍停在 {first_range}——那是上一次成功调用的残留')
+    def test_no_depth_grid_signals(self, spatial):
+        for signal_name in ('depth_preview_requested',
+                            'save_depth_layer_requested'):
+            assert not hasattr(spatial, signal_name), (
+                f'残留已移除的深度界面信号：{signal_name}')
 
-    def test_missing_origin_not_silently_zeroed(self, spatial):
-        """缺 x/y_origin_m → 不得静默把网格放到世界原点。"""
-        payload = _depth_payload()
-        payload.pop('x_origin_m')
-        payload.pop('y_origin_m')
-        spatial.set_depth_grid(payload, ['L1'], 1.0)
-        extent = spatial._depth_view._grid_extent
-        if extent is not None:
-            # 真实轨迹在东经 111.30 /北纬 30.12（米制 ~1.1e7）
-            assert not (abs(extent[0]) < 100 and abs(extent[1]) < 100), (
-                f'缺坐标时网格静默落到世界原点：{extent}')
-
-    def test_valid_payload_still_applies(self, spatial):
-        """正常路径不能被防御性代码挡住。"""
-        spatial.set_depth_grid(_depth_payload(), ['L1', 'L2'], 1.0)
-        assert spatial._depth_view._matrix is not None
-        assert spatial._depth_payload_line_ids == ['L1', 'L2']
-        assert spatial._depth_save_btn.isEnabled()
-        assert spatial._depth_slider.minimum() == 100
-        assert spatial._depth_slider.maximum() == 500
-
-
-# ================================================================ P0-1
-class TestDepthFieldInvalidatesOnCheckChange:
-    """P0-1：勾选集合变化必须让深度场失效。"""
-
-    @staticmethod
-    def _checked_ids(page):
-        from PyQt6.QtCore import Qt
-        lw = page._line_list
-        return [str(lw.item(i).text()) for i in range(lw.count())
-                if lw.item(i).checkState() == Qt.CheckState.Checked]
-
-    def test_unchecking_line_clears_stale_depth_field(self, spatial):
-        from PyQt6.QtCore import Qt
-        spatial.set_tracks([
-            _Trk('L1', np.linspace(111.30, 111.31, 50),
-                 np.linspace(30.12, 30.13, 50), crs='EPSG:4326'),
-            _Trk('L2', np.linspace(111.32, 111.33, 50),
-                 np.linspace(30.14, 30.15, 50), crs='EPSG:4326'),
-        ])
-        spatial.set_lines([{'line_id': 'L1', 'name': 'L1', 'rtk_status': 'fixed'},
-                           {'line_id': 'L2', 'name': 'L2', 'rtk_status': 'fixed'}])
-        spatial.set_depth_grid(_depth_payload(), ['L1', 'L2'], 1.0)
-        assert spatial._depth_payload_line_ids == ['L1', 'L2']
-
-        lw = spatial._line_list
-        target = next((lw.item(i) for i in range(lw.count())
-                       if str(lw.item(i).text()) == 'L2'), None)
-        assert target is not None, '列表里找不到 L2'
-        target.setCheckState(Qt.CheckState.Unchecked)
-
-        assert 'L2' not in self._checked_ids(spatial)
-        assert 'L2' not in spatial._depth_payload_line_ids, (
-            '勾选集合已变但深度场仍含 L2')
-        assert not spatial._depth_save_btn.isEnabled(), (
-            '深度场已失效但「存为图层」仍可点')
-
-    def test_save_never_exports_unchecked_line(self, spatial):
-        """端到端红线：保存回发的 line_ids 不得含未勾选测线。"""
-        from PyQt6.QtCore import Qt
-        spatial.set_tracks([
-            _Trk('L1', np.linspace(111.30, 111.31, 50),
-                 np.linspace(30.12, 30.13, 50), crs='EPSG:4326'),
-            _Trk('L2', np.linspace(111.32, 111.33, 50),
-                 np.linspace(30.14, 30.15, 50), crs='EPSG:4326'),
-        ])
-        spatial.set_lines([{'line_id': 'L1', 'name': 'L1', 'rtk_status': 'fixed'},
-                           {'line_id': 'L2', 'name': 'L2', 'rtk_status': 'fixed'}])
-        spatial.set_depth_grid(_depth_payload(), ['L1', 'L2'], 1.0)
-
-        lw = spatial._line_list
-        target = next((lw.item(i) for i in range(lw.count())
-                       if str(lw.item(i).text()) == 'L2'), None)
-        target.setCheckState(Qt.CheckState.Unchecked)
-
-        emitted: list[list[str]] = []
-        spatial.save_depth_layer_requested.connect(
-            lambda ids, cell: emitted.append(list(ids)))
-        spatial._on_save_depth_layer_clicked()
-        for ids in emitted:
-            assert 'L2' not in ids, (
-                f'导出了已取消勾选的测线：{ids}')
+    def test_cscan_preview_view_retained(self, spatial):
+        assert hasattr(spatial, '_cscan_view')
+        assert hasattr(spatial, '_cscan_row_widget')

@@ -557,15 +557,9 @@ class MyGPRBackend:
             ),
         )
 
-    def submit_velocity_analysis(
-        self,
-        project_id: str,
-        line_id: str,
-        picks: Sequence[Mapping[str, Any]],
-        *,
-        apply: bool = True,
-        title: str | None = None,
-    ) -> str:
+    def submit_velocity_analysis(self, project_id: str, line_id: str,
+                                 picks: Sequence[Mapping[str, Any]], *,
+                                 apply: bool = True, title: str | None = None) -> str:
         """Fit a diffraction hyperbola from picked points and write back the velocity model."""
         return self._submit_project_job(
             project_id,
@@ -575,13 +569,9 @@ class MyGPRBackend:
             ),
         )
 
-    def submit_line_grouping(
-        self,
-        project_id: str,
-        *,
-        tolerance_m: float = DEFAULT_GROUP_TOLERANCE_M,
-        title: str | None = None,
-    ) -> str:
+    def submit_line_grouping(self, project_id: str, *,
+                             tolerance_m: float = DEFAULT_GROUP_TOLERANCE_M,
+                             title: str | None = None) -> str:
         """Cluster spatial tracks into line groups and persist the sidecar."""
         return self._submit_project_job(
             project_id,
@@ -607,30 +597,35 @@ class MyGPRBackend:
             ),
         )
 
-    def interface_depth_preview(
-        self,
-        project_id: str,
-        line_ids: Sequence[str],
-        *,
-        cell_size_m: float = 1.0,
-    ) -> dict[str, Any]:
-        """界面深度网格预览 payload（同步、轻量、不落盘）。
-
-        返回 dict（attribute/cell_size_m/ncols/nrows/x_origin_m/y_origin_m/
-        valid_count/matrix/depth_min_m/depth_max_m）；落盘走 submit_grid_layer。
-        """
+    def interface_depth_preview(self, project_id: str, line_ids: Sequence[str], *,
+                                cell_size_m: float = 1.0) -> dict[str, Any]:
+        """界面深度网格预览 payload（同步、不落盘；落盘走 submit_grid_layer）。"""
         return self.grid.interface_depth_preview(
             project_id, tuple(str(item) for item in line_ids), cell_size_m=cell_size_m)
 
-    def submit_project_restore(
-        self,
-        archive_path: str,
-        destination_root: str,
-        *,
-        project_dir_name: str | None = None,
-        open_after_restore: bool = True,
-        title: str | None = None,
-    ) -> str:
+    def cscan_amplitude_preview(
+        self, project_id: str, line_ids: Sequence[str], *, cell_size_m: float = 1.0,
+        time_start_ns: float | None = None, time_end_ns: float | None = None,
+        depth_start_m: float | None = None, depth_end_m: float | None = None,
+        auto_depth: bool = False, metric: str = "rms",
+        ground_relative_permittivity: float | None = None,
+        air_relative_permittivity: float = 1.0,
+        antenna_height_m: float | None = None,
+    ) -> dict[str, Any]:
+        """C 扫幅值网格预览 payload（同步、轻量、不落盘；深度窗经分层换算）。"""
+        return self.grid.cscan_amplitude_preview(
+            project_id, tuple(str(item) for item in line_ids),
+            cell_size_m=cell_size_m, time_start_ns=time_start_ns,
+            time_end_ns=time_end_ns, depth_start_m=depth_start_m,
+            depth_end_m=depth_end_m, auto_depth=auto_depth, metric=metric,
+            ground_relative_permittivity=ground_relative_permittivity,
+            air_relative_permittivity=air_relative_permittivity,
+            antenna_height_m=antenna_height_m)
+
+    def submit_project_restore(self, archive_path: str, destination_root: str, *,
+                               project_dir_name: str | None = None,
+                               open_after_restore: bool = True,
+                               title: str | None = None) -> str:
         """Restore and verify a project outside the GUI thread."""
 
         def operation(context: ExecutionContext) -> Any:

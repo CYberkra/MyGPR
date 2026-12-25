@@ -12,6 +12,8 @@ gprMax 4 每次模型运行写出一个 ``.h5``，B-scan 由 ``-n`` 多次运行
 """
 from __future__ import annotations
 
+import math
+
 from pathlib import Path
 from typing import Any, Callable
 
@@ -420,6 +422,14 @@ def _build_metadata(info: dict[str, Any], source: Path, traces: int,
             metadata["center_frequency_hz"] = float(sidecar["center_frequency_hz"])
         if sidecar.get("relative_permittivity"):
             metadata["model_relative_permittivity"] = float(sidecar["relative_permittivity"])
+        # C 扫分层换算所需的几何：地表高程、天线离地高度、地下介质 εr
+        if "ground_surface_y_m" in sidecar:
+            metadata["model_ground_surface_y_m"] = float(sidecar["ground_surface_y_m"])
+        if "antenna_height_m" in sidecar:
+            metadata["model_antenna_height_m"] = float(sidecar["antenna_height_m"])
+        if sidecar.get("ground_relative_permittivity"):
+            metadata["model_ground_relative_permittivity"] = float(
+                sidecar["ground_relative_permittivity"])
     positions = info.get("trace_positions_m")
     if positions is not None:
         if len(positions) <= _MAX_INLINE_POSITIONS:
@@ -570,8 +580,16 @@ def _neighbour_grid_spacing(hdf5_path: Path) -> tuple[tuple[float, float, float]
     return None
 
 
+_NON_GROUND_MATERIALS = {"pec", "free_space", "vacuum", "air"}
+
+
 def _parse_input_text(text: str, path: Path) -> dict[str, Any]:
+    """解析 `.in` 的少量模型参数；材料/几何额外收集供 C 扫分层换算。"""
     result: dict[str, Any] = {"input_file": path.name}
+    materials: dict[str, float] = {}
+    boxes: list[tuple[tuple[float, float, float], tuple[float, float, float], str]] = []
+    sources: list[tuple[float, float, float]] = []
+    receivers: list[tuple[float, float, float]] = []
     for raw in text.splitlines():
         line = raw.strip()
         if not line.startswith("#"):
@@ -584,16 +602,71 @@ def _parse_input_text(text: str, path: Path) -> dict[str, Any]:
                 result["title"] = rest.strip()
             elif name == "#time_window" and values:
                 result["requested_time_window_ns"] = float(values[0]) * 1e9
-            elif name == "#material" and "relative_permittivity" not in result and len(values) >= 1:
-                result["relative_permittivity"] = float(values[0])
+            elif name == "#material" and len(values) >= 1:
+                eps = float(values[0])
+                if "relative_permittivity" not in result:
+                    result["relative_permittivity"] = eps
+                if len(values) >= 5:
+                    materials[str(values[-1]).strip().lower()] = eps
             elif name == "#waveform" and "center_frequency_hz" not in result and len(values) >= 3:
                 result["waveform"] = values[0]
                 result["center_frequency_hz"] = float(values[2])
             elif name == "#dx_dy_dz" and "grid_spacing_m" not in result and len(values) >= 3:
                 result["grid_spacing_m"] = tuple(float(v) for v in values[:3])
+            elif name == "#domain" and len(values) >= 3:
+                result["domain_m"] = tuple(float(v) for v in values[:3])
+            elif name == "#box" and len(values) >= 7:
+                boxes.append((
+                    tuple(float(v) for v in values[:3]),
+                    tuple(float(v) for v in values[3:6]),
+                    str(values[6]).strip().lower(),
+                ))
+            elif name in {"#hertzian_dipole", "#electric_dipole", "#magnetic_dipole"} and len(values) >= 4:
+                sources.append((float(values[1]), float(values[2]), float(values[3])))
+            elif name == "#rx" and len(values) >= 3:
+                receivers.append((float(values[0]), float(values[1]), float(values[2])))
         except (TypeError, ValueError):
             continue
+    if materials:
+        result["materials"] = dict(sorted(materials.items()))
+    _resolve_input_geometry(result, boxes, sources, receivers, materials)
     return result
+
+
+def _resolve_input_geometry(
+    result: dict[str, Any],
+    boxes: list[tuple[tuple[float, float, float], tuple[float, float, float], str]],
+    sources: list[tuple[float, float, float]],
+    receivers: list[tuple[float, float, float]],
+    materials: dict[str, float],
+) -> None:
+    """从 box / 收发器几何推算地表高程与天线离地高度。
+
+    gprMax 原点在域左下角、y 向上，土壤 box 的顶面就是地表。取覆盖收发器
+    x 的、非 pec/自由空间的 box 顶面最高者作为地表；天线高度 = 收发器 y
+    减地表 y。找不到可用几何时保持未知，不猜测。
+    """
+    antennas = [*receivers, *sources]
+    if not boxes or not antennas:
+        return
+    antenna_x, antenna_y = float(antennas[0][0]), float(antennas[0][1])
+    candidates: list[tuple[float, str]] = []
+    for lower, upper, material in boxes:
+        if material in _NON_GROUND_MATERIALS:
+            continue
+        if not (float(lower[0]) <= antenna_x <= float(upper[0])):
+            continue
+        y_top = float(upper[1])
+        if math.isfinite(y_top):
+            candidates.append((y_top, material))
+    if not candidates:
+        return
+    surface_y, material = max(candidates, key=lambda item: item[0])
+    result["ground_surface_y_m"] = float(surface_y)
+    height = antenna_y - surface_y
+    result["antenna_height_m"] = float(height) if math.isfinite(height) else 0.0
+    if material in materials:
+        result["ground_relative_permittivity"] = float(materials[material])
 
 
 __all__ = [
