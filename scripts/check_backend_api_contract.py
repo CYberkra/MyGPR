@@ -59,6 +59,7 @@ PUBLIC_METHODS = (
     "submit_line_grouping",
     "submit_grid_layer",
     "interface_depth_preview",
+    "cscan_amplitude_preview",
     "export_artifact_segy",
     "list_artifact_descendants",
     "delete_artifacts",

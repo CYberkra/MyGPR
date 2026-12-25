@@ -377,7 +377,8 @@ class TestAutoDepth:
                 projects, 'P', ['L01'], cell_size_m=1.0)
 
     def test_auto_depth_uses_shallowest_selected_record(self) -> None:
-        projects = _FakeProjects(time_max_ns=200.0, samples=201)
+        projects = _FakeProjects(
+            time_max_ns=200.0, samples=201, line_meta={'L01': {}, 'L02': {}})
         projects.get_dataset_info = lambda p, line: SimpleNamespace(
             metadata={}, time_window_ns=30.0 if line == 'L02' else 200.0,
             dielectric_constant=9.0)
