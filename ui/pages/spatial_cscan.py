@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -56,7 +57,15 @@ def _track_xy(track: Any) -> tuple[np.ndarray, np.ndarray] | None:
                 return xa, ya
     pts = getattr(track, 'points', None)
     if pts is not None:
-        arr = np.asarray(pts, dtype=np.float64)
+        # The backend contract supplies SpatialTrackPoint objects, not just
+        # legacy (x, y) pairs. Adapt only the container representation.
+        try:
+            pairs = [(p.x, p.y) for p in pts] if all(
+                hasattr(p, 'x') and hasattr(p, 'y') for p in pts
+            ) else pts
+            arr = np.asarray(pairs, dtype=np.float64)
+        except (TypeError, ValueError):
+            return None
         if arr.ndim == 2 and arr.shape[0] >= 2 and arr.shape[1] >= 2:
             return arr[:, 0], arr[:, 1]
     return None
@@ -132,28 +141,104 @@ def _normalize_line_values(vals: np.ndarray) -> np.ndarray:
     return vals / scale
 
 
-def _common_time_window_ns(meta_by_line: dict[str, dict[str, Any]] | None) -> float:
-    """返回参与切片测线的最大有效时窗（ns）；无物理时窗则返回 0。"""
-    if not meta_by_line:
+def _finite_positive(value: Any) -> float:
+    try:
+        number = float(value or 0.0)
+    except (TypeError, ValueError, OverflowError):
         return 0.0
-    tws = [
-        float(m.get('time_window_ns') or 0.0)
-        for m in meta_by_line.values()
-        if isinstance(m, dict) and float(m.get('time_window_ns') or 0.0) > 0.0
-    ]
-    return max(tws) if tws else 0.0
+    return number if math.isfinite(number) and number > 0.0 else 0.0
 
 
-def _median_dielectric(meta_by_line: dict[str, dict[str, Any]] | None) -> float:
-    """返回有效介电常数中位数（无则默认 9.0，仅用于显示估算深度）。"""
-    if not meta_by_line:
-        return 9.0
-    eps = [
-        float(m.get('dielectric_constant') or 0.0)
-        for m in meta_by_line.values()
-        if isinstance(m, dict) and float(m.get('dielectric_constant') or 0.0) > 0.0
-    ]
-    return float(np.median(eps)) if eps else 9.0
+def _source_display_metadata(info, shape, source_label: str, artifact_id: str) -> dict[str, Any]:
+    """Classify presentation metadata; do not infer calibration from a value."""
+    header = getattr(info, 'metadata', {})
+    header = header if isinstance(header, Mapping) else {}
+    nested = header.get('metadata', {})
+    nested = nested if isinstance(nested, Mapping) else {}
+
+    def field(key):
+        return header.get(key, nested.get(key))
+
+    tw = _finite_positive(getattr(info, 'time_window_ns', 0.0))
+    axis_kind = 'index'
+    if field('is_depth'):
+        axis_kind = 'depth'
+    elif field('is_elevation'):
+        axis_kind = 'elevation'
+    elif field('time_axis_status') != 'unknown' and tw > 0.0:
+        raw_axis = field('time_axis_ns')
+        # Legacy callers may expose an explicit known-time contract without
+        # the full vector; such a value is still only a nominal window.
+        if raw_axis is None and field('time_axis_status') == 'known' and shape[0] >= 2:
+            axis_kind = 'time'
+        try:
+            axis = np.asarray(raw_axis, dtype=np.float64)
+            if axis.ndim == 1 and axis.size == shape[0] and axis.size >= 2 and np.isfinite(axis).all():
+                steps = np.diff(axis)
+                step = float(np.median(steps))
+                if (step > 0.0 and np.all(steps > 0)
+                        and np.allclose(steps, step, rtol=2e-4, atol=1e-6)
+                        and abs(float(axis[0])) <= step * 0.01
+                        and min(abs(float(axis[-1]) - tw),
+                                abs(float(axis[-1]) + step - tw)) <= step * 0.02):
+                    axis_kind = 'time'
+        except (TypeError, ValueError, OverflowError):
+            pass
+    provenance = str(field('dielectric_provenance') or field('dielectric_constant_source') or '').lower()
+    if provenance not in ('default', 'assumed', 'user_input', 'configured'):
+        provenance = 'unknown'
+    return {
+        'time_window_ns': tw if axis_kind == 'time' else 0.0,
+        'axis_kind': axis_kind,
+        'dielectric_constant': _finite_positive(getattr(info, 'dielectric_constant', 0.0)),
+        'dielectric_provenance': provenance,
+        'source_label': source_label,
+        'artifact_id': artifact_id,
+    }
+
+
+def cscan_axis_compatible(meta_by_line: Mapping | None) -> bool:
+    """Do not silently combine physical time and unrelated sample axes."""
+    kinds = {m.get('axis_kind', 'index') for m in (meta_by_line or {}).values()
+             if isinstance(m, Mapping)}
+    return len(kinds) <= 1
+
+
+def _common_time_window_ns(meta_by_line: dict[str, dict[str, Any]] | None) -> float:
+    """Use nominal windows only for sources with matching time metadata."""
+    if not cscan_axis_compatible(meta_by_line):
+        return 0.0
+    tws = [_finite_positive(m.get('time_window_ns'))
+           for m in (meta_by_line or {}).values()
+           if isinstance(m, Mapping) and m.get('axis_kind') == 'time']
+    return max(tws, default=0.0)
+
+
+def _median_dielectric(meta_by_line: dict[str, dict[str, Any]] | None) -> tuple[float, bool]:
+    """Retain the existing reference parameter; flag a missing-value fallback."""
+    eps = [_finite_positive(m.get('dielectric_constant')) for m in (meta_by_line or {}).values()
+           if isinstance(m, Mapping)]
+    valid = [value for value in eps if value > 0.0]
+    return (float(np.median(valid)), False) if valid else (9.0, True)
+
+
+def _dielectric_display(meta_by_line, eps_r: float, fallback: bool) -> tuple[str, str]:
+    """A stored numerical parameter is not evidence of a calibrated model."""
+    records = list((meta_by_line or {}).values())
+    sources = {m.get('dielectric_provenance', 'unknown') for m in records if isinstance(m, Mapping)}
+    all_numeric = bool(records) and all(isinstance(m, Mapping)
+        and _finite_positive(m.get('dielectric_constant')) > 0.0 for m in records)
+    if fallback or (all_numeric and sources <= {'default', 'assumed'}):
+        return 'default', f'\u9ed8\u8ba4/\u5047\u8bbe \u03b5\u1d63={eps_r:.2f}'
+    if all_numeric and sources <= {'user_input', 'configured'}:
+        return 'configured', f'\u7528\u6237\u53c2\u6570 \u03b5\u1d63={eps_r:.2f}\uff08\u672a\u6838\u9a8c\uff09'
+    return 'unverified', f'\u53c2\u6570 \u03b5\u1d63={eps_r:.2f}\uff08\u6765\u6e90\u672a\u6838\u9a8c\uff09'
+
+
+def _cscan_position_label(slice_frac: float, target_ns: float, time_window_ns: float) -> str:
+    if time_window_ns > 0.0:
+        return f'\u540d\u4e49\u8d70\u65f6 {target_ns:.1f} ns\uff08\u975e\u6df1\u5ea6\uff09'
+    return f'\u76f8\u5bf9\u91c7\u6837\u4f4d\u7f6e {int(round(slice_frac * 100))}%'
 
 
 def build_cscan_grid(
@@ -168,12 +253,16 @@ def build_cscan_grid(
     normalize_lines: bool = False,
     smooth: bool = True,
     max_grid_dim: int = 240,
+    idw_k: int = 8,
+    smooth_sigma: float = 0.8,
 ) -> dict[str, Any] | None:
     """将多条测线的指定时间/深度窗口振幅插值为 2D C-Scan 网格。
 
     若 ``meta_by_line`` 中携带 ``time_window_ns``，则按统一的物理时间（ns）
     对齐各测线的切片层位；否则回退到采样百分比 ``slice_frac``。
     """
+    if not cscan_axis_compatible(meta_by_line):
+        return None
     max_tw_ns = _common_time_window_ns(meta_by_line)
     target_ns = max_tw_ns * float(np.clip(slice_frac, 0.0, 1.0)) if max_tw_ns > 0.0 else 0.0
     cell = max(0.05, float(cell_size_m or 1.0))
@@ -246,7 +335,7 @@ def build_cscan_grid(
     xx, yy = np.meshgrid(grid_x, grid_y)
 
     tree = cKDTree(np.column_stack((all_x, all_y)))
-    k = min(8, all_x.size)
+    k = min(max(1, int(idw_k)), all_x.size)
     dists, idxs = tree.query(np.column_stack((xx.ravel(), yy.ravel())), k=k)
     if k == 1:
         dists = dists[:, None]
@@ -259,18 +348,20 @@ def build_cscan_grid(
     interp = np.sum(weights * all_v[idxs], axis=1) / np.sum(weights, axis=1)
     interp[~near] = np.nan
     grid = interp.reshape(nrows, ncols)
-    if smooth:
-        grid = _masked_gaussian_smooth(grid, sigma=0.8)
+    if smooth and smooth_sigma > 0.0:
+        grid = _masked_gaussian_smooth(grid, sigma=float(smooth_sigma))
 
-    label = _MODE_LABELS.get(mode, 'C 扫切片')
+    label = _MODE_LABELS.get(mode, '\u0043 \u626b\u5207\u7247')
+    eps_r, eps_fallback = _median_dielectric(meta_by_line)
+    eps_source, eps_label = _dielectric_display(meta_by_line, eps_r, eps_fallback)
     if max_tw_ns > 0.0:
-        eps_r = _median_dielectric(meta_by_line)
+        # Keep compatibility data as an estimate; never label this view as depth.
         v_m_ns = _C_M_PER_NS / math.sqrt(max(eps_r, 1.0))
         depth_m = v_m_ns * target_ns * 0.5
-        attr = f'{label} · {target_ns:.1f} ns（≈ {depth_m:.2f} m）'
     else:
         depth_m = 0.0
-        attr = f'{label} · 层位 {int(round(slice_frac * 100))}%'
+    position_label = _cscan_position_label(slice_frac, target_ns, max_tw_ns)
+    attr = f'{label} \u00b7 {position_label} \u00b7 {eps_label}'
 
     return {
         'matrix': grid,
@@ -282,6 +373,10 @@ def build_cscan_grid(
         'slice_ns': float(target_ns),
         'max_tw_ns': float(max_tw_ns),
         'depth_m': float(depth_m),
+        'dielectric_used': float(eps_r),
+        'dielectric_estimated': eps_source != 'configured',
+        'dielectric_provenance': eps_source,
+        'position_label': position_label,
         'point_count': int(all_x.size),
     }
 
@@ -362,13 +457,9 @@ def read_cscan_sources(
         if mat is None:
             continue
         arr = np.asarray(mat, dtype=np.float64)
-        if arr.ndim != 2 or arr.size == 0:
+        if arr.ndim != 2 or arr.size == 0 or arr.shape != tuple(info.shape):
+            logger.warning('C-Scan source shape mismatch for %s', key)
             continue
         matrices[key] = arr
-        meta[key] = {
-            'time_window_ns': float(getattr(info, 'time_window_ns', 0.0) or 0.0),
-            'dielectric_constant': float(getattr(info, 'dielectric_constant', 0.0) or 0.0),
-            'source_label': source_label,
-            'artifact_id': artifact_id,
-        }
+        meta[key] = _source_display_metadata(info, arr.shape, source_label, artifact_id)
     return matrices, meta

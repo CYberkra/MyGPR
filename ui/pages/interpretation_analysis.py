@@ -34,6 +34,9 @@ def _spin(parent, low: float, high: float, value: float,
 
 
 def _infer_dt_ns(bscan) -> float:
+    # A numeric axis alone is not a physical time axis (it may be metres).
+    if 'ns' not in str(getattr(bscan, '_sample_axis_label', '') or '').lower():
+        return 0.0
     axis = getattr(bscan, '_sample_axis', None)
     if axis is not None and len(axis) >= 2:
         diffs = np.diff(np.asarray(axis, dtype=float))
@@ -143,14 +146,71 @@ class _SpectrumDialog(QDialog):
         layout.addWidget(plot, 1)
 
 
+def _axis_snapshot(bscan) -> dict[str, object]:
+    """捕获 B-Scan 物理轴与标签元数据，避免 set_matrix 覆盖后丢失。"""
+    keys = (
+        '_trace_axis_m',
+        '_sample_axis',
+        '_sample_axis_label',
+        '_trace_count',
+        '_sample_count',
+        '_trace_indices',
+        '_source_trace_ids',
+        '_sample_indices',
+        '_ground_elevation_m',
+        '_depth_axis_m',
+        '_elev_axis',
+    )
+    snap: dict[str, object] = {k: getattr(bscan, k, None) for k in keys}
+    plot = getattr(bscan, '_plot', None)
+    plot_item = plot.getPlotItem() if plot is not None and hasattr(plot, 'getPlotItem') else None
+    if plot_item is not None:
+        bottom = plot_item.getAxis('bottom')
+        left = plot_item.getAxis('left')
+        snap['_x_label'] = str(getattr(bottom, 'labelText', '') or '道数')
+        snap['_y_label'] = str(getattr(left, 'labelText', '') or '采样点')
+    else:
+        snap['_x_label'] = '道数'
+        snap['_y_label'] = '采样点'
+    return snap
+
+
+def _restore_axis_snapshot(bscan, snap: dict[str, object]) -> None:
+    """将保存的物理轴元数据回填至 B-Scan 控件。"""
+    for k, val in snap.items():
+        if k.startswith('_x_') or k.startswith('_y_'):
+            continue
+        if hasattr(bscan, k):
+            setattr(bscan, k, val)
+    apply_modes = getattr(bscan, '_apply_axis_modes', None)
+    if callable(apply_modes):
+        apply_modes()
+
+
+def _restore_bundle_metadata(bscan, bundle) -> None:
+    # set_matrix clears these markers and masks even for a display-only swap.
+    # Restore them from the same source bundle using its ordinary view API.
+    if bundle is None:
+        return
+    bscan.set_qc_bad_mask(getattr(bundle, 'trace_qc_bad_mask', None))
+    bscan.set_qc_local_mask(getattr(bundle, 'trace_qc_local_mask', None))
+    bscan.set_acquisition_markers(getattr(bundle, 'acquisition_markers', ()))
+    bscan.set_marker_view(getattr(bundle, 'marker_view', None))
+
+
+def _section_label(text: str, parent, *, top_margin: bool = False) -> QLabel:
+    lbl = QLabel(text, parent)
+    margin = ' margin-top: 6px;' if top_margin else ''
+    lbl.setStyleSheet(f'font-weight: 600;{margin}')
+    return lbl
+
+
 def build_quantitative_analysis_tools(page, layout) -> None:
     """在解释页右侧栏挂载定量分析折叠卡。"""
     card, form = make_collapsible_card('定量分析（波速 / 属性 / 频谱）', collapsed=True)
 
     # ---------- 1. 双曲线波速标定 ----------
-    hyp_title = QLabel('双曲线波速标定', card)
-    hyp_title.setStyleSheet('font-weight: 600;')
-    form.addWidget(hyp_title)
+    form.addWidget(_section_label('双曲线波速标定', card))
 
     page._hyp_x0 = _spin(card, 0.0, 1_000_000.0, 50.0, 1, 1.0, prefix='顶点道 x₀ ')
     page._hyp_t0 = _spin(card, 0.1, 10000.0, 10.0, 2, 0.5, prefix='顶点时间 t₀ ', suffix=' ns')
@@ -166,6 +226,13 @@ def build_quantitative_analysis_tools(page, layout) -> None:
     form.addWidget(page._hyp_readout)
 
     page._hyp_curve = None
+    page._hyp_dx_synced_id = None
+
+    def _clear_hyperbola() -> None:
+        bscan = getattr(page, '_bscan', None)
+        if page._hyp_curve is not None and bscan is not None:
+            bscan._plot.removeItem(page._hyp_curve)
+        page._hyp_curve = None
 
     def _update_hyp_readout() -> None:
         v = page._hyp_v.value()
@@ -174,16 +241,24 @@ def build_quantitative_analysis_tools(page, layout) -> None:
         depth = v * t0 * 0.5
         page._hyp_readout.setText(f'εᵣ = {eps_r:.2f}  ·  顶点深度 = {depth:.2f} m')
 
-    def _draw_hyperbola() -> None:
-        _update_hyp_readout()
+    def _draw_hyperbola(*, auto_sync_dx: bool = False) -> None:
         bscan = getattr(page, '_bscan', None)
         mat = getattr(bscan, '_matrix', None)
         if bscan is None or mat is None or mat.size == 0:
+            _update_hyp_readout()
             return
-        n_samp, n_trace = mat.shape
         dt = _infer_dt_ns(bscan)
         if dt <= 0:
-            dt = 40.0 / max(n_samp - 1, 1)
+            _clear_hyperbola()
+            page._hyp_readout.setText('⚠ 缺少物理时间轴（dt），无法按 ns/m 标定双曲线')
+            return
+        if auto_sync_dx:
+            mat_key = id(mat)
+            if page._hyp_dx_synced_id != mat_key:
+                page._hyp_dx.setValue(_infer_dx_m(bscan))
+                page._hyp_dx_synced_id = mat_key
+        _update_hyp_readout()
+        n_samp, n_trace = mat.shape
         x0 = page._hyp_x0.value()
         t0 = page._hyp_t0.value()
         v = page._hyp_v.value()
@@ -203,22 +278,12 @@ def build_quantitative_analysis_tools(page, layout) -> None:
         else:
             page._hyp_curve.setData(xs[mask], ys[mask], pen=pen)
 
-    def _clear_hyperbola() -> None:
-        bscan = getattr(page, '_bscan', None)
-        if page._hyp_curve is not None and bscan is not None:
-            bscan._plot.removeItem(page._hyp_curve)
-        page._hyp_curve = None
-
     for w in (page._hyp_x0, page._hyp_t0, page._hyp_v, page._hyp_dx):
         w.valueChanged.connect(lambda _val: _draw_hyperbola() if page._hyp_curve is not None else _update_hyp_readout())
 
     hyp_btns = QHBoxLayout()
     draw_btn = PushButton('叠加双曲线', card)
-    draw_btn.clicked.connect(lambda: (
-        page._hyp_dx.setValue(_infer_dx_m(getattr(page, '_bscan', None)))
-        if page._hyp_curve is None and getattr(page, '_bscan', None) is not None else None,
-        _draw_hyperbola(),
-    ))
+    draw_btn.clicked.connect(lambda: _draw_hyperbola(auto_sync_dx=True))
     clear_btn = PushButton('清除', card)
     clear_btn.clicked.connect(_clear_hyperbola)
     hyp_btns.addWidget(draw_btn, 1)
@@ -226,9 +291,7 @@ def build_quantitative_analysis_tools(page, layout) -> None:
     form.addLayout(hyp_btns)
 
     # ---------- 2. 多属性视图切换 ----------
-    attr_title = QLabel('多属性视图', card)
-    attr_title.setStyleSheet('font-weight: 600; margin-top: 6px;')
-    form.addWidget(attr_title)
+    form.addWidget(_section_label('多属性视图', card, top_margin=True))
 
     page._attr_combo = ComboBox(card)
     for label, key in (
@@ -248,29 +311,65 @@ def build_quantitative_analysis_tools(page, layout) -> None:
             return
         mode = str(page._attr_combo.currentData() or 'raw')
         cur_mat = bscan._matrix
+        backup = page._attr_backup
+        same_target = (
+            backup is not None
+            and backup['bscan_id'] == id(bscan)
+            # A new dataset can reuse the widget and exactly the same shape.
+            # Only the matrix installed by this attribute view is ours to undo.
+            and backup['view_matrix'] is cur_mat
+        )
         if mode == 'raw':
-            if page._attr_backup is not None:
-                raw_mat, vmin, vmax, xlabel, ylabel = page._attr_backup
-                bscan.set_matrix(raw_mat, vmin, vmax, x_label=xlabel, y_label=ylabel)
-                page._attr_backup = None
+            if same_target:
+                bscan.set_matrix(
+                    backup['raw'],
+                    backup['vmin'],
+                    backup['vmax'],
+                    title=backup['title'],
+                    x_label=backup['snap']['_x_label'],
+                    y_label=backup['snap']['_y_label'],
+                )
+                _restore_axis_snapshot(bscan, backup['snap'])
+                _restore_bundle_metadata(bscan, backup['bundle'])
+            # Discard obsolete state even when a new dataset is already raw.
+            page._attr_backup = None
             return
-        if page._attr_backup is None or page._attr_backup[0].shape != cur_mat.shape:
+        if not same_target:
             base = np.array(cur_mat, copy=True)
             vmax = float(np.nanpercentile(np.abs(base), 98)) if base.size else 1.0
             vmax = max(vmax, 1e-6)
-            page._attr_backup = (base, -vmax, vmax, '道数', '采样点')
-        dt_ns = _infer_dt_ns(bscan)
-        attr_mat, vmin, vmax, label = _compute_attribute(page._attr_backup[0], mode, dt_ns)
-        bscan.set_matrix(attr_mat, vmin, vmax, x_label='道数', y_label=label)
+            bundle = getattr(page, '_bundle', None)
+            backup = {
+                'bscan_id': id(bscan),
+                'view_matrix': cur_mat,
+                'bundle': bundle if getattr(bundle, 'matrix', None) is cur_mat else None,
+                'title': str(getattr(bscan, '_export_title', '') or ''),
+                'raw': base,
+                'vmin': -vmax,
+                'vmax': vmax,
+                'dt_ns': _infer_dt_ns(bscan),
+                'snap': _axis_snapshot(bscan),
+            }
+            page._attr_backup = backup
+        attr_mat, vmin, vmax, label = _compute_attribute(backup['raw'], mode, backup['dt_ns'])
+        bscan.set_matrix(
+            attr_mat,
+            vmin,
+            vmax,
+            title=backup['title'],
+            x_label=backup['snap']['_x_label'],
+            y_label=label,
+        )
+        _restore_axis_snapshot(bscan, backup['snap'])
+        _restore_bundle_metadata(bscan, backup['bundle'])
+        backup['view_matrix'] = bscan._matrix
 
     attr_btn = PushButton('应用属性视图', card)
     attr_btn.clicked.connect(_apply_attribute)
     form.addWidget(attr_btn)
 
     # ---------- 3. 局部 FFT 频谱 ----------
-    fft_title = QLabel('局部 FFT 频谱', card)
-    fft_title.setStyleSheet('font-weight: 600; margin-top: 6px;')
-    form.addWidget(fft_title)
+    form.addWidget(_section_label('局部 FFT 频谱', card, top_margin=True))
 
     page._fft_start = _spin(card, 0.0, 1_000_000.0, 0.0, 0, 1.0, prefix='起道 ')
     page._fft_end = _spin(card, 0.0, 1_000_000.0, 100.0, 0, 1.0, prefix='止道 ')
