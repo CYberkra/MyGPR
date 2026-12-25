@@ -1,0 +1,57 @@
+"""Generic 2D texture atlas contract, independent of the surface mesh."""
+import numpy as np
+
+from ui.widgets.textured_surface import build_image_atlas
+
+
+def test_texture_atlas_preserves_pixels_and_uv_order():
+    a = np.zeros((4, 4, 3), dtype=np.uint8)
+    b = np.full((4, 4, 3), 200, dtype=np.uint8)
+    atlas, uv = build_image_atlas(
+        {(2, 3): a, (3, 3): b}, (2, 3, 3, 3),
+        [8.5, 15.5, 8.5, 15.5], [12.5, 12.5, 15.5, 15.5],
+        (2, 2), tile_px=4)
+    assert atlas.shape == (4, 8, 3)
+    np.testing.assert_array_equal(atlas[:, :4], a)
+    np.testing.assert_array_equal(atlas[:, 4:], b)
+    np.testing.assert_allclose(uv[0, 0], [0.5 / 8, 0.5 / 4])
+    np.testing.assert_allclose(uv[1, 1], [7.5 / 8, 3.5 / 4])
+    assert uv.dtype == np.float32
+
+
+def test_texture_atlas_missing_tiles_returns_fallback():
+    a = np.zeros((4, 4, 3), dtype=np.uint8)
+    assert build_image_atlas({(0, 0): a}, (0, 1, 0, 0),
+                             [0.5], [0.5], (1, 1), tile_px=4) is None
+
+
+def test_texture_atlas_limits_size_without_changing_uv():
+    a = np.zeros((8, 8, 3), dtype=np.uint8)
+    result = build_image_atlas({(0, 0): a}, (0, 0, 0, 0),
+                              [4.0], [4.0], (1, 1), tile_px=8, max_size=4)
+    atlas, uv = result
+    assert atlas.shape == (4, 4, 3)
+    np.testing.assert_allclose(uv, [[[0.5, 0.5]]])
+
+def test_anisotropy_clamps_to_driver_limit_and_falls_back():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ui.widgets.textured_surface import _configure_anisotropy
+
+    texture = Mock()
+    texture.maximumAnisotropy.return_value = 4.0
+    texture_type = SimpleNamespace(
+        Feature=SimpleNamespace(AnisotropicFiltering=1),
+        hasFeature=Mock(return_value=True))
+    api = SimpleNamespace(glGetFloatv=Mock(return_value=4.0))
+    assert _configure_anisotropy(texture, 8.0, texture_type, api) == 4.0
+    texture.setMaximumAnisotropy.assert_called_once_with(4.0)
+    texture.reset_mock()
+    texture_type.hasFeature.return_value = False
+    assert _configure_anisotropy(texture, 8.0, texture_type, api) == 1.0
+    texture.setMaximumAnisotropy.assert_not_called()
+    texture_type.hasFeature.return_value = True
+    api.glGetFloatv.side_effect = RuntimeError("driver unavailable")
+    assert _configure_anisotropy(texture, 8.0, texture_type, api) == 1.0
+    texture.setMaximumAnisotropy.assert_not_called()

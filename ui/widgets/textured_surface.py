@@ -1,0 +1,172 @@
+"""Generic image-textured regular surface for the Qt/OpenGL preview.
+
+The mesh and imagery are separate: the original image is a texture, not
+vertex colours. The fallback is the previous CPU-coloured surface.
+"""
+from __future__ import annotations
+
+import logging
+
+import numpy as np
+from PIL import Image
+
+_LOGGER = logging.getLogger(__name__)
+_MAX_TEXTURE_DIMENSION = 4096
+_SHADER_NAME = "mygprImageSurface"
+
+
+def build_image_atlas(tiles, tile_range, qpx, qpy, shape, *, tile_px=256, max_size=_MAX_TEXTURE_DIMENSION):
+    """Pack complete RGB tiles and normalized UVs; missing tiles use the existing fallback."""
+    if not tiles:
+        return None
+    x0, x1, y0, y1 = map(int, tile_range)
+    width, height = (x1 - x0 + 1) * tile_px, (y1 - y0 + 1) * tile_px
+    if width <= 0 or height <= 0 or width * height > 96 * tile_px * tile_px:
+        return None
+    atlas = np.empty((height, width, 3), dtype=np.uint8)
+    for ty in range(y0, y1 + 1):
+        for tx in range(x0, x1 + 1):
+            source = tiles.get((tx, ty))
+            if source is None:
+                return None
+            block = np.asarray(source)
+            if block.ndim != 3 or block.shape[:2] != (tile_px, tile_px) or block.shape[2] < 3:
+                return None
+            if not np.isfinite(block[..., :3]).all():
+                return None
+            row, col = (ty - y0) * tile_px, (tx - x0) * tile_px
+            atlas[row:row + tile_px, col:col + tile_px] = np.clip(block[..., :3], 0, 255).astype(np.uint8)
+    uv = np.stack(((np.asarray(qpx) - x0 * tile_px) / width,
+                   (np.asarray(qpy) - y0 * tile_px) / height), axis=-1)
+    if uv.size != int(np.prod(shape)) * 2 or not np.isfinite(uv).all():
+        return None
+    if np.any((uv < 0.0) | (uv > 1.0)):
+        return None
+    # Texture dimensions are bounded independently of surface resolution.
+    scale = min(1.0, max_size / max(width, height))
+    if scale < 1.0:
+        atlas = np.asarray(Image.fromarray(atlas).resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            Image.Resampling.LANCZOS))
+    return np.ascontiguousarray(atlas), np.ascontiguousarray(uv.reshape((*shape, 2)), dtype=np.float32)
+
+
+def _register_shader():
+    from pyqtgraph.opengl import shaders
+
+    if _SHADER_NAME in shaders.ShaderProgram.names:
+        return
+    # a_color carries floating-point UV, brightness and opacity. Using
+    # the surface's existing VBO avoids adding another mesh or drawing pass.
+    shaders.ShaderProgram(_SHADER_NAME, [
+        shaders.VertexShader("""
+            uniform mat4 u_mvp;
+            attribute vec4 a_position;
+            attribute vec4 a_color;
+            varying vec2 v_uv;
+            varying float v_light;
+            void main() {
+                v_uv = a_color.xy;
+                v_light = a_color.z;
+                gl_Position = u_mvp * a_position;
+            }
+        """),
+        shaders.FragmentShader("""
+            #ifdef GL_ES
+            precision mediump float;
+            #endif
+            uniform sampler2D u_image;
+            varying vec2 v_uv;
+            varying float v_light;
+            void main() {
+                vec3 rgb = texture2D(u_image, v_uv).rgb;
+                gl_FragColor = vec4(clamp(rgb * v_light, 0.0, 1.0), 1.0);
+            }
+        """)
+    ])
+
+
+def _configure_anisotropy(texture, requested, texture_type, gl_api):
+    """Best effort: retain trilinear filtering on unsupported OpenGL drivers."""
+    if requested <= 1.0:
+        return 1.0
+    try:
+        if not texture_type.hasFeature(texture_type.Feature.AnisotropicFiltering):
+            return 1.0
+        # GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, also the core enum.
+        limit = float(gl_api.glGetFloatv(0x84FF))
+        if not np.isfinite(limit) or limit < 1.0:
+            return 1.0
+        value = min(float(requested), limit)
+        texture.setMaximumAnisotropy(value)
+        return float(texture.maximumAnisotropy())
+    except Exception:
+        _LOGGER.debug("Anisotropic filtering unavailable; retaining trilinear sampling", exc_info=True)
+        return 1.0
+
+
+def make_textured_surface(*, gl, x, y, z, uv, image, light, fallback_colors, fallback_shader,
+                          anisotropy=8.0):
+    """Create a lazily-uploaded texture surface, with a reliable colour-only fallback."""
+    from OpenGL import GL
+    from PyQt6.QtGui import QImage
+    from PyQt6.QtOpenGL import QOpenGLTexture
+    _register_shader()
+
+    channels = np.ones(z.shape + (4,), dtype=np.float32)
+    channels[..., :2] = uv
+    channels[..., 2] = light
+    channels = np.ascontiguousarray(channels)
+    image = np.ascontiguousarray(image, dtype=np.uint8)
+
+    class TexturedSurface(gl.GLSurfacePlotItem):
+        def __init__(self):
+            super().__init__(x=x, y=y, z=z, colors=channels, shader=_SHADER_NAME,
+                             smooth=True, computeNormals=False)
+            self._image_texture = None
+            self._image_disabled = False
+            self.texture_anisotropy = 1.0
+
+        def release_image_texture(self):
+            if self._image_texture is not None:
+                self._image_texture.destroy()
+                self._image_texture = None
+
+        def _use_fallback(self):
+            self.release_image_texture()
+            self._image_disabled = True
+            self.opts["computeNormals"] = True
+            self.setShader(fallback_shader)
+            self.setData(colors=fallback_colors)
+            self.meshDataChanged()
+
+        def paint(self):
+            if self._image_disabled:
+                return super().paint()
+            try:
+                if self._image_texture is None:
+                    h, w = image.shape[:2]
+                    qimage = QImage(image.data, w, h, image.strides[0],
+                                    QImage.Format.Format_RGB888).copy()
+                    tex = QOpenGLTexture(qimage, QOpenGLTexture.MipMapGeneration.GenerateMipMaps)
+                    if not tex.isCreated():
+                        raise RuntimeError("OpenGL image texture creation failed")
+                    tex.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+                    tex.setMinificationFilter(QOpenGLTexture.Filter.LinearMipMapLinear)
+                    tex.setMagnificationFilter(QOpenGLTexture.Filter.Linear)
+                    self._image_texture = tex
+                    self.texture_anisotropy = _configure_anisotropy(tex, anisotropy, QOpenGLTexture, GL)
+                previous = int(GL.glGetIntegerv(GL.GL_ACTIVE_TEXTURE))
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+                self._image_texture.bind()
+                try:
+                    return super().paint()
+                finally:
+                    self._image_texture.release()
+                    GL.glActiveTexture(previous)
+            except Exception:
+                _LOGGER.warning("Image texture unavailable; using vertex-colour fallback", exc_info=True)
+                self._use_fallback()
+                return super().paint()
+
+    return TexturedSurface()

@@ -519,6 +519,16 @@ class _TerrainWorker(QRunnable):
                     if rgb is not None and np.isfinite(rgb).any():
                         payload['imagery'] = rgb.reshape(
                             prep['shape'] + (3,)).astype(np.float32)
+                        # Keep the texture and the geometrical mesh independent.
+                        from ui.widgets.textured_surface import build_image_atlas
+                        try:
+                            textured = build_image_atlas(
+                                itiles, (ix0, ix1, iy0, iy1), img_plan['qpx'],
+                                img_plan['qpy'], prep['shape'])
+                            if textured is not None:
+                                payload['image_atlas'], payload['image_uv'] = textured
+                        except Exception as exc:
+                            _LOGGER.warning('影像纹理构建失败，保留逐顶点着色: %s', exc)
         except Exception as exc:  # noqa: BLE001 - 降级平面网格并提示
             _LOGGER.debug('地形构建失败: %s', exc)
             payload = None
@@ -613,7 +623,7 @@ class Trajectory3DView(QWidget):
             return False
         layout = self.layout()
         self._gl_view = gl.GLViewWidget(self)
-        self._gl_view.setBackgroundColor('k' if self._theme_dark else 'w')
+        self._gl_view.setBackgroundColor('#202833' if self._theme_dark else '#e8edf2')
         self._grid = gl.GLGridItem()
         self._grid.setSize(500.0, 500.0)
         self._grid.setSpacing(20.0, 20.0)
@@ -821,7 +831,7 @@ class Trajectory3DView(QWidget):
         # 有地形时网格保持隐藏（旧逻辑：set_tracks 先清地形再显网格，等价）
         self._grid.setVisible(self._terrain_item is None)
         self._gl_view.setCameraPosition(
-            distance=max(extent * 2.5, 100.0), elevation=30.0, azimuth=45.0)
+            distance=max(extent * 2.5, 100.0), elevation=40.0, azimuth=45.0)
         _, vec = _gl_state()
         self._gl_view.opts['center'] = vec(0.0, 0.0, 0.0)
 
@@ -1004,6 +1014,15 @@ class Trajectory3DView(QWidget):
             return None
     def _clear_terrain(self) -> None:
         if self._terrain_item is not None and self._gl_view is not None:
+            release_texture = getattr(self._terrain_item, 'release_image_texture', None)
+            if release_texture is not None:
+                try:
+                    self._gl_view.makeCurrent()
+                    release_texture()
+                except Exception as exc:
+                    _LOGGER.debug('纹理释放失败: %s', exc)
+                finally:
+                    self._gl_view.doneCurrent()
             self._gl_view.removeItem(self._terrain_item)
         self._terrain_item = None
 
@@ -1279,12 +1298,25 @@ class Trajectory3DView(QWidget):
             self._clear_terrain()
             _register_terrain_shader()
             # z/colors 转置为 (len(x), len(y))：pyqtgraph 期望 x 为第一维
-            item = gl.GLSurfacePlotItem(
-                x=x, y=y,
-                z=np.ascontiguousarray(z_disp.T),
-                colors=np.ascontiguousarray(
-                    colors.transpose(1, 0, 2), np.uint8),
-                shader=_TERRAIN_SHADER, smooth=True)
+            z_mesh = np.ascontiguousarray(z_disp.T)
+            fallback_colors = np.ascontiguousarray(colors.transpose(1, 0, 2), np.uint8)
+            image_atlas = payload.get('image_atlas') if self._imagery_on else None
+            image_uv = payload.get('image_uv')
+            item = None
+            if image_atlas is not None and image_uv is not None:
+                try:
+                    from ui.widgets.textured_surface import make_textured_surface
+                    item = make_textured_surface(
+                        gl=gl, x=x, y=y, z=z_mesh,
+                        uv=np.ascontiguousarray(image_uv.transpose(1, 0, 2)),
+                        image=image_atlas, light=np.ascontiguousarray(light[..., 0].T),
+                        fallback_colors=fallback_colors, fallback_shader=_TERRAIN_SHADER)
+                except Exception as exc:
+                    _LOGGER.warning('影像纹理初始化失败，保留逐顶点着色: %s', exc)
+            if item is None:
+                item = gl.GLSurfacePlotItem(
+                    x=x, y=y, z=z_mesh, colors=fallback_colors,
+                    shader=_TERRAIN_SHADER, smooth=True)
             self._gl_view.addItem(item)
             self._terrain_item = item
             self._grid.setVisible(False)   # 地形就位后隐藏平面网格
@@ -1293,10 +1325,10 @@ class Trajectory3DView(QWidget):
 
     # ------------------------------------------------------------ 主题
     def apply_theme(self, dark: bool) -> None:
-        """深色黑底 / 浅色白底；GL 未建时缓存语义值，惰性创建时应用。"""
+        """深浅主题使用低干扰中性色底；GL 未建时缓存语义值。"""
         self._theme_dark = bool(dark)
         if self._gl_view is not None:
-            self._gl_view.setBackgroundColor('k' if dark else 'w')
+            self._gl_view.setBackgroundColor('#202833' if dark else '#e8edf2')
 
 
 __all__ = ['Trajectory3DView', 'build_bscan_fence_mesh', 'build_horizontal_slice_mesh']
