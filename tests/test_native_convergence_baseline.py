@@ -121,6 +121,8 @@ EQUIVALENCE_EVIDENCE: dict[str, tuple[str, str]] = {
     # tests/test_deconv_inverse_q.py — determinism/契约（experimental，无 legacy 对照）
     "mixed_phase_deconvolution": ("determinism_contract", "test_deconv_inverse_q.py"),
     "inverse_q": ("determinism_contract", "test_deconv_inverse_q.py"),
+    # tests/test_topography_correction.py — 独立地形静校正（纯原生，无 legacy 对照）
+    "topography_correction": ("determinism_contract", "test_topography_correction.py"),
 }
 
 

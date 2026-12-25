@@ -231,8 +231,24 @@ NATIVE_ALGORITHMS: dict[str, NativeAlgorithm] = {
     "time_to_depth": NativeAlgorithm(
         "time_to_depth", "Time-to-depth conversion", "migration", _lazy(f"{_ALG}.extended", "native_time_to_depth"), "loaded_global",
         implementation_version="native-extended-1.0",
-        parameter_schema=_schema(dt={"type": "float", "default": 0.1}, v={"type": "float", "default": 0.1}, dz={"type": "float", "default": 0.02}),
+        parameter_schema=_schema(
+            dt={"type": "float", "default": 0.1},
+            v={"type": "float", "default": 0.1},
+            dz={"type": "float", "default": 0.02},
+            velocity_model={"type": "str", "default": ""},
+        ),
         memory_multiplier=4.0, temporary_multiplier=2.0, relative_cost="medium",
+    ),
+    "topography_correction": NativeAlgorithm(
+        "topography_correction", "Topography static correction", "depth_conversion",
+        _lazy(f"{_ALG}.extended", "native_topography_correction"), "loaded_global",
+        implementation_version="native-extended-1.0",
+        parameter_schema=_schema(
+            velocity={"type": "float", "default": 0.1, "min": 0.01, "max": 0.30},
+            dz={"type": "float", "default": 0.0, "min": 0.0},
+            fill_mode={"type": "str", "default": "zero", "choices": ["zero", "nan"]},
+        ),
+        memory_multiplier=4.0, temporary_multiplier=2.0, relative_cost="low",
     ),
     "compensatingGain": NativeAlgorithm(
         "compensatingGain", "Manual gain compensation", "gain", _lazy(f"{_ALG}.basic", "method_compensating_gain"), "columns",
@@ -265,7 +281,18 @@ NATIVE_ALGORITHMS: dict[str, NativeAlgorithm] = {
     ),
     "sec_gain": NativeAlgorithm(
         "sec_gain", "SEC gain", "gain", _lazy(f"{_ALG}.basic", "method_sec_gain_native"), "columns",
-        auto_tune_family="gain", parameter_schema=_schema(gain_min={"type": "float", "default": 1.0}, gain_max={"type": "float", "default": 6.0}, power={"type": "float", "default": 1.0}),
+        auto_tune_family="gain",
+        parameter_schema=_schema(
+            gain_min={"type": "float", "default": 1.0},
+            gain_max={"type": "float", "default": 6.0},
+            power={"type": "float", "default": 1.0},
+            mode={"type": "str", "default": "power_ramp", "choices": ["power_ramp", "physical"]},
+            attenuation_db_per_m={"type": "float", "default": 0.0, "min": 0.0},
+            velocity_m_ns={"type": "float", "default": 0.1, "min": 0.01, "max": 0.3},
+            spreading_exponent={"type": "float", "default": 1.0, "min": 0.0, "max": 4.0},
+            start_time_ns={"type": "float", "default": 0.0, "min": 0.0},
+            max_gain={"type": "float", "default": 100.0, "min": 1.0},
+        ),
     ),
     "subtracting_average_2D": NativeAlgorithm(
         "subtracting_average_2D", "Mean-trace background suppression", "background", _lazy(f"{_ALG}.basic", "method_remove_background"), "rows",
@@ -499,6 +526,7 @@ AXIS_TRANSFORM_BY_METHOD = {
     "hilbert_envelope": "identity",
     "ccbs": "identity",
     "time_to_depth": "time_to_depth",
+    "topography_correction": "time_to_depth",
     "compensatingGain": "identity",
     "manual_gain": "identity",
     "dewow": "identity",

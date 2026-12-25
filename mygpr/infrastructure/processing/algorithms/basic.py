@@ -30,8 +30,12 @@ def method_compensating_gain(data: Any, params: dict[str, Any]) -> tuple[np.ndar
     arr, warnings = ensure_matrix(data)
     gain_min = as_float(params.get("gain_min"), 1.0)
     gain_max = as_float(params.get("gain_max"), 6.0)
-    curve_db = np.linspace(gain_min, gain_max, arr.shape[0])
-    result = arr * (10.0 ** (curve_db / 20.0))[:, None]
+    if not np.isfinite(gain_min):
+        gain_min = 1.0
+    if not np.isfinite(gain_max):
+        gain_max = 6.0
+    curve_db = np.clip(np.linspace(gain_min, gain_max, arr.shape[0], dtype=np.float64), -120.0, 120.0)
+    result = arr * (10.0 ** (curve_db / 20.0)).astype(np.float32)[:, None]
     meta = {"method": "compensatingGain", "gain_min": gain_min, "gain_max": gain_max}
     return normalize_output("compensatingGain", result, meta, warnings)
 
@@ -120,15 +124,126 @@ def method_agc(data: Any, params: dict[str, Any]) -> tuple[np.ndarray, dict[str,
     return normalize_output("agcGain", result, {"method": "agcGain", "window": window}, warnings)
 
 
+def _resolve_time_axis_ns(n_samples: int, params: dict[str, Any]) -> tuple[np.ndarray, float]:
+    header = params.get("_header_info") or params.get("header_info") or {}
+    raw_axis = header.get("time_axis_ns")
+    if raw_axis is not None:
+        axis = np.asarray(raw_axis, dtype=np.float64)
+        if axis.shape == (n_samples,) and np.all(np.isfinite(axis)):
+            diffs = np.diff(axis)
+            pos = diffs[diffs > 0.0]
+            dt_ns = float(np.median(pos)) if pos.size else 0.1
+            return axis, max(dt_ns, 1.0e-6)
+    step_s = header.get("time_step_s")
+    if step_s is not None:
+        dt_ns = float(step_s) * 1.0e9
+        if np.isfinite(dt_ns) and dt_ns > 0.0:
+            return np.arange(n_samples, dtype=np.float64) * dt_ns, dt_ns
+    dt_ns = as_float(params.get("dt_ns"), 0.1)
+    if not np.isfinite(dt_ns) or dt_ns <= 0.0:
+        dt_ns = 0.1
+    return np.arange(n_samples, dtype=np.float64) * dt_ns, dt_ns
+
+
+def compute_physical_sec_curve(
+    time_ns: np.ndarray,
+    *,
+    dt_ns: float,
+    start_gain: float = 1.0,
+    attenuation_db_per_m: float = 0.0,
+    velocity_m_ns: float = 0.10,
+    spreading_exponent: float = 1.0,
+    start_time_ns: float = 0.0,
+    max_gain: float = 100.0,
+) -> tuple[np.ndarray, float]:
+    """Compute standard GPR SEC (Spreading + Exponential Compensation) linear gain curve.
+
+    Formula for t >= start_time_ns (dt = t - start_time_ns):
+        g(t) = start_gain * ((max(dt, t_ref) / t_ref) ** beta) * 10 ** (alpha * v * dt / 20)
+    clamped to [start_gain, max_gain] without floating-point overflow.
+    Returns (curve_float32, clamped_fraction).
+    """
+    t = np.asarray(time_ns, dtype=np.float64)
+    g0 = max(float(start_gain) if np.isfinite(start_gain) else 1.0, 1.0e-6)
+    g_max = max(float(max_gain) if np.isfinite(max_gain) else 100.0, g0)
+    alpha = max(float(attenuation_db_per_m) if np.isfinite(attenuation_db_per_m) else 0.0, 0.0)
+    v = float(velocity_m_ns) if np.isfinite(velocity_m_ns) and velocity_m_ns > 0.0 else 0.10
+    v = min(v, 0.30)
+    beta = float(spreading_exponent) if np.isfinite(spreading_exponent) else 1.0
+    beta = max(0.0, min(beta, 4.0))
+    t0 = float(start_time_ns) if np.isfinite(start_time_ns) else 0.0
+    t_ref = max(float(dt_ns), 1.0)
+
+    dt_eff = np.maximum(t - t0, 0.0)
+    spread = np.where(dt_eff > 0.0, (np.maximum(dt_eff, t_ref) / t_ref) ** beta, 1.0)
+    # Overflow-safe exponent: 10^12 >> any practical GPR max_gain
+    exp_db = np.clip(alpha * v * dt_eff / 20.0, 0.0, 12.0)
+    raw_curve = g0 * spread * (10.0 ** exp_db)
+    raw_curve = np.where(t < t0, g0, raw_curve)
+    clamped = raw_curve > g_max
+    clamped_fraction = float(np.mean(clamped)) if clamped.size else 0.0
+    curve = np.clip(raw_curve, g0, g_max).astype(np.float32)
+    return curve, clamped_fraction
+
+
 def method_sec_gain_native(data: Any, params: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
     arr, warnings = ensure_matrix(data)
+    mode = str(params.get("mode", "power_ramp") or "power_ramp").strip().lower()
+    if mode == "physical":
+        start_gain = max(as_float(params.get("gain_min"), 1.0), 1.0e-6)
+        attenuation = max(as_float(params.get("attenuation_db_per_m"), 0.0), 0.0)
+        velocity = as_float(params.get("velocity_m_ns"), 0.10)
+        if not np.isfinite(velocity) or velocity <= 0.0 or velocity > 0.30:
+            warnings.append(
+                warning("parameter_clamped", "SEC 波速超出物理范围 (0, 0.30] m/ns，已回退默认 0.10。", "sec_gain", requested=velocity)
+            )
+            velocity = 0.10
+        spreading = max(0.0, min(as_float(params.get("spreading_exponent"), 1.0), 4.0))
+        start_time_ns = as_float(params.get("start_time_ns"), 0.0)
+        max_gain = max(as_float(params.get("max_gain"), 100.0), start_gain)
+        time_ns, dt_ns = _resolve_time_axis_ns(arr.shape[0], params)
+        curve, clamped_fraction = compute_physical_sec_curve(
+            time_ns,
+            dt_ns=dt_ns,
+            start_gain=start_gain,
+            attenuation_db_per_m=attenuation,
+            velocity_m_ns=velocity,
+            spreading_exponent=spreading,
+            start_time_ns=start_time_ns,
+            max_gain=max_gain,
+        )
+        if clamped_fraction > 0.0:
+            warnings.append(
+                warning(
+                    "sec_gain_clamped",
+                    "物理 SEC 增益在深部已触发上限钳位，防止晚时噪声过度放大。",
+                    "sec_gain",
+                    clamped_fraction=clamped_fraction,
+                    max_gain=max_gain,
+                )
+            )
+        result = arr * curve[:, None]
+        meta = {
+            "method": "sec_gain",
+            "mode": "physical",
+            "gain_min": start_gain,
+            "max_gain": max_gain,
+            "attenuation_db_per_m": attenuation,
+            "velocity_m_ns": velocity,
+            "spreading_exponent": spreading,
+            "start_time_ns": start_time_ns,
+            "clamped_fraction": clamped_fraction,
+            "gain_curve": curve,
+        }
+        return normalize_output("sec_gain", result, meta, warnings)
+
     gain_min = as_float(params.get("gain_min"), 1.0)
     gain_max = as_float(params.get("gain_max"), 6.0)
     power = max(as_float(params.get("power"), 1.0), 1.0e-6)
     t = np.linspace(0.0, 1.0, arr.shape[0], dtype=np.float64) ** power
     curve = (gain_min + (gain_max - gain_min) * t).astype(np.float32)
     result = arr * curve[:, None]
-    meta = {"method": "sec_gain", "gain_min": gain_min, "gain_max": gain_max, "power": power, "gain_curve": curve}
+    meta = {"method": "sec_gain", "mode": "power_ramp", "gain_min": gain_min, "gain_max": gain_max, "power": power, "gain_curve": curve}
     return normalize_output("sec_gain", result, meta, warnings)
 
 
