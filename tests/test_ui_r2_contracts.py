@@ -157,3 +157,30 @@ def test_param_form_fallback_logs_warning_on_editor_error(qapp, monkeypatch, cap
     assert 'broken' not in form._editors
     assert any('broken' in rec.getMessage() and 'bad schema' in rec.getMessage()
                for rec in caplog.records)
+
+
+@pytest.mark.ui
+@pytest.mark.gui
+def test_project_path_preview_updates_without_creating_file(qapp, tmp_path) -> None:
+    pytest.importorskip('qfluentwidgets')
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QDialog, QFormLayout
+    from qfluentwidgets import LineEdit
+    from ui.main_window import MyGPRMainWindow
+
+    dialog = QDialog()
+    form = QFormLayout(dialog)
+    root_edit = LineEdit(dialog)
+    name_edit = LineEdit(dialog)
+    error = MyGPRMainWindow._new_project_error_label(dialog)
+    MyGPRMainWindow._add_project_path_preview(dialog, form, root_edit, name_edit, error)
+    label = form.itemAt(0, QFormLayout.ItemRole.FieldRole).widget()
+    assert label.textFormat() == Qt.TextFormat.PlainText
+    root_edit.setText(str(tmp_path))
+    name_edit.setText('example')
+    assert str(tmp_path / 'example') in label.text()
+    assert not (tmp_path / 'example').exists()
+    (tmp_path / 'existing').mkdir()
+    name_edit.setText('existing')
+    assert '目标路径已存在' in label.text()
+    dialog.close()

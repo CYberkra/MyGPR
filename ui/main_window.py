@@ -1158,25 +1158,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._restore_last_project()
 
     # ============================================================ 项目对话框（窗口 UI）
-    def _show_new_project_dialog(self) -> None:
-        """新建项目对话框：选目录 + 项目名 + 可选元数据 → create_project。"""
-        cancel_restore = getattr(self._page('homeInterface'), 'cancel_pending_restore', None)
-        if callable(cancel_restore):
-            cancel_restore()
-        if not self.page_coordinator.project.can_change_project():
-            return
-        if not self._backend_ready:
-            self._infobar('warning', '新建项目', '后端尚未就绪，请稍后再试')
-            return
-        if self.project_controller is None:
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle('新建项目')
-        dialog.setMinimumWidth(520)
-        layout = QVBoxLayout(dialog)
-        form = QFormLayout()
-        form.setSpacing(10)
-
+    def _new_project_identity_fields(
+            self, dialog: QDialog, form: QFormLayout) -> tuple[LineEdit, LineEdit]:
+        """Build directory and project-name controls."""
         root_row = QHBoxLayout()
         root_edit = LineEdit(dialog)
         root_edit.setText(str(self.settings.get(
@@ -1200,6 +1184,28 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         name_edit.setPlaceholderText('例如: 新区道路探测')
         form.addRow('项目名称:', name_edit)
 
+        return root_edit, name_edit
+
+    @staticmethod
+    def _new_project_error_label(dialog: QDialog) -> QLabel:
+        """Create the inline validation message independently of dialog layout."""
+        dark = bool(isDarkTheme())
+        error_label = QLabel(dialog)
+        error_label.setWordWrap(True)
+        error_label.setVisible(False)
+        error_label.setStyleSheet(
+            f'color: {design_tokens.color("error", dark)};'
+            f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
+            'padding: 2px 2px 0px 2px;'
+        )
+
+        return error_label
+
+    @staticmethod
+    def _add_project_path_preview(
+            dialog: QDialog, form: QFormLayout, root_edit: LineEdit,
+            name_edit: LineEdit, error_label: QLabel) -> None:
+        """Keep path preview and stale-error feedback in sync with the inputs."""
         dark = bool(isDarkTheme())
         mono_qss = mono_font_families_qss()
         r_md = design_tokens.radius('md')
@@ -1218,10 +1224,36 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         preview_normal_qss = _preview_qss('border_default', 'text_muted')
         preview_warn_qss = _preview_qss('warning', 'warning')
         preview_label = QLabel(dialog)
+        preview_label.setTextFormat(Qt.TextFormat.PlainText)
         preview_label.setWordWrap(True)
         preview_label.setStyleSheet(preview_normal_qss)
         form.addRow('目标路径:', preview_label)
 
+        def _update_preview() -> None:
+            root = root_edit.text().strip()
+            name = name_edit.text().strip()
+            if root:
+                target = Path(root) / (name if name else '<项目名称>')
+                if name and target.exists():
+                    preview_label.setStyleSheet(preview_warn_qss)
+                    preview_label.setText(f'目标路径已存在：{target}（请更换名称或直接打开已有项目）')
+                else:
+                    preview_label.setStyleSheet(preview_normal_qss)
+                    preview_label.setText(f'将创建于：{target}')
+            else:
+                preview_label.setStyleSheet(preview_normal_qss)
+                preview_label.setText('将创建于：<请选择项目根目录>')
+            if error_label.isVisible():
+                error_label.clear()
+                error_label.setVisible(False)
+
+        root_edit.textChanged.connect(_update_preview)
+        name_edit.textChanged.connect(_update_preview)
+        _update_preview()
+
+    @staticmethod
+    def _add_project_detail_fields(dialog: QDialog, form: QFormLayout) -> dict[str, LineEdit]:
+        """Build the optional metadata disclosure; the caller reads values on acceptance."""
         # P1-9：6 个可选元数据折叠进"项目详情"，首屏只留根目录+名称
         detail_btn = QToolButton(dialog)
         detail_btn.setText('项目详情（可选）')
@@ -1252,44 +1284,38 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow)
 
         detail_btn.toggled.connect(_toggle_detail)
+        return meta_edits
+
+    def _show_new_project_dialog(self) -> None:
+        """新建项目对话框：选目录 + 项目名 + 可选元数据 → create_project。"""
+        cancel_restore = getattr(self._page('homeInterface'), 'cancel_pending_restore', None)
+        if callable(cancel_restore):
+            cancel_restore()
+        if not self.page_coordinator.project.can_change_project():
+            return
+        if not self._backend_ready:
+            self._infobar('warning', '新建项目', '后端尚未就绪，请稍后再试')
+            return
+        if self.project_controller is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('新建项目')
+        dialog.setMinimumWidth(520)
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        root_edit, name_edit = self._new_project_identity_fields(dialog, form)
+        error_label = self._new_project_error_label(dialog)
+        self._add_project_path_preview(dialog, form, root_edit, name_edit, error_label)
+        meta_edits = self._add_project_detail_fields(dialog, form)
         layout.addLayout(form)
-
-        error_label = QLabel(dialog)
-        error_label.setWordWrap(True)
-        error_label.setVisible(False)
-        error_label.setStyleSheet(
-            f'color: {design_tokens.color("error", dark)};'
-            f'font-size: {constants.FONT_SIZE_SECONDARY}pt;'
-            'padding: 2px 2px 0px 2px;'
-        )
         layout.addWidget(error_label)
-
-        def _update_preview() -> None:
-            root = root_edit.text().strip()
-            name = name_edit.text().strip()
-            if root:
-                target = Path(root) / (name if name else '<项目名称>')
-                if name and target.exists():
-                    preview_label.setStyleSheet(preview_warn_qss)
-                    preview_label.setText(f'目标路径已存在：{target}（请更换名称或直接打开已有项目）')
-                else:
-                    preview_label.setStyleSheet(preview_normal_qss)
-                    preview_label.setText(f'将创建于：{target}')
-            else:
-                preview_label.setStyleSheet(preview_normal_qss)
-                preview_label.setText('将创建于：<请选择项目根目录>')
-            if error_label.isVisible():
-                error_label.clear()
-                error_label.setVisible(False)
 
         def _show_error(message: str, target_edit: LineEdit) -> None:
             error_label.setText(message)
             error_label.setVisible(True)
             target_edit.setFocus()
-
-        root_edit.textChanged.connect(_update_preview)
-        name_edit.textChanged.connect(_update_preview)
-        _update_preview()
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
