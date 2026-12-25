@@ -332,6 +332,8 @@ class ProjectSessionPort(Protocol):
 
 
 class ProjectRepositoryPort(Protocol):
+    def remove_recent_project(self, root: Path) -> int: ...
+
     def create(
         self,
         root: Path,

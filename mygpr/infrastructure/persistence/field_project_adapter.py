@@ -37,7 +37,7 @@ from mygpr.infrastructure.persistence.intermediate_cleanup import IntermediateCl
 from mygpr.infrastructure.persistence.processing_package_adapter import ProcessingPackageMixin
 from mygpr.infrastructure.persistence.project_relocation import staged_project_copy
 from mygpr.domain.project.names import display_name
-from mygpr.infrastructure.persistence.permanent_deletion import PermanentDeletionMixin
+from mygpr.infrastructure.persistence.permanent_deletion import PermanentDeletionMixin, RecentProjectRepositoryMixin
 from mygpr.infrastructure.persistence.spatial_adapter import SpatialPersistenceMixin
 from mygpr.infrastructure.persistence.velocity_adapter import VelocityPersistenceMixin
 from mygpr.infrastructure.persistence.grid_adapter import GridPersistenceMixin
@@ -882,7 +882,7 @@ class LegacyFieldProjectSession(
         )
 
 
-class LegacyFieldProjectRepository(ProjectRepositoryPort):
+class LegacyFieldProjectRepository(RecentProjectRepositoryMixin, ProjectRepositoryPort):
     """Create/open/restore projects through the established hybrid storage layer."""
 
     def create(

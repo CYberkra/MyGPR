@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Zero-dependency engineering GIS/CAD/Earth exporters (GeoTIFF, DXF R12, KML 2.2).
+"""Zero-dependency engineering GIS/CAD exporters (GeoTIFF, DXF R12).
 
 All writers are atomic (write hidden temp file, then rename into place) and
 avoid heavy native GIS stacks so headless CLI, GUI, and Windows builds share
@@ -8,14 +8,12 @@ one deterministic implementation.
 """
 from __future__ import annotations
 
-import math
 import re
 import struct
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from xml.sax.saxutils import escape as xml_escape
 
 import numpy as np
 
@@ -280,38 +278,6 @@ def export_spatial_dxf(
     return dest
 
 
-def _build_wgs84_converter(epsg: int | str | None):
-    code = parse_epsg_code(epsg)
-    if code is None or code in {4326, 4490}:
-        return lambda x, y: (float(x), float(y))
-    try:
-        from pyproj import Transformer
-    except ImportError as exc:
-        raise RuntimeError(
-            f"导出 KML 需要将 EPSG:{code} 转换为 WGS84 经纬度，但当前环境缺少 pyproj。"
-        ) from exc
-    transformer = Transformer.from_crs(f"EPSG:{code}", "EPSG:4326", always_xy=True)
-    return lambda x, y: tuple(float(v) for v in transformer.transform(float(x), float(y)))
-
-
-def _to_lonlat(point: Sequence[float], converter) -> tuple[float, float, float] | None:
-    if len(point) < 2:
-        return None
-    x, y = float(point[0]), float(point[1])
-    if not (math.isfinite(x) and math.isfinite(y)):
-        return None
-    z = float(point[2]) if len(point) >= 3 and math.isfinite(float(point[2])) else 0.0
-    lon, lat = converter(x, y)
-    if not (math.isfinite(lon) and math.isfinite(lat)):
-        return None
-    if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
-        raise ValueError(
-            f"KML 坐标超出 WGS84 经纬度范围 ({lon:.4f}, {lat:.4f})；"
-            "投影坐标请提供项目 EPSG 代码以便自动转换。"
-        )
-    return lon, lat, z
-
-
 def export_spatial_kml(
     destination: str | Path,
     *,
@@ -321,100 +287,8 @@ def export_spatial_kml(
     epsg: int | str | None = None,
     document_name: str = "MyGPR Spatial Export",
 ) -> Path:
-    """Write an OGC KML 2.2 file for Google Earth / QGIS with tracks, interfaces, and markers."""
-    dest = Path(destination)
-    if dest.suffix.lower() != ".kml":
-        dest = dest.with_suffix(".kml")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
-
-    converter = _build_wgs84_converter(epsg)
-    parts: list[str] = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<kml xmlns="http://www.opengis.net/kml/2.2">',
-        "<Document>",
-        f"  <name>{xml_escape(str(document_name))}</name>",
-        '  <Style id="trackStyle"><LineStyle><color>ffff8800</color><width>2.5</width></LineStyle></Style>',
-        '  <Style id="interfaceStyle"><LineStyle><color>ff2222ee</color><width>3.0</width></LineStyle></Style>',
-        '  <Style id="markerStyle"><IconStyle><color>ff33cc33</color><scale>1.0</scale></IconStyle></Style>',
-    ]
-
-    if tracks:
-        parts.append("  <Folder><name>测线轨迹</name>")
-        for idx, item in enumerate(tracks, start=1):
-            coords: list[str] = []
-            for pt in item.get("points", ()):
-                converted = _to_lonlat(pt, converter)
-                if converted is not None:
-                    coords.append(f"{converted[0]:.7f},{converted[1]:.7f},{converted[2]:.3f}")
-            if len(coords) < 2:
-                continue
-            name = xml_escape(str(item.get("name", f"Line-{idx}")))
-            parts.extend([
-                "    <Placemark>",
-                f"      <name>{name}</name>",
-                "      <styleUrl>#trackStyle</styleUrl>",
-                "      <LineString><tessellate>1</tessellate><coordinates>",
-                "        " + " ".join(coords),
-                "      </coordinates></LineString>",
-                "    </Placemark>",
-            ])
-        parts.append("  </Folder>")
-
-    if interfaces:
-        parts.append("  <Folder><name>解译界面</name>")
-        for idx, item in enumerate(interfaces, start=1):
-            coords = []
-            for pt in item.get("points", ()):
-                converted = _to_lonlat(pt, converter)
-                if converted is not None:
-                    coords.append(f"{converted[0]:.7f},{converted[1]:.7f},{converted[2]:.3f}")
-            if len(coords) < 2:
-                continue
-            name = xml_escape(str(item.get("name", f"Interface-{idx}")))
-            parts.extend([
-                "    <Placemark>",
-                f"      <name>{name}</name>",
-                "      <styleUrl>#interfaceStyle</styleUrl>",
-                "      <LineString><tessellate>1</tessellate><coordinates>",
-                "        " + " ".join(coords),
-                "      </coordinates></LineString>",
-                "    </Placemark>",
-            ])
-        parts.append("  </Folder>")
-
-    if markers:
-        parts.append("  <Folder><name>标注目标</name>")
-        for idx, item in enumerate(markers, start=1):
-            pt = (
-                float(item.get("lon", item.get("x", float("nan")))),
-                float(item.get("lat", item.get("y", float("nan")))),
-                float(item.get("z", 0.0) or 0.0),
-            )
-            use_conv = (lambda x, y: (x, y)) if ("lon" in item and "lat" in item) else converter
-            converted = _to_lonlat(pt, use_conv)
-            if converted is None:
-                continue
-            name = xml_escape(str(item.get("label", item.get("name", f"Target-{idx}"))))
-            desc = xml_escape(str(item.get("description", "")))
-            parts.extend([
-                "    <Placemark>",
-                f"      <name>{name}</name>",
-                f"      <description>{desc}</description>" if desc else "",
-                "      <styleUrl>#markerStyle</styleUrl>",
-                f"      <Point><coordinates>{converted[0]:.7f},{converted[1]:.7f},{converted[2]:.3f}</coordinates></Point>",
-                "    </Placemark>",
-            ])
-        parts.append("  </Folder>")
-
-    parts.extend(["</Document>", "</kml>"])
-    xml_text = "\n".join(line for line in parts if line != "") + "\n"
-    try:
-        tmp.write_text(xml_text, encoding="utf-8")
-        tmp.replace(dest)
-    finally:
-        tmp.unlink(missing_ok=True)
-    return dest
+    """Reserved API: new project KML export is deferred pending review."""
+    raise NotImplementedError("新增 KML 工程导出暂缓开放。")
 
 
 __all__ = [

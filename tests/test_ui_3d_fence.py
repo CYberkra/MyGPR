@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+pytest.importorskip("PyQt6")
+
 from ui.widgets.trajectory_3d_view import (
     build_bscan_fence_mesh,
     build_horizontal_slice_mesh,

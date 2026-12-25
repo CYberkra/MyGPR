@@ -1,5 +1,8 @@
 """Generic 2D texture atlas contract, independent of the surface mesh."""
 import numpy as np
+import pytest
+
+pytest.importorskip("PyQt6")
 
 from ui.widgets.textured_surface import build_image_atlas
 

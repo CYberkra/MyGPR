@@ -49,7 +49,13 @@ def test_deletion_service_allows_cleaning_unavailable_project_without_manifest(t
     stray_file = missing_dir / "user_notes.txt"
     stray_file.write_text("keep me", encoding="utf-8")
 
+    removed_roots = []
+
     class _FakeProjects:
+        def remove_recent_project(self, root):
+            removed_roots.append(Path(root))
+            return 1
+
         def list_open_projects(self):
             return []
 
@@ -61,15 +67,7 @@ def test_deletion_service_allows_cleaning_unavailable_project_without_manifest(t
     assert plan.fingerprint == _STALE_RECENT_FINGERPRINT
     assert plan.root == str(missing_dir)
 
-    removed_roots = []
-
-    class _FakeRecentStore:
-        def remove(self, path):
-            removed_roots.append(Path(path))
-            return 1
-
-    with patch("core.field_project_operations.RecentProjectsStore", return_value=_FakeRecentStore()):
-        result = service.execute(plan)
+    result = service.execute(plan)
 
     assert result == str(missing_dir)
     assert removed_roots == [missing_dir]

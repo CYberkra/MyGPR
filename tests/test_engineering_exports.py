@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 import struct
-import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -96,20 +95,12 @@ def test_export_spatial_dxf_writes_layers_polylines_and_markers(tmp_path: Path) 
     assert text.strip().endswith("EOF")
 
 
-def test_export_spatial_kml_parses_as_valid_xml_with_escaped_labels(tmp_path: Path) -> None:
-    out = export_spatial_kml(
-        tmp_path / "site_earth.kml",
-        tracks=[{"name": "Line <1>", "points": [(106.5001, 31.1001, 320.0), (106.5010, 31.1005, 322.0)]}],
-        interfaces=[{"name": "Basal & Slide", "points": [(106.5001, 31.1001, 315.0), (106.5010, 31.1005, 317.0)]}],
-        markers=[{"lon": 106.5005, "lat": 31.1003, "z": 318.0, "label": "Target A & B"}],
-        epsg=4326,
-        document_name="Yingshan <Demo>",
-    )
-    root = ET.fromstring(out.read_text(encoding="utf-8"))
-    ns = {"kml": "http://www.opengis.net/kml/2.2"}
-    placemarks = root.findall(".//kml:Placemark", ns)
-    assert len(placemarks) == 3
-    names = [pm.findtext("kml:name", default="", namespaces=ns) for pm in placemarks]
-    assert "Line <1>" in names
-    assert "Basal & Slide" in names
-    assert "Target A & B" in names
+def test_new_project_kml_export_is_deferred_without_writing(tmp_path: Path) -> None:
+    from core.field_spatial_store import FieldSpatialStoreMixin
+
+    destination = tmp_path / "deferred.kml"
+    with pytest.raises(NotImplementedError):
+        export_spatial_kml(destination)
+    assert not destination.exists()
+    with pytest.raises(NotImplementedError):
+        FieldSpatialStoreMixin.export_project_spatial_kml(object())

@@ -339,32 +339,8 @@ class FieldSpatialStoreMixin:
         return out
 
     def export_project_spatial_kml(self, *, filename: str | None = None) -> Path:
-        """Export project tracks, basal interfaces, and targets to OGC KML 2.2."""
-        from core.engineering_exports import export_spatial_kml
-
-        name = filename or "project_spatial_deliverable.kml"
-        dest = self.root / "spatial" / name
-        crs = getattr(self.manifest, "coordinate_system", "") or None
-        tracks, interfaces, markers = self._collect_project_spatial_vectors(prefer_lonlat=True)
-        out = export_spatial_kml(
-            dest,
-            tracks=tracks,
-            interfaces=interfaces,
-            markers=markers,
-            epsg=crs,
-            document_name=getattr(self.manifest, "name", "MyGPR Project") or "MyGPR Project",
-        )
-        self.register_project_export(
-            out,
-            export_kind="project_spatial_kml",
-            metadata={
-                "track_count": len(tracks),
-                "interface_count": len(interfaces),
-                "marker_count": len(markers),
-            },
-        )
-        self.append_log(f"导出项目 KML 空间成果：{out.relative_to(self.root).as_posix()}")
-        return out
+        """Reserved API: do not collect project data while export is deferred."""
+        raise NotImplementedError("新增 KML 工程导出暂缓开放。")
 
 
 def _to_float(value: Any, default: float | None = 0.0) -> float | None:

@@ -129,8 +129,7 @@ class PermanentDeletionService:
     def execute(self, plan: DeletionPlan):
         if plan.kind == 'project':
             if plan.fingerprint == _STALE_RECENT_FINGERPRINT:
-                from core.field_project_operations import RecentProjectsStore
-                RecentProjectsStore().remove(Path(plan.root))
+                self.projects.remove_recent_project(plan.root)
                 return plan.root
 
             def validate(session):

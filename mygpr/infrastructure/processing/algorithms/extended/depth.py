@@ -8,7 +8,6 @@ from scipy.interpolate import interp1d
 
 from mygpr.domain.velocity.velocity_model import (
     VelocityModel1D,
-    VelocityModel2D,
     parse_velocity_model,
 )
 

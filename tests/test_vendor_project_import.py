@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 
 import numpy as np
+import pytest
 
 from core.field_import_preview import build_import_preflight
 from core.field_project_operations import (
@@ -15,7 +16,6 @@ from core.field_project_operations import (
 )
 from core.gpr_vendor_readers import VENDOR_DIRECT_IMPORT_EXTENSIONS
 from core.field_project_operations import RecentProjectsStore
-from ui.file_drop import DATA_SUFFIXES
 
 
 def _write_mala_rd3(directory: Path, stem: str = "line_mala", samples: int = 40, traces: int = 12) -> Path:
@@ -115,4 +115,7 @@ def test_invalid_vendor_dzt_fails_preflight_cleanly(tmp_path: Path) -> None:
 
 
 def test_file_drop_accepts_all_vendor_direct_extensions() -> None:
+    pytest.importorskip("PyQt6")
+    from ui.file_drop import DATA_SUFFIXES
+
     assert VENDOR_DIRECT_IMPORT_EXTENSIONS.issubset(DATA_SUFFIXES)
