@@ -6,11 +6,25 @@ from mygpr.domain.velocity.models import (
     HyperbolaFit,
     VelocityPick,
 )
+from mygpr.domain.velocity.velocity_model import (
+    C_M_PER_NS,
+    VelocityControlProfile,
+    VelocityLayer,
+    VelocityModel1D,
+    VelocityModel2D,
+    parse_velocity_model,
+)
 
 __all__ = [
+    "C_M_PER_NS",
     "VELOCITY_ANALYSIS_EVIDENCE_SCHEMA",
     "HyperbolaFit",
     "VelocityAnalysisError",
+    "VelocityControlProfile",
+    "VelocityLayer",
+    "VelocityModel1D",
+    "VelocityModel2D",
     "VelocityPick",
     "fit_hyperbola",
+    "parse_velocity_model",
 ]
