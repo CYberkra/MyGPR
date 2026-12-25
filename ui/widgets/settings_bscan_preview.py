@@ -182,10 +182,11 @@ class SettingsBScanPreview(QFrame):
 
         self._caption = QLabel(self)
         self._caption.setObjectName('settingsBscanCaption')
+        self._caption.setTextFormat(Qt.TextFormat.PlainText)
         self._caption.setWordWrap(True)
         self._caption.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        # All three modes reserve the same four-line area; short hints never steal plot height.
-        self._caption.setMinimumHeight(self._caption.fontMetrics().lineSpacing() * 4 + 4)
+        # All three modes reserve the same five-line area; short hints never steal plot height.
+        self._caption.setMinimumHeight(self._caption.fontMetrics().lineSpacing() * 5 + 8)
         self._caption.setMaximumHeight(self._caption.minimumHeight())
         self._layout.addWidget(self._caption)
         self._update_caption()
@@ -197,7 +198,7 @@ class SettingsBScanPreview(QFrame):
         self.setStyleSheet(f'''
             QFrame#settingsBscanPreview {{
                 background: {palette['plot_background']};
-                border: 1px solid {palette['border_default']}; border-radius: 7px;
+                border: 1px solid {palette['border_default']}; border-radius: 6px;
             }}
             QLabel#settingsBscanTitle {{ color: {palette['text_primary']}; font-weight: 600; }}
             QLabel#settingsBscanCaption {{ color: {palette['plot_foreground']}; padding: 2px; }}
@@ -311,6 +312,7 @@ class SettingsBScanPreview(QFrame):
         self.setAccessibleName(f'{self._title.text()} B-scan 显示预览')
         if not current:
             text = _BASELINE_HINT if self._baseline.isChecked() else '三条反射的原始幅值由浅到深递减。'
+            self._caption.setToolTip('')
             self._caption.setText(text)
             return
         rows = int(bundle.sample_count or bundle.matrix.shape[0])
@@ -318,8 +320,10 @@ class SettingsBScanPreview(QFrame):
         preview_rows, preview_columns = bundle.matrix.shape
         sample_ratio = _preview_ratio(bundle.sample_indices, rows, preview_rows)
         trace_ratio = _preview_ratio(bundle.trace_indices, columns, preview_columns)
+        title = bundle.title or "当前测线"
+        self._caption.setToolTip(title)
         text = (
-            f'{bundle.title or "当前测线"} · 原始 {rows} × {columns} → '
+            f'{title} · 原始 {rows} × {columns} → '
             f'预览 {preview_rows} × {preview_columns}（采样点 × 道）\n'
             f'采样约 1:{sample_ratio} · 道约 1:{trace_ratio}'
         )

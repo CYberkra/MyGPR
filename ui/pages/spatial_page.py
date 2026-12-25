@@ -140,6 +140,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialCScanMixi
         """恢复折叠状态 + 底图源选择（共享实例注入后生效；未注入不读盘）。"""
         self._restore_panel_state()
         sm = self._sm
+        if sm is None or sm.get('spatial_right_collapsed') is None:
+            self._right_panel.set_collapsed(True, animate=False)
         if sm is None:
             return
         source = str(sm.get('spatial_basemap_source', DEFAULT_TILE_SOURCE))
@@ -164,12 +166,12 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialCScanMixi
     # ============================================================ UI 构建
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(*constants.PAGE_MARGINS)
-        root.setSpacing(constants.PAGE_SPACING)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(8)
         self._build_spatial_header(root)
 
         columns = QHBoxLayout()
-        columns.setSpacing(constants.PAGE_SPACING)
+        columns.setSpacing(8)
         root.addLayout(columns, 1)
 
         self._build_left_column(columns)
@@ -319,6 +321,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialCScanMixi
         view_card, view_layout = make_segment_card(
             '', self._view_segment, parent=self)
 
+        view_layout.setContentsMargins(4, 4, 4, 4)
+        view_layout.setSpacing(4)
         self._view_stack = QStackedWidget(view_card)
         self._map_view = MapView(view_card)
         self._map_view.sync_track_button.clicked.connect(self._request_missing_track_sync)
@@ -351,6 +355,10 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialCScanMixi
 
         detail_card, detail_layout = make_card('测线详情')
         self._detail_card = detail_card
+        from PyQt6.QtGui import QFont
+        mono_val = QFont()
+        mono_val.setFamilies(list(constants.FONT_MONO_STACK))
+        mono_val.setPointSize(constants.FONT_SIZE_SECONDARY)
         self._detail_labels = {}
         for key, title in (('name', '名称'), ('traces', '道数'),
                            ('elevation', '高程范围'), ('rtk', 'RTK状态'),
@@ -362,6 +370,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialCScanMixi
             row.addWidget(title_label)
             value_label = CaptionLabel('--', detail_card)
             value_label.setWordWrap(True)
+            if key in ('traces', 'elevation'):
+                value_label.setFont(mono_val)
             row.addWidget(value_label, 1)
             detail_layout.addLayout(row)
             self._detail_labels[key] = value_label
@@ -381,6 +391,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialCScanMixi
             title_label.setMinimumWidth(88)
             row.addWidget(title_label)
             value_label = CaptionLabel('--', coverage_card)
+            value_label.setFont(mono_val)
             value_label.setWordWrap(True)
             row.addWidget(value_label, 1)
             coverage_layout.addLayout(row)
@@ -475,6 +486,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialCScanMixi
 
     def _update_track_empty_state(self) -> None:
         self._line_list.parentWidget().setVisible(self._has_track_points)
+        self._prefetch_btn.setEnabled(self._has_track_points)
+        self._prefetch_btn.setToolTip('' if self._has_track_points else '需要测线定位轨迹')
         if not self._lines_by_id and not self._tracks:
             message = '暂无测线'
         elif self._has_track_points and not self._checked_tracks():

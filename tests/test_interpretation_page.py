@@ -18,6 +18,26 @@ def _artifacts():
     ]
 
 
+def test_narrow_session_keeps_sample_header_and_dirty_state_visible(qapp):
+    page = InterpretationPage()
+    try:
+        page.resize(870, 560)
+        page.set_session_active(True)
+        page.show()
+        page._on_point_picked(142, 288)
+        qapp.processEvents()
+        assert page._bscan._fullscreen_btn.isHidden()
+        table = page._points_table
+        assert table.columnWidth(2) >= table.fontMetrics().horizontalAdvance('采样点')
+        assert table.item(0, 2).text() == '289'
+        assert page._session_status_label.font().bold()
+        page.set_saved_status('draft')
+        assert not page._session_status_label.font().bold()
+        assert page._save_btn.isVisible()
+    finally:
+        page.close()
+
+
 class TestArtifactCombo:
     def test_default_is_raw_data(self, qapp):
         page = InterpretationPage()

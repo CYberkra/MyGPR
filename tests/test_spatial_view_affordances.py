@@ -138,6 +138,11 @@ class TestRightColumnTopAligned:
             SpatialTrackPoint(1, 500001.0, 4000001.0),
         ), 'EPSG:32648')])
         spatial._line_list.setCurrentRow(0)
+        # Two cards are layout-tested with the intentionally collapsed-by-default
+        # detail panel opened, just as the user would see them.
+        assert not spatial._right_panel.isHidden()
+        assert spatial._right_panel.is_collapsed()
+        spatial._right_panel.set_collapsed(False, animate=False)
         settle(qapp)
 
     def test_cards_not_stretched_to_half(self, spatial, qapp):

@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QDialog, QFormLayout, QHBoxLayout, QLabel, QSplitter, QToolButton,
+    QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QSplitter, QToolButton,
     QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
@@ -34,6 +34,7 @@ from ui.qt_defer import defer_call
 from ui.logger_config import setup_logger
 from ui.settings_manager import SettingsManager
 from ui.theme_helpers import apply_theme, control_palette
+from ui.theme_qss import build_role_qss
 from ui.widgets.file_tree_panel import FileTreePanel
 from ui.widgets.segment_tabs import SlimSegment
 
@@ -66,6 +67,7 @@ def _import_page_class(module_path: str, class_name: str):
 
 HomePage = _import_page_class('ui.pages.home_page', 'HomePage')
 ProjectPage = _import_page_class('ui.pages.project_page', 'ProjectPage')
+AgentPage = _import_page_class('ui.pages.agent_page', 'AgentPage')
 ProcessingPage = _import_page_class('ui.pages.processing_page', 'ProcessingPage')
 InterpretationPage = _import_page_class('ui.pages.interpretation_page', 'InterpretationPage')
 SpatialPage = _import_page_class('ui.pages.spatial_page', 'SpatialPage')
@@ -86,6 +88,7 @@ def _camel_to_snake(name: str) -> str:
 
 
 BackendController = _import_controller_class('BackendController')
+AgentController = _import_controller_class('AgentController')
 ProjectController = _import_controller_class('ProjectController')
 ProcessingController = _import_controller_class('ProcessingController')
 InterpretationController = _import_controller_class('InterpretationController')
@@ -192,9 +195,11 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.stackedWidget.setAnimationEnabled(False)
         # 禁用 Mica 亚克力背景：Win11 24H2 上浅色 Mica Backdrop 渲染失效，
         # 会导致标题栏/导航栏整片透明、透出桌面（浅色主题"基本不可用"的根因）。
-        # 禁用后窗口自行绘制实色背景（浅 #f0f4f9 / 深 #202020），
+        # 禁用后窗口使用工作台的主题底色，
         # 深浅主题都能稳定渲染，且在 Win10/Win11 各版本表现一致。
         self.setMicaEffectEnabled(False)
+        from ui.design_tokens import color
+        self.setCustomBackgroundColor(color('bg_surface', False), color('bg_surface', True))
         # 屏幕自适应：目标 1450×850，但不超过可用桌面的 92%；最小尺寸同样
         # 受屏幕约束，避免小屏/高缩放机器上窗口比屏幕大、按钮被挤出可视区。
         from PyQt6.QtWidgets import QApplication
@@ -228,6 +233,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
     def _create_controllers(self) -> None:
         """控制器缺失（A3 未交付）时为 None，connect 时判空。"""
         self.backend_controller = BackendController(self) if BackendController else None
+        self.agent_controller = AgentController(self) if AgentController else None
         self.project_controller = ProjectController(self) if ProjectController else None
         self.processing_controller = ProcessingController(self) if ProcessingController else None
         self.interpretation_controller = (
@@ -236,7 +242,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
 
         # 注入 backend
         if self.backend_controller is not None:
-            for ctrl in (self.project_controller, self.processing_controller,
+            for ctrl in (self.agent_controller, self.project_controller, self.processing_controller,
                          self.interpretation_controller, self.delivery_controller):
                 if ctrl is not None and hasattr(ctrl, 'set_backend'):
                     ctrl.set_backend(self.backend_controller)
@@ -286,6 +292,40 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.pages[object_name] = page
         if object_name == 'projectInterface' and hasattr(page, 'workspace_state_changed'):
             page.workspace_state_changed.connect(self._update_workspace_navigation)
+        if (object_name == 'processingInterface'
+                and hasattr(page, 'line_changed')
+                and getattr(self, '_agent_drawer', None) is not None
+                and hasattr(self._agent_drawer, 'select_line')):
+            page.line_changed.connect(self._agent_drawer.select_line)
+        if object_name == 'agentInterface' and hasattr(page, 'open_settings_requested'):
+            page.open_settings_requested.connect(self._open_agent_settings)
+            self._connect_agent_page(page)
+
+    def _connect_agent_page(self, page) -> None:
+        if hasattr(page, 'apply_step_requested'):
+            page.apply_step_requested.connect(self._apply_agent_step)
+        if hasattr(page, 'apply_all_requested'):
+            page.apply_all_requested.connect(self._apply_agent_all_steps)
+        controller = self.agent_controller
+        if controller is None or not hasattr(page, 'analysis_requested'):
+            return
+        page.analysis_requested.connect(controller.analyze)
+        page.cancel_requested.connect(controller.cancel)
+        page.refresh_requested.connect(controller.refresh_context)
+        controller.contexts_ready.connect(page.set_projects)
+        controller.context_failed.connect(page.set_context_error)
+        controller.busy_changed.connect(page.set_busy)
+        controller.progress_changed.connect(page.set_progress)
+        controller.plan_ready.connect(page.set_plan)
+        controller.plan_failed.connect(page.set_error)
+        controller.cancelled.connect(page.set_cancelled)
+
+    def _open_agent_settings(self) -> None:
+        settings_page = self._page('settingsInterface')
+        select_category = getattr(settings_page, 'select_category', None)
+        if callable(select_category):
+            select_category('agent')
+        self._goto_page('settingsInterface')
 
     def _wire_new_bscan_view(self, view) -> None:
         """Future split views inherit global defaults and persist user changes once."""
@@ -397,6 +437,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if self._backend_ready and self.processing_controller is not None:
             self.processing_controller.load_methods()
         self._inject_page_settings()
+        if self.agent_controller is not None and self._backend_ready:
+            self.agent_controller.refresh_context()
         if not self._backend_ready:
             # 预热期间后端可能仍未就绪：补齐延后页的禁用态
             # 遍历用 list() 快照：setEnabled 会走 Qt 事件/布局，理论上可能
@@ -452,6 +494,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.output_panel = OutputPanel(self) if OutputPanel else None
         if self.output_panel is not None and hasattr(self.output_panel, 'set_settings_manager'):
             self.output_panel.set_settings_manager(self.settings)
+            if (self.settings is None
+                    or self.settings.get('output_panel_open') is None):
+                self.output_panel.restore_layout('log', False)
 
         # 右列容器：页签条（内含标题栏 48px 净空）/ 竖向 QSplitter[
         # 内容行(widgetLayout: 文件树|页面，stretch 1) / 输出面板（高度可拖）]
@@ -501,6 +546,22 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_panel = FileTreePanel(self)
         self._file_tree_panel.set_settings_manager(self.settings)
         self.widgetLayout.insertWidget(0, self._file_tree_panel, 0)
+        self._agent_drawer = AgentPage(self) if AgentPage else None
+        if self._agent_drawer is not None:
+            self._agent_drawer.setFixedWidth(360)
+            if hasattr(self._agent_drawer, 'set_close_button_visible'):
+                self._agent_drawer.set_close_button_visible(True)
+            if hasattr(self._agent_drawer, 'close_requested'):
+                self._agent_drawer.close_requested.connect(
+                    lambda: self._set_agent_drawer_open(False))
+            if hasattr(self._agent_drawer, 'open_settings_requested'):
+                self._agent_drawer.open_settings_requested.connect(
+                    self._open_agent_settings)
+            self._connect_agent_page(self._agent_drawer)
+            self.widgetLayout.addWidget(self._agent_drawer, 0)
+            drawer_open = bool(self.settings.get('agent_drawer_open')) if self.settings else False
+            self._set_agent_drawer_open(drawer_open, remember=False)
+        self._apply_role_qss(isDarkTheme())
         self.stackedWidget.currentChanged.connect(self._on_page_switched)
         # currentChanged 不为"启动即所在的初始页"触发，补一次初始页应用，
         # 否则初始页（主页）在打开项目前一直停留在面板默认的展开态
@@ -518,7 +579,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         """
         bar = QWidget(self)
         bar.setObjectName('topNavBar')
-        layout = QHBoxLayout(bar)
+        layout = QGridLayout(bar)
+        layout.setColumnStretch(0, 1)
+        layout.setColumnStretch(2, 1)
         layout.setContentsMargins(16, 48, 16, 0)
         bar.setFixedHeight(48 + constants.NAV_TOP_BAR_HEIGHT)
         self._top_nav_bar = bar
@@ -526,41 +589,49 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         track = QWidget(bar)
         track.setObjectName('topNavTrack')
         track_layout = QHBoxLayout(track)
-        track_layout.setContentsMargins(3, 3, 3, 3)
+        track_layout.setContentsMargins(0, 0, 0, 0)
         track_layout.setSpacing(0)
         self._top_nav_track = track
-        self._top_nav = SlimSegment(track)
+        self._top_nav = SlimSegment(track, navigation=True)
         for object_name, text in self._nav_specs:
             self._top_nav.addItem(object_name, text)
         self._top_nav.currentItemChanged.connect(self._on_top_nav_changed)
         track_layout.addWidget(self._top_nav)
         # 药丸居中（评审 P1-5）：两侧对称 stretch，消除"重心偏左、
         # 右半条空白"的失衡感
+        # 左侧：侧栏开关（紧贴项目切换）+ 项目切换下拉
+        left_row = QHBoxLayout()
+        left_row.setContentsMargins(0, 0, 0, 0)
+        left_row.setSpacing(6)
+        self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
+        self._file_tree_btn.setCheckable(True)
+        self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        self._file_tree_btn.setToolTip('项目资源 (Ctrl+B)')
+        self._file_tree_btn.setAccessibleName('项目资源')
+        self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
+        self._file_tree_btn.clicked.connect(self._toggle_file_tree)
+        left_row.addWidget(self._file_tree_btn)
         self._project_switch_btn = PushButton('选择项目', bar, FIF.FOLDER)
         self._project_switch_btn.setMaximumWidth(220)
         self._project_switch_btn.setToolTip('切换项目 / 新建 / 打开 / 关闭')
         self._project_switch_btn.setAccessibleName('项目切换')
         self._project_switch_btn.clicked.connect(self._show_project_switch_menu)
-        layout.addWidget(self._project_switch_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addStretch(1)
-        layout.addWidget(track, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addStretch(1)
-        # 右端双开关：文件树 (Ctrl+B) / 输出面板 (Ctrl+J)，快捷键入口对等曝光
-        self._file_tree_btn = TransparentToolButton(WorkbenchIcon.DIRECTORY_TREE, bar)
-        self._file_tree_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
-        self._file_tree_btn.setToolTip('文件树 (Ctrl+B)')
-        self._file_tree_btn.setAccessibleName('文件树')
-        self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
-        self._file_tree_btn.clicked.connect(self._toggle_file_tree)
-        layout.addWidget(self._file_tree_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._output_btn = TransparentToolButton(WorkbenchIcon.TASK_LIST, bar)
-        self._output_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
-        self._output_btn.setToolTip('输出面板：日志 / 任务 (Ctrl+J)')
-        self._output_btn.setAccessibleName('输出面板：日志和任务')
-        self._output_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
-        if self.output_panel is not None:
-            self._output_btn.clicked.connect(self.output_panel.toggle_panel)
-        layout.addWidget(self._output_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        left_row.addWidget(self._project_switch_btn)
+        layout.addLayout(left_row, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(track, 0, 1, Qt.AlignmentFlag.AlignCenter)
+        actions = QHBoxLayout()
+        actions.setSpacing(4)
+        actions.addStretch(1)
+        layout.addLayout(actions, 0, 2)
+        # 右端保留 Agent 副驾驶 (Ctrl+Shift+A)；输出面板由底栏点击或 Ctrl+J 切换。
+        self._agent_btn = PushButton('Agent', bar, FIF.ROBOT)
+        self._agent_btn.setObjectName('topAgentPill')
+        self._agent_btn.setCheckable(True)
+        self._agent_btn.setFixedHeight(constants.TOOL_BTN_SIZE[1])
+        self._agent_btn.setToolTip('Agent 副驾驶 (Ctrl+Shift+A)')
+        self._agent_btn.setAccessibleName('Agent 副驾驶')
+        self._agent_btn.clicked.connect(self._toggle_agent_drawer)
+        actions.addWidget(self._agent_btn)
         self._apply_top_nav_style()
         # 初始选中第一个页面（与 addSubInterface 的初始 stack 页一致）
         if self._nav_specs:
@@ -604,12 +675,10 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if tree is not None:
             tree.setVisible(state != 'startup')
         tree_button = getattr(self, '_file_tree_btn', None)
-        current = self.stackedWidget.currentWidget()
-        current_name = current.objectName() if current is not None else ''
         if tree_button is not None:
-            tree_button.setVisible(state != 'startup' and current_name != 'processingInterface')
+            tree_button.setVisible(state != 'startup')
             tree_button.setEnabled(state != 'startup')
-            tree_button.setToolTip('文件树 (Ctrl+B)' if state != 'startup' else '打开项目后可查看项目资源')
+            tree_button.setToolTip('项目资源 (Ctrl+B)' if state != 'startup' else '打开项目后可查看项目资源')
         for key in ('processingInterface', 'interpretationInterface', 'spatialInterface'):
             item = nav.items.get(key)
             if item is None:
@@ -620,17 +689,30 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             item.setEnabled(not reason)
             item.setToolTip(reason)
 
+    def _apply_role_qss(self, dark: bool) -> None:
+        """Apply declarative [uiRole=...] QSS from design_tokens."""
+        target = getattr(self, '_right_area', None)
+        if target is not None:
+            target.setStyleSheet(build_role_qss(bool(dark)))
+
     def _apply_top_nav_style(self) -> None:
-        """页签条底部分隔线 + 药丸轨道底色，深浅主题跟随（control_palette 单源）。"""
-        pal = control_palette(isDarkTheme())
+        """页签条底色、分隔线与右上 Agent 胶囊高亮跟随工作台主题。"""
+        from ui.design_tokens import color as token_color, rgba as token_rgba
+        dark = isDarkTheme()
+        pal = control_palette(dark)
         line = pal['nav_line']
-        track = pal['nav_track']
-        from ui.design_tokens import color, radius
+        accent = token_color('primary', dark)
+        accent_soft = token_rgba('primary', 0.16 if dark else 0.10, dark)
+        accent_line = token_rgba('primary', 0.48, dark)
         if getattr(self, '_top_nav_bar', None) is not None:
             self._top_nav_bar.setStyleSheet(
                 f'#topNavBar {{ background: {pal["surface"]}; border-bottom: 1px solid {line}; }}'
-                f'#topNavTrack {{ background: {track}; border: 1px solid {color("border_default")};'
-                f' border-radius: {radius("lg")}px; }}')
+                '#topNavTrack { background: transparent; border: none; }'
+                f'PushButton#topAgentPill {{ padding: 0 10px; border-radius: 6px; '
+                f'border: 1px solid {accent_line}; color: {accent}; background: transparent; }}'
+                f'PushButton#topAgentPill:hover {{ background: {accent_soft}; }}'
+                f'PushButton#topAgentPill:checked {{ background: {accent_soft}; '
+                f'border: 1px solid {accent}; font-weight: 600; }}')
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -711,7 +793,105 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if panel is not None:
             panel.toggle_panel()
 
+    def _toggle_agent_drawer(self) -> None:
+        """顶栏右端钮 / Ctrl+Shift+A：收/展全局右侧 Agent 副驾驶抽屉。"""
+        drawer = getattr(self, '_agent_drawer', None)
+        if drawer is None:
+            return
+        want_open = not bool(getattr(self, '_agent_drawer_open', not drawer.isHidden()))
+        self._set_agent_drawer_open(want_open)
+
+    def _set_agent_drawer_open(
+        self, open_: bool, *, remember: bool = True, animate: bool | None = None
+    ) -> None:
+        drawer = getattr(self, '_agent_drawer', None)
+        if drawer is None:
+            return
+        from PyQt6.QtCore import QEasingCurve, QVariantAnimation
+        from ui.motion import animations_enabled
+
+        open_ = bool(open_)
+        self._agent_drawer_open = open_
+        target_w = 360 if open_ else 0
+        use_anim = (animations_enabled() and self.isVisible()
+                    and (remember if animate is None else bool(animate)))
+
+        btn = getattr(self, '_agent_btn', None)
+        if btn is not None:
+            btn.setChecked(open_)
+        if remember and self.settings is not None:
+            self.settings.set('agent_drawer_open', open_)
+            self.settings.save()
+
+        anim = getattr(self, '_agent_drawer_anim', None)
+        if anim is not None:
+            anim.stop()
+
+        if not use_anim:
+            drawer.setFixedWidth(360)
+            drawer.setVisible(open_)
+            return
+
+        if open_:
+            start_w = drawer.width() if not drawer.isHidden() else 0
+            drawer.setFixedWidth(start_w)
+            drawer.setVisible(True)
+        else:
+            start_w = drawer.width() if not drawer.isHidden() else 0
+            if start_w <= 0:
+                drawer.setVisible(False)
+                return
+
+        if anim is None:
+            anim = QVariantAnimation(self)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.setDuration(180)
+            anim.valueChanged.connect(lambda val: drawer.setFixedWidth(int(val)))
+
+            def _on_finished() -> None:
+                if not getattr(self, '_agent_drawer_open', False):
+                    drawer.setVisible(False)
+                drawer.setFixedWidth(360)
+
+            anim.finished.connect(_on_finished)
+            self._agent_drawer_anim = anim
+
+        anim.setStartValue(int(start_w))
+        anim.setEndValue(int(target_w))
+        anim.start()
+
+    def _ensure_processing_page(self):
+        page = self.pages.get('processingInterface')
+        if page is None and self._deferred_specs:
+            self.ensure_pages_ready()
+            page = self.pages.get('processingInterface')
+        if page is not None:
+            self.switchTo(page)
+        return page
+
+    def _apply_agent_step(self, line_id: str, method_id: str, params: dict) -> None:
+        self._apply_agent_all_steps(line_id, [(method_id, params)])
+
+    def _apply_agent_all_steps(self, line_id: str, steps: list) -> None:
+        if not steps:
+            return
+        drawer = getattr(self, '_agent_drawer', None)
+        plan = drawer.applicable_plan() if drawer is not None else None
+        if plan is None or plan.line_id != line_id:
+            self._infobar('warning', 'Agent 建议', '当前方案已失效，请重新生成。')
+            return
+        page = self._ensure_processing_page()
+        apply = getattr(page, 'append_agent_steps', None)
+        if not callable(apply) or not apply(plan.project_id, plan.line_id, plan.artifact_id, steps):
+            self._infobar('warning', 'Agent 建议', '请切换到方案对应且可编辑的测线和数据源后再加入。')
+            return
+        drawer.confirm_apply()
+        self._infobar('success', 'Agent 建议', f'已将 {len(steps)} 个步骤加入处理链')
+
     def _on_file_tree_collapsed_changed(self, collapsed: bool) -> None:
+        btn = getattr(self, '_file_tree_btn', None)
+        if btn is not None:
+            btn.setChecked(not bool(collapsed))
         processing = self._page('processingInterface')
         setter = getattr(processing, 'set_project_resources_visible', None)
         if callable(setter):
@@ -747,6 +927,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_toggle = QShortcut(QKeySequence('Ctrl+B'), self)
         self._file_tree_toggle.setContext(Qt.ShortcutContext.WindowShortcut)
         self._file_tree_toggle.activated.connect(self._toggle_file_tree)
+        self._agent_drawer_toggle = QShortcut(QKeySequence('Ctrl+Shift+A'), self)
+        self._agent_drawer_toggle.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._agent_drawer_toggle.activated.connect(self._toggle_agent_drawer)
         self._shortcuts_help = QShortcut(QKeySequence("F1"), self)
         self._shortcuts_help.setContext(Qt.ShortcutContext.WindowShortcut)
         self._shortcuts_help.activated.connect(self._show_shortcuts_dialog)
@@ -758,7 +941,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         settings_page = self._page('settingsInterface')
 
         # ---------------- 控制器日志转发（三级通道之一）
-        controllers = (self.backend_controller, self.project_controller,
+        controllers = (self.backend_controller, self.agent_controller, self.project_controller,
                        self.processing_controller, self.interpretation_controller,
                        self.delivery_controller)
         for ctrl in controllers:
@@ -771,6 +954,17 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 self.backend_controller.backend_ready.connect(self._on_backend_ready)
             if hasattr(self.backend_controller, 'backend_failed'):
                 self.backend_controller.backend_failed.connect(self._on_backend_failed)
+
+        # Agent 只跟随已打开项目的只读目录；上下文变化先取消在途方案请求。
+        if self.agent_controller is not None and self.project_controller is not None:
+            self.project_controller.project_opened.connect(
+                lambda _summary: self.agent_controller.refresh_context())
+            self.project_controller.project_closed.connect(self.agent_controller.cancel)
+            self.project_controller.project_closed.connect(self.agent_controller.refresh_context)
+            self.project_controller.lines_updated.connect(
+                lambda _lines: self.agent_controller.refresh_context())
+            self.project_controller.artifacts_updated.connect(
+                lambda _line_id, _artifacts: self.agent_controller.refresh_context())
 
         # ---------------- 设置页（SPEC §6.4）
         if hasattr(settings_page, 'theme_changed'):
@@ -852,6 +1046,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             return
         dark = theme == constants.THEME_DARK
         apply_theme(theme)
+        self._apply_role_qss(dark)
         if self.output_panel is not None:
             self.output_panel.apply_theme(dark)
         self._apply_top_nav_style()
@@ -910,7 +1105,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         """backend_ready：接通 JobBridge → 任务控件；加载方法库与预设。"""
         self._set_backend_ready(True)
         # 控制器注入 backend_controller（构造期已注入，此处幂等兜底）
-        for ctrl in (self.project_controller, self.processing_controller,
+        for ctrl in (self.agent_controller, self.project_controller, self.processing_controller,
                      self.interpretation_controller, self.delivery_controller):
             if ctrl is not None and hasattr(ctrl, 'set_backend'):
                 ctrl.set_backend(self.backend_controller)
@@ -925,6 +1120,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 bridge.job_completed.connect(
                     lambda job_id, _success, _message, _result:
                     self.page_coordinator.project.on_job_status(job_id, 'completed'))
+        if self.agent_controller is not None:
+            self.agent_controller.refresh_context()
         if self.processing_controller is not None and self._pages_warmed:
             # 仅在预热收尾（connect_all 已接通 methods_loaded → 方法库）后加载。
             # 后端就绪若先于收尾，信号会发进空气（历史事故同款：方法库空白），
@@ -1062,12 +1259,36 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if duration is None:
             duration = {'success': 2000, 'info': 2000,
                         'warning': 3000, 'error': 15000}[level]  # 错误常驻更久，避免来不及读
-        fn(title=title, content=str(content),
+        # 按提示栏正文的实际字宽折行，避免长路径横跨两侧工具区。
+        from PyQt6.QtGui import QFont, QTextLayout, QTextOption
+
+        font = QFont(self.font())
+        font.setPixelSize(14)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        lines = []
+        for paragraph in str(content).split('\n'):
+            # QTextLine 的位置以 UTF-16 码元计，路径可能含非 BMP 字符。
+            data = paragraph.encode('utf-16-le', errors='replace')
+            layout = QTextLayout(paragraph, font)
+            layout.setTextOption(option)
+            layout.beginLayout()
+            while (line := layout.createLine()).isValid():
+                line.setLineWidth(540)
+                start = 2 * line.textStart()
+                stop = start + 2 * line.textLength()
+                lines.append(data[start:stop].decode('utf-16-le'))
+            layout.endLayout()
+        message = '\n'.join(lines)
+        fn(title=title, content=message,
            orient=Qt.Orientation.Horizontal, isClosable=True,
-           position=InfoBarPosition.TOP, duration=duration, parent=self)
+           position=InfoBarPosition.TOP, duration=duration, parent=self.stackedWidget)
 
     def _goto_page(self, object_name: str) -> None:
         """按 objectName 切导航页（HomePage.goto_page / 快速操作）。"""
+        if object_name == 'agentInterface':
+            self._set_agent_drawer_open(True)
+            return
         if object_name == 'homeInterface':
             object_name = 'projectInterface'
         page = self.pages.get(str(object_name))
@@ -1148,7 +1369,13 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             except Exception as e:  # noqa: BLE001
                 logger.warning('关闭标注会话异常（已吞掉）: %s', e)
         # 2) 持久化管理器中的状态（包括尚未写盘的处理会话布局）。
+        settings = self._page('settingsInterface')
+        shutdown_settings = getattr(settings, 'shutdown', None)
+        if callable(shutdown_settings):
+            shutdown_settings()
         self.settings.save()
+        if self.agent_controller is not None:
+            self.agent_controller.shutdown()
         spatial = self._page('spatialInterface')
         shutdown_spatial = getattr(spatial, 'shutdown', None)
         if callable(shutdown_spatial):

@@ -947,8 +947,8 @@ class BScanWorkspace(BScanWorkspaceLink, QWidget):
                 if isinstance(close, ToolButton):
                     close.setStyleSheet(tool_style)
                     close.setIcon(FIF.CLOSE.icon(Theme.DARK if dark else Theme.LIGHT))
-            border = (rgba('primary', .40, dark) if group.group_id == self._active_group
-                      else color('border_default', dark))
+            selected_split = len(self._groups) > 1 and group.group_id == self._active_group
+            border = rgba('primary', .55, dark) if selected_split else color('border_default', dark)
             group.setStyleSheet(
                 f'QWidget#bscanWorkspaceGroup {{background:{color("bg_surface", dark)};border:1px solid {border};}}'
                 f'QTabBar#bscanWorkspaceTabs::tab {{background:{color("bg_subtle", dark)};color:{color("text_secondary", dark)};'

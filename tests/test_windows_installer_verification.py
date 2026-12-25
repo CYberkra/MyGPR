@@ -58,8 +58,8 @@ def test_incomplete_or_wrong_package_evidence_is_rejected(verifier, problem):
 
 
 SMOKE_PAGES = (
-    'projectInterface', 'processingInterface', 'interpretationInterface',
-    'spatialInterface', 'settingsInterface',
+    'projectInterface', 'agentInterface', 'processingInterface',
+    'interpretationInterface', 'spatialInterface', 'settingsInterface',
 )
 
 
@@ -68,10 +68,10 @@ def write_smoke_images(folder):
         Image.new('RGB', (16, 16)).save(folder / name)
 
 
-def test_five_pages_plus_window_are_accepted(verifier, tmp_path):
+def test_six_pages_plus_window_are_accepted(verifier, tmp_path):
     write_smoke_images(tmp_path)
     names = verifier.verify_smoke_screenshots(tmp_path)
-    assert len(names) == 6
+    assert len(names) == 7
     assert 'page_homeInterface.png' not in names
 
 

@@ -1,9 +1,12 @@
 """Construct the processing workbench controls."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QHBoxLayout, QScrollArea, QSplitter, QTabWidget, QTreeWidget, QVBoxLayout, QWidget
-from qfluentwidgets import CaptionLabel, CheckBox, LineEdit, PrimaryPushButton, ProgressBar, PushButton, TransparentToolButton
+from qfluentwidgets import (
+    CaptionLabel, CheckBox, ComboBox, LineEdit, PrimaryPushButton, ProgressBar, PushButton, TransparentToolButton,
+)
 from qfluentwidgets import FluentIcon as FIF
 
+from ui.desktop_backend_facade import BACKGROUND_HINTS, BACKGROUND_MODES
 from ui import constants
 from ui.page_scaffold import make_form_row
 from ui.widgets import PipelineList
@@ -14,12 +17,19 @@ from ui.widgets.line_drag_combo import LineDragComboBox
 
 
 class ProcessingPageUI:
+    def selected_background_mode(self):
+        return self._auto_background_mode.currentData()
+
+    def _sync_auto_background_hint(self):
+        self._auto_background_hint.setText(
+            BACKGROUND_HINTS.get(self.selected_background_mode(), '从原始测线处理并另存成果'))
+
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 8, 12, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(10, 6, 10, 6)
+        root.setSpacing(4)
         header = QHBoxLayout()
-        header.setSpacing(8)
+        header.setSpacing(6)
         self._resources_btn = TransparentToolButton(FIF.FOLDER, self)
         self._tools_btn = TransparentToolButton(FIF.DEVELOPER_TOOLS, self)
         for button, text in ((self._resources_btn, '项目资源'), (self._tools_btn, '处理工具')):
@@ -34,7 +44,6 @@ class ProcessingPageUI:
         self._line_combo.setMinimumWidth(100)
         self._line_combo.setMaximumWidth(160)
         header.addWidget(self._line_combo)
-        header.addStretch(1)
         self._input_label = ElidedCaptionLabel(self)
         self._input_label.setText('输入 · 未选择数据')
         self._input_label.setMinimumWidth(self._input_label.fontMetrics().horizontalAdvance('输入 · 原始输入') + 8)
@@ -47,9 +56,10 @@ class ProcessingPageUI:
         self._source_path_btn.setAccessibleName('查看处理记录')
         self._source_path_btn.toggled.connect(self._sync_chain_view)
         header.addWidget(self._source_path_btn)
+        header.addStretch(1)
         self._run_btn = PrimaryPushButton('运行处理', self, FIF.PLAY)
         self._cancel_btn = PushButton('取消任务', self, FIF.CANCEL)
-        self._batch_btn = PushButton('批量应用…', self, FIF.PLAY)
+        self._batch_btn = PushButton('批量应用…', self, FIF.COPY)
         self._batch_btn.setToolTip('将当前处理链应用到多条测线的原始输入')
         header.addWidget(self._batch_btn)
         header.addWidget(self._run_btn)
@@ -59,26 +69,31 @@ class ProcessingPageUI:
         self._body.setChildrenCollapsible(False)
         self._tools_panel = QTabWidget(self._body)
         self._tools_panel.setObjectName('processingTools')
-        self._tools_panel.setMinimumWidth(250)
-        self._tools_panel.setMaximumWidth(360)
+        self._tools_panel.setMinimumWidth(228)
+        self._tools_panel.setMaximumWidth(320)
         self._tools_panel.setDocumentMode(True)
+        self._chain_tab = QWidget()
+        tab_layout = QVBoxLayout(self._chain_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.setSpacing(0)
         chain_page = QWidget()
         chain_layout = QVBoxLayout(chain_page)
-        chain_layout.setContentsMargins(8, 8, 8, 8)
-        chain_layout.setSpacing(8)
+        chain_layout.setContentsMargins(6, 6, 6, 6)
+        chain_layout.setSpacing(6)
         self._build_step_tools(chain_page, chain_layout)
         self._processing_options = QWidget(chain_page)
         options = QVBoxLayout(self._processing_options)
         options.setContentsMargins(0, 0, 0, 0)
-        options.setSpacing(8)
+        options.setSpacing(6)
         chain_layout.addWidget(self._processing_options)
         self._lineage_tree = QTreeWidget(self._processing_options)
         self._lineage_tree.setHeaderHidden(True)
         self._lineage_tree.setIndentation(12)
-        self._lineage_tree.setMinimumHeight(100)
-        self._lineage_tree.setMaximumHeight(160)
+        self._lineage_tree.setMinimumHeight(76)
+        self._lineage_tree.setMaximumHeight(108)
         self._lineage_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         sources_header = QHBoxLayout()
+        sources_header.addWidget(CaptionLabel('输入来源', self._processing_options))
         sources_header.addStretch(1)
         self._lineage_more_btn = TransparentToolButton(FIF.MORE, chain_page)
         self._lineage_more_btn.setToolTip('来源操作')
@@ -93,7 +108,9 @@ class ProcessingPageUI:
         self._pipeline_list.hide()  # Internal step model; the editable chain is its only visible list.
         self._result_name_edit = LineEdit(chain_page)
         self._result_name_edit.setPlaceholderText('可选，留空自动命名')
-        options.addLayout(make_form_row('结果名称', self._result_name_edit, parent=self._processing_options))
+        options.addLayout(make_form_row(
+            '结果名称', self._result_name_edit, parent=self._processing_options,
+            label_min_width=60, trailing_stretch=False))
         self._execution_card, execution = make_collapsible_card('执行与资源', collapsed=True)
         self._save_intermediates_check = CheckBox('保存每步中间成果', self._execution_card)
         self._save_intermediates_check.setChecked(True)
@@ -105,12 +122,24 @@ class ProcessingPageUI:
         self._estimate_label.setWordWrap(True)
         execution.addWidget(self._estimate_label)
         options.addWidget(self._execution_card)
-        self._autotune_card, tune = make_collapsible_card('自动调参', collapsed=True)
+        self._autotune_card, tune = make_collapsible_card('自动选参', collapsed=True)
+        self._auto_background_mode = ComboBox(self._autotune_card)
+        self._auto_background_mode.setAccessibleName('自动选参模型')
+        for mode, name in BACKGROUND_MODES.items():
+            self._auto_background_mode.addItem(name, userData=mode)
+        tune.addWidget(self._auto_background_mode)
+        self._auto_background_hint = CaptionLabel('', self._autotune_card)
+        self._auto_background_mode.currentIndexChanged.connect(self._sync_auto_background_hint)
+        self._sync_auto_background_hint()
+        tune.addWidget(self._auto_background_hint)
+        self._auto_background_btn = PushButton('自动选参并处理', self._autotune_card)
+        self._auto_background_btn.setToolTip('从当前测线的原始数据运行所选模型，另存处理成果')
+        tune.addWidget(self._auto_background_btn)
         self._autotune_method_label = CaptionLabel('', self._autotune_card)
         self._autotune_method_label.setWordWrap(True)
         self._autotune_method_label.setTextFormat(Qt.TextFormat.PlainText)
         tune.addWidget(self._autotune_method_label)
-        self._autotune_btn = PushButton('开始调参', self._autotune_card)
+        self._autotune_btn = PushButton('给当前步骤调参', self._autotune_card)
         self._autotune_result_label = CaptionLabel('', self._autotune_card)
         self._autotune_result_label.setWordWrap(True)
         self._autotune_result_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -126,7 +155,9 @@ class ProcessingPageUI:
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidget(chain_page)
         self._chain_scroll = scroll
-        self._tools_panel.addTab(scroll, '处理')
+        tab_layout.addWidget(scroll, 1)
+        tab_layout.addWidget(self._step_actions)
+        self._tools_panel.addTab(self._chain_tab, '步骤与参数')
         history_page = QWidget()
         history_layout = QVBoxLayout(history_page)
         history_layout.setContentsMargins(8, 8, 8, 8)
@@ -167,7 +198,7 @@ class ProcessingPageUI:
         main.addWidget(self._workspace, 1)
         self._body.setStretchFactor(0, 0)
         self._body.setStretchFactor(1, 1)
-        self._body.setSizes([300, 850])
+        self._body.setSizes([264, 920])
         root.addWidget(self._body, 1)
         progress = QHBoxLayout()
         self._progress_bar = ProgressBar(self)

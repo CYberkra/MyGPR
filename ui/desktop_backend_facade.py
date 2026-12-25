@@ -16,6 +16,12 @@ import logging
 from typing import Any, Mapping
 
 from ui.desktop_backend_dtos import (
+    UiAgentArtifactOption,
+    UiAgentDataSummary,
+    UiAgentLineOption,
+    UiAgentPlan,
+    UiAgentPlanStep,
+    UiAgentProjectOption,
     UiJobSnapshot,
     UiMethodEntry,
     UiPipelineDefinition,
@@ -42,6 +48,11 @@ from core.method_registry_metadata import (
 from mygpr.domain.acquisition.models import SensorSyncSettings
 from mygpr.domain.interpretation.models import BoreholeRecord, InterpretationZone
 from mygpr.domain.processing.models import PipelineDefinition, PipelineStep
+from mygpr.domain.processing.automatic_background import (
+    BACKGROUND_HINTS as BACKGROUND_HINTS,
+    BACKGROUND_MODES as BACKGROUND_MODES,
+    DEFAULT_BACKGROUND_MODE as DEFAULT_BACKGROUND_MODE,
+)
 from mygpr.domain.markers.models import (
     EventInterval as EventInterval, MarkerAnchor as MarkerAnchor,
     MarkerRecord as MarkerRecord, PURPOSES as PURPOSES,
@@ -85,6 +96,79 @@ def windows_update_configuration(path):
 def windows_update_client(path):
     from mygpr.interfaces.updates import update_client
     return update_client(path)
+
+
+def kimi_code_subscription_status():
+    """Return non-secret state from MyGPR's isolated subscription profile."""
+    from mygpr.interfaces.agents import kimi_code_subscription_status as inspect
+    return inspect()
+
+
+def prepare_kimi_code_subscription_process():
+    """Create the shared profile and restricted environment for login."""
+    from mygpr.interfaces.agents import prepare_kimi_code_subscription_process as prepare
+    return prepare()
+
+
+def clear_kimi_code_subscription():
+    """Delete only the MyGPR-owned OAuth token, matching official /logout."""
+    from mygpr.interfaces.agents import clear_kimi_code_subscription as clear
+    clear()
+
+
+def agent_project_options(backend) -> tuple[UiAgentProjectOption, ...]:
+    """Adapt open projects without exposing backend objects to Qt pages."""
+    from mygpr.application.agents.service import AgentContextService
+
+    contexts = AgentContextService(backend.projects).list_projects()
+    return tuple(UiAgentProjectOption(
+        project_id=context.project_id,
+        name=context.project_name,
+        lines=tuple(UiAgentLineOption(
+            line_id=line_id,
+            name=context.line_names.get(line_id, line_id),
+            artifacts=tuple(UiAgentArtifactOption(
+                artifact_id, context.artifact_names.get(artifact_id, artifact_id))
+                for artifact_id in context.artifact_ids.get(line_id, ())),
+        ) for line_id in context.line_ids),
+    ) for context in contexts)
+
+
+def generate_agent_plan(
+    backend,
+    project_id: str,
+    line_id: str,
+    artifact_id: str,
+    requirement: str,
+    *,
+    cancel_event=None,
+    progress_callback=None,
+) -> UiAgentPlan:
+    """Run one read-only planning request and return only UI-safe DTOs."""
+    from mygpr.application.agents.service import AgentPlanService
+    from mygpr.domain.agents.models import AgentInputRef
+    from mygpr.interfaces.agents import create_kimi_plan_generator
+
+    planner = create_kimi_plan_generator()
+    plan = AgentPlanService(backend.projects, backend.processing, planner).generate(
+        AgentInputRef(project_id, line_id, artifact_id),
+        requirement,
+        cancel_event=cancel_event,
+        progress_callback=progress_callback,
+    )
+    return UiAgentPlan(
+        project_id=plan.input_ref.project_id,
+        line_id=plan.input_ref.line_id,
+        artifact_id=plan.input_ref.artifact_id,
+        input_version=plan.input_version,
+        input_digest=plan.input_digest,
+        summary=plan.summary,
+        steps=tuple(UiAgentPlanStep(step.method_id, dict(step.parameters), step.reason)
+                    for step in plan.steps),
+        warnings=plan.warnings,
+        data_summary=UiAgentDataSummary(plan.data_summary.to_public_dict()),
+        model=plan.model,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -433,6 +517,8 @@ __all__ = [
     "file_dialog_filter",
     "tile_cache_dir",
     "method_catalog",
+    "agent_project_options",
+    "generate_agent_plan",
     "pipeline_from_dicts",
     "pipeline_to_raw",
     "job_snapshot_from_raw",
@@ -441,6 +527,12 @@ __all__ = [
     "UiPipelineStep",
     "UiPipelineDefinition",
     "UiJobSnapshot",
+    "UiAgentArtifactOption",
+    "UiAgentLineOption",
+    "UiAgentProjectOption",
+    "UiAgentDataSummary",
+    "UiAgentPlanStep",
+    "UiAgentPlan",
     # re-exported enums / lightweight types
     "ExecutionContext",
     "CancellationTokenSource",

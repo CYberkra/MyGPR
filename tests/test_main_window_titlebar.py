@@ -108,6 +108,44 @@ def test_cancel_unsaved_annotation_keeps_window_open(window):
         save.assert_not_called()
 
 
+def test_long_error_keeps_side_actions_clear(window, qapp):
+    from qfluentwidgets import InfoBar
+
+    window.resize(1200, 700)
+    path = 'D:/Projects/' + 'UAV_GPR_Survey_2026_L05_processed_' * 5 + 'L05.h5'
+    window._infobar('error', '导入测线失败', path, 30000)
+    qapp.processEvents()
+    bar = window.stackedWidget.findChild(InfoBar)
+    assert bar.width() <= window.stackedWidget.width() - 440
+    assert bar.contentLabel.text().replace('\n', '') == path
+    from PyQt6.QtCore import QCoreApplication, QEvent
+
+    bar.closeButton.click()
+    QCoreApplication.sendPostedEvents(bar, QEvent.Type.DeferredDelete)
+    assert bar not in window.stackedWidget.findChildren(InfoBar)
+
+
+def test_destination_long_path_and_focus(window, monkeypatch):
+    from qfluentwidgets import LineEdit, MessageBoxBase, TextEdit
+    from ui.dialogs import ask_project_destination
+
+    path = 'D:/Projects/' + 'UAV_GPR_Survey_2026_L05_processed_' * 5
+
+    def inspect(box):
+        box.widget.adjustSize()
+        try:
+            current = box.findChild(TextEdit)
+            assert current.isReadOnly() and current.toPlainText() == path
+            assert box.widget.width() < 700
+            assert box.focusWidget() is box.findChild(LineEdit)
+            return 0
+        finally:
+            box.deleteLater()
+
+    monkeypatch.setattr(MessageBoxBase, 'exec', inspect)
+    assert ask_project_destination(window, path) is None
+
+
 def test_top_navigation_receives_mouse(window, qapp):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
@@ -116,6 +154,9 @@ def test_top_navigation_receives_mouse(window, qapp):
     window._page('projectInterface').set_project_info(type('Summary', (), {'name': 'Test'})())
     window._page('projectInterface').set_lines([type('Line', (), {'line_id': 'L01'})()])
     for key in ('projectInterface', 'processingInterface', 'projectInterface'):
+        track = window._top_nav_track
+        center = track.mapTo(window, track.rect().center())
+        assert abs(center.x() - window.rect().center().x()) <= 1
         item = window._top_nav.items[key]
         hit = QApplication.widgetAt(item.mapToGlobal(item.rect().center()))
         assert hit is item or item.isAncestorOf(hit), (key, type(hit).__name__)
@@ -134,6 +175,7 @@ def test_early_navigation_imports_and_wires_deferred_pages_once(window, qapp):
     from ui.main_window import PlaceholderPage
 
     assert set(window.pages) == {'projectInterface', 'settingsInterface'}
+    assert window._agent_drawer is not None
     project = window._page('projectInterface')
     project.set_project_info(SimpleNamespace(project_id='P', name='Test'))
     project.set_lines([SimpleNamespace(line_id='L01')])
@@ -209,9 +251,16 @@ def test_early_navigation_while_backend_pending_does_not_rewire_after_outcome(
         assert window.output_panel._jobs_tab.isEnabled()
 
 
-def test_project_is_the_only_startup_navigation_entry(window):
+def test_startup_navigation_includes_agent_and_aliases_home_to_project(window):
     assert 'homeInterface' not in window._top_nav.items
+    assert 'agentInterface' not in window._top_nav.items
     assert window.stackedWidget.count() == 5
+    assert window._agent_drawer is not None
+    assert window._agent_drawer.isHidden()
+    assert not window._agent_btn.isHidden()
+    window._goto_page('agentInterface')
+    assert not window._agent_drawer.isHidden()
+    window._set_agent_drawer_open(False, remember=False)
     window._goto_page('homeInterface')
     assert window.stackedWidget.currentWidget() is window.pages['projectInterface']
     assert window._page('homeInterface') is window._page('projectInterface').startup
@@ -236,7 +285,7 @@ def test_processing_uses_its_workspace_resource_button(window):
     project.set_lines([SimpleNamespace(line_id='L01')])
     assert not window._top_nav.items['processingInterface'].isHidden()
     window._goto_page('processingInterface')
-    assert not window._file_tree_btn.isVisible()
+    assert window._file_tree_btn.isVisible()
     window._goto_page('projectInterface')
     assert window._file_tree_btn.isVisible()
 
@@ -349,3 +398,32 @@ class TestOutputPanelSplitter:
             qapp.thread().msleep(15)
         assert sticky and sticky[0] >= 240, (
             f'事件排空后高度丢失（重算洗掉）: {sticky}')
+
+
+def test_agent_drawer_animation_reversal_and_reduced_motion(window, monkeypatch):
+    from PyQt6.QtCore import QVariantAnimation
+    from PyQt6.QtTest import QSignalSpy, QTest
+
+    monkeypatch.setattr("ui.motion.animations_enabled", lambda: True)
+    window._set_agent_drawer_open(False, remember=False)
+    window._set_agent_drawer_open(True, remember=False, animate=True)
+    QTest.qWait(35)
+    assert window._agent_drawer_open
+    window._toggle_agent_drawer()
+    assert not window._agent_drawer_open
+    window._toggle_agent_drawer()
+    finished = QSignalSpy(window._agent_drawer_anim.finished)
+    if window._agent_drawer_anim.state() == QVariantAnimation.State.Running:
+        assert finished.wait(2000)
+    assert window._agent_drawer_open
+    assert not window._agent_drawer.isHidden()
+    assert window._agent_drawer.width() == 360
+    assert window._agent_drawer_anim.state() == QVariantAnimation.State.Stopped
+
+    monkeypatch.setattr("ui.motion.animations_enabled", lambda: False)
+    window._set_agent_drawer_open(False, remember=False, animate=True)
+    assert window._agent_drawer.isHidden()
+    assert not window._agent_drawer_open
+    window._set_agent_drawer_open(True, remember=False, animate=True)
+    assert not window._agent_drawer.isHidden()
+    assert window._agent_drawer.width() == 360

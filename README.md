@@ -1,4 +1,4 @@
-# MyGPR 0.13.0
+# MyGPR 0.14.1
 
 <img src="ui/resources/mygpr_logo.png" width="96" alt="MyGPR 图标：无人机航测滑坡剖面">
 
@@ -7,7 +7,7 @@ PyQt6 + PyQt6-Fluent-Widgets 桌面前端，配分层后端（`mygpr/` 清洁架
 
 > 架构与工程约束：[CLAUDE.md](CLAUDE.md)；当前状态：[CURRENT_STATE.md](CURRENT_STATE.md)；交接规则：[DEV_HANDOFF.md](DEV_HANDOFF.md)；设计规格索引：[specs](docs/superpowers/specs/README.md)。
 
-[下载最新正式版](https://github.com/CYberkra/MyGPR/releases/latest) · [v0.13.0 说明](docs/releases/v0.13.0.md) · [使用手册](docs/user/README.md)
+[下载最新正式版](https://github.com/CYberkra/MyGPR/releases/latest) · [v0.14.1 说明](docs/releases/v0.14.1.md) · [使用手册](docs/user/README.md)
 
 ## 在总平台中的定位
 
@@ -18,10 +18,12 @@ PyQt6 + PyQt6-Fluent-Widgets 桌面前端，配分层后端（`mygpr/` 清洁架
 主仓库通过 `MyGPR/` Git 子模块引用本仓库，统一启动器提供采集端、处理端和机载服务端入口。
 本仓库的 Windows 安装包是处理端独立发行版；总平台集成需另行同步子模块版本、启动路径和安装器。
 组件职责、数据语义与待对齐项见 [平台对接说明](docs/developer/CDUT_PLATFORM_INTEGRATION.md)。
+兼容的 CDUT 采集端可通过“处理最新数据”打开或复用独立实时窗口。MyGPR 读取本机已提交的实时会话数据，不承担 TCP 接收或正式采集存储。
+总平台 v1.1.19 已集成 MyGPR v0.13.0 并记录发布包核验；真实设备采集仍待验证，见[平台对接说明](docs/developer/CDUT_PLATFORM_INTEGRATION.md)。
 
 ## 代码结构
 
-- `ui/`：Qt 前端——`main_window.py` 注册 7 个导航页（首页并入项目工作区），`controllers/` 五个 QObject 控制器，
+- `ui/`：Qt 前端——`main_window.py` 注册 5 个顶层导航页（Agent 在全局右侧副驾驶抽屉；任务在底部输出面板；首页并入项目工作区），`controllers/` 五个 QObject 控制器，
   `widgets/` B-scan/AScan/参数表单/地图/3D 轨迹控件；UI→core 唯一通道为 `ui/desktop_backend_facade.py`。
 - `core/`：遗留内核——GPR 数据模型与 IO（mmap/分块）、项目存储、方法注册表、GIS、报告导出。
 - `mygpr/`：分层后端——`interfaces/`（公共 API：`MyGPRBackend.create_default()`）→
@@ -60,9 +62,11 @@ Python **3.12–3.13**（钉版 `numpy==2.5.1` 要求 ≥3.12；CI 矩阵与 `re
 
 ## 安装
 
+自动背景抑制试用需要可选依赖和冻结模型。见[冻结 V2 试用说明](docs/developer/frozen-v2-background.md)。
+
 Windows 用户从 [最新正式版](https://github.com/CYberkra/MyGPR/releases/latest) 下载 `MyGPR-<版本>-Windows-x64-Setup.exe`。安装包面向 Windows 10 1809 及以上 / Windows 11 x64，内置 Python 和 Qt，SHA-256 见发行附件。
 
-从未内置更新器的旧版升级时，请手动运行新安装包。v0.13.0 安装版可从 **设置 → 关于与更新 → 检查更新** 获取后续版本。源码及 wheel 用户可在同一位置打开发布页。见 [安装与升级说明](docs/releases/v0.13.0.md)。
+从未内置更新器的旧版升级时，请手动运行新安装包。v0.13.0 安装版可从 **设置 → 关于与更新 → 检查更新** 获取后续版本。源码及 wheel 用户可在同一位置打开发布页。见 [安装与升级说明](docs/releases/v0.14.1.md)。
 
 源码开发与 Python 包安装：
 
@@ -101,4 +105,4 @@ GitHub Windows 构建使用 Python 3.13、PyInstaller 和 Inno Setup。构建依
 新前端/集成方使用 `mygpr/interfaces/` 公共边界、`mygpr/application/` 服务层与
 `config/backend_api_v1.json` 契约；不要直接 import 持久化内部。
 
-本次维护范围、验证和待办见 [2026-10-14 仓库说明核对记录](docs/artifacts/documentation_audit_20261014.md)。
+历史文档核对记录（2026-10-14；记录当时 v0.9.38 状态，不代表当前范围）见 [维护快照](docs/artifacts/documentation_audit_20261014.md)。

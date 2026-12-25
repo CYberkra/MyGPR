@@ -29,15 +29,16 @@ raise SystemExit(status)
                             cwd=root, env=env, capture_output=True, text=True, timeout=45)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert '[smoke] OK, 6 screenshots' in result.stdout, output
+    assert '[smoke] OK, 7 screenshots' in result.stdout, output
     assert 'gui-smoke-returned 0' in result.stdout, output
     assert 'gui-smoke-atexit' in result.stdout, output
     assert 'fatal exception' not in output.lower(), output
     assert 'fatal python error' not in output.lower(), output
     assert {path.name for path in (tmp_path / 'shots').glob('*.png')} == {
-        'page_projectInterface.png', 'page_processingInterface.png',
-        'page_interpretationInterface.png', 'page_spatialInterface.png',
-        'page_settingsInterface.png', 'window_overall.png',
+        'page_projectInterface.png', 'page_agentInterface.png',
+        'page_processingInterface.png', 'page_interpretationInterface.png',
+        'page_spatialInterface.png', 'page_settingsInterface.png',
+        'window_overall.png',
     }
 
 

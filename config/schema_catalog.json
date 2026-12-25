@@ -2,6 +2,17 @@
   "schema": "mygpr.schema_catalog.v1",
   "schemas": [
     {
+      "schema": "mygpr.agent_plan.v1",
+      "owner": "agent-planning",
+      "mutable": false,
+      "migration_policy": "new-schema-on-breaking-change",
+      "references": [
+        "mygpr/domain/agents/models.py",
+        "mygpr/application/agents/validation.py",
+        "mygpr/infrastructure/agents/kimi_plan_generator.py"
+      ]
+    },
+    {
       "schema": "mygpr.marker_events.v1",
       "owner": "project-markers",
       "mutable": true,

@@ -42,6 +42,9 @@ SUITES = {
         "tests/test_native_processing_backend.py",
     ),
     "processing": (
+        "tests/test_frozen_v2_background.py",
+        "tests/test_field_background_modes.py",
+        "tests/test_mygpr_sidecar_csv_import.py",
         "tests/test_marker_events.py",
         "tests/test_marker_events_delivery.py",
         "tests/test_marker_events_project.py",

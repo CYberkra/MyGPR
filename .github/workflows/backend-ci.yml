@@ -31,6 +31,9 @@ jobs:
           python-version: '3.13'
           cache: pip
       - run: python -m pip install -r requirements-test-backend.txt
+      # The opt-in background selector needs its pinned CPU runtime in this job
+      # so its execution is included in the backend coverage report.
+      - run: python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
       # 门禁脚本会 import core/mygpr，需要以可编辑方式安装包本身
       - run: python -m pip install -e .
       # 单一入口：清单只在 scripts/run_backend_quality_gate.py 一处维护，

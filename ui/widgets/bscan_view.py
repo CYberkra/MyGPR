@@ -43,7 +43,7 @@ from qfluentwidgets import Action, FluentIcon as FIF, ToolButton
 
 from ui import constants, design_tokens
 from ui.desktop_backend_facade import compute_display_levels  # noqa: F401  (历史路径，tests 可能经此导入)
-from ui.theme_helpers import control_palette
+from ui.theme_helpers import control_palette, mono_font_families_qss
 from ui.widgets.bscan_axes import (
     X_AXIS_MODES,
     Y_AXIS_MODES,
@@ -245,17 +245,17 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
 
         self._colorbar = None
         if with_colorbar:
-            # 瘦身：去掉竖排「幅度」label、刻度 7pt 小字——值条语义自明
+            # 瘦身：去掉竖排「幅度」label、刻度沿用图表字号——值条语义自明
             # （幅度由上下文与读数浮层表达），每图省 ~25px 宽还给画布。
             self._colorbar = pg.ColorBarItem(interactive=False)
             self._colorbar.setImageItem(self._image_item,
                                         insert_in=self._plot)
             self._colorbar.axis.setStyle(
-                tickFont=QFont(constants.FONT_FAMILY, 7))
+                tickFont=QFont(constants.FONT_FAMILY, constants.CHART_TICK_FONT_SIZE))
 
         # overlay 标注散点（解释页）
         self._scatter = pg.ScatterPlotItem(
-            size=8, pen=None,
+            size=8, pen=pg.mkPen((25, 25, 25, 190), width=1),
             brush=pg.mkBrush(constants.CHART_OVERLAY_COLOR))
         self._plot.addItem(self._scatter)
 
@@ -268,7 +268,7 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
             return
         self._colorbar = pg.ColorBarItem(interactive=False)
         self._colorbar.setImageItem(self._image_item, insert_in=self._plot)
-        self._colorbar.axis.setStyle(tickFont=QFont(constants.FONT_FAMILY, 7))
+        self._colorbar.axis.setStyle(tickFont=QFont(constants.FONT_FAMILY, constants.CHART_TICK_FONT_SIZE))
         self._colorbar.setVisible(self._colorbar_visible)
         self.set_colormap('seismic')
 
@@ -292,15 +292,17 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
         # 显式主题色：不写 color 时 QLabel 富文本用调色板文字色，实测在
         # 浅色主题下 GraphicsView 内的白字几乎不可见（视觉验收抓到）
         from qfluentwidgets import isDarkTheme
-        color = '#e0e0e0' if isDarkTheme() else '#333333'
-        return f'<span style="font-size:8pt;color:{color}">{text}</span>'
+        color = design_tokens.color('text_primary', isDarkTheme())
+        return f'<span style="font-size:{constants.FONT_SIZE_CAPTION}pt;color:{color}">{text}</span>'
 
     def _init_readout_overlay(self) -> None:
-        """十字光标读数浮层（左下角，半透明底白字，深浅主题通用）。"""
+        """十字光标读数浮层（左下角，石墨半透明等宽胶囊，深浅主题通用）。"""
         self._readout = QLabel(self)
         self._readout.setStyleSheet(
-            'QLabel { background-color: rgba(0, 0, 0, 150); '
-            'color: white; border-radius: 4px; padding: 6px 10px; '
+            'QLabel { background-color: rgba(20, 22, 24, 215); '
+            'color: #eceef2; border: 1px solid rgba(255, 255, 255, 42); '
+            f'border-radius: {design_tokens.radius("md")}px; padding: 6px 10px; '
+            f'font-family: {mono_font_families_qss()}; '
             f'font-size: {constants.FONT_SIZE_SECONDARY}pt; '
             'line-height: 1.5; }')
         self._readout.setWordWrap(False)
@@ -332,6 +334,7 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
         self._marker_pins.sig_selection_changed.connect(self._on_marker_selected)
         self.init_marker_events(layout)
 
+        self._fullscreen_in_toolbar = False
         self._fullscreen_btn = ToolButton(FIF.FULL_SCREEN, self)
         self._fullscreen_btn.setToolTip('全屏：在独立窗口中展开（Esc 退出）')
         self._fullscreen_btn.setFixedSize(*constants.TOOL_BTN_COMPACT)

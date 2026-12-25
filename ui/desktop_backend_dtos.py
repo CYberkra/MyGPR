@@ -118,6 +118,57 @@ class UiPipelineDefinition:
 
 
 # ---------------------------------------------------------------------------
+# Agent analysis and planning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class UiAgentArtifactOption:
+    artifact_id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class UiAgentLineOption:
+    line_id: str
+    name: str
+    artifacts: tuple[UiAgentArtifactOption, ...] = ()
+
+
+@dataclass(frozen=True)
+class UiAgentProjectOption:
+    project_id: str
+    name: str
+    lines: tuple[UiAgentLineOption, ...] = ()
+
+
+@dataclass(frozen=True)
+class UiAgentDataSummary:
+    values: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class UiAgentPlanStep:
+    method_id: str
+    parameters: Mapping[str, Any]
+    reason: str
+
+
+@dataclass(frozen=True)
+class UiAgentPlan:
+    project_id: str
+    line_id: str
+    artifact_id: str
+    input_version: str
+    input_digest: str
+    summary: str
+    steps: tuple[UiAgentPlanStep, ...]
+    warnings: tuple[str, ...]
+    data_summary: UiAgentDataSummary
+    model: str
+
+
+# ---------------------------------------------------------------------------
 # Job state
 # ---------------------------------------------------------------------------
 
@@ -163,4 +214,10 @@ __all__ = [
     "UiPipelineStep",
     "UiPipelineDefinition",
     "UiJobSnapshot",
+    "UiAgentArtifactOption",
+    "UiAgentLineOption",
+    "UiAgentProjectOption",
+    "UiAgentDataSummary",
+    "UiAgentPlanStep",
+    "UiAgentPlan",
 ]

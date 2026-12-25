@@ -1,6 +1,6 @@
 # Current State — Desktop Qt GUI + headless backend
 
-Version: 0.13.0. The [v0.13.0 release notes](docs/releases/v0.13.0.md) describe the installation and upgrade path. The [specification index](docs/superpowers/specs/README.md) distinguishes current contracts from historical design records.
+Version: 0.14.1. The [v0.14.1 release notes](docs/releases/v0.14.1.md) describe the installation and upgrade path. The [specification index](docs/superpowers/specs/README.md) distinguishes current contracts from historical design records.
 
 This package now ships both the Qt6 desktop frontend and the headless backend.
 It is the processing, imaging/interpretation and deliverables component of the
@@ -33,6 +33,10 @@ mygpr
 - `MyGPRMainWindow` assembles five pages behind a top tab bar, a project tree,
   and a bottom output panel. `page_coordinator.py` delegates signal wiring to
   `coordinator_project.py`, `coordinator_processing.py`, and `coordinator_jobs.py`.
+- A compatible CDUT acquisition client can open or focus MyGPR's project-free live window with `--live-session`.
+  It reads committed local session data; TCP transport and formal capture storage remain with the acquisition app.
+  The regular project import path still handles completed files. CDUT-UavGPR v1.1.19 includes MyGPR v0.13.0
+  and records installer layout/version/source and HDF5-sample checks; live use with physical equipment remains unverified.
 - Home and Project share one project workspace. Processing uses manually docked
   B-scan tab groups; the active saved result is the next input, with separate
   drafts and versioned direct dependencies for new result branches.

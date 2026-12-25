@@ -105,6 +105,16 @@ class ProcessingSteps:
             method_id, self._display_name(method_id),
             self._method_defaults(method_id) if params is None else params)
 
+    def append_agent_steps(self, project_id: str, line_id: str, artifact_id: str, steps: list) -> bool:
+        """Append only to the matching, editable draft; never run processing."""
+        if (project_id != self._project_id or line_id != self._line_id
+                or artifact_id != self._input_artifact_id() or not self._can_edit_chain()
+                or not steps or any(method not in self._methods_by_id for method, _ in steps)):
+            return False
+        for method_id, params in steps:
+            self._add_method_to_pipeline(method_id, dict(params or {}))
+        return True
+
     def _on_step_selected(self, index: int) -> None:
         self._selected_step = index if self._pipeline_list.step_uid(index) else -1
         self._chain_strip.select_step(self._selected_step)
@@ -167,15 +177,23 @@ class ProcessingSteps:
     def _sync_autotune(self):
         uid = self._pipeline_list.step_uid(self._selected_step)
         step = self._pipeline_list.steps()[self._selected_step] if uid else None
+        self._auto_background_btn.setEnabled(bool(
+            self._selected_source_key == 'original' and self._can_edit_chain()
+            and not self._running and not self._autotune_running))
+        self._auto_background_mode.setEnabled(self._auto_background_btn.isEnabled())
         self._autotune_btn.setEnabled(bool(
             self._can_edit_chain() and step and step['method_id'] and uid not in self._step_edits
             and not self._autotune_running and self._autotune_pending_request is None))
+        self._autotune_btn.setVisible(bool(step))
         label = (f'第 {self._selected_step + 1} 步 · {self._display_name(step["method_id"], step["label"])}'
                  if step else '')
         self._autotune_method_label.setText(label)
         self._autotune_method_label.setVisible(bool(label))
         self._adopt_params_btn.setEnabled(self._can_adopt_autotune())
-        self._autotune_result_label.setText(self._autotune_summary())
+        summary = self._autotune_summary()
+        self._autotune_result_label.setText(summary)
+        self._autotune_result_label.setVisible(bool(summary))
+        self._adopt_params_btn.setVisible(self._autotune_result is not None)
 
     def _autotune_summary(self):
         if self._autotune_result is None:

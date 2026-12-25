@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import numpy as np
 
@@ -16,6 +16,7 @@ from mygpr.application.project.service import (
     ProjectApplicationError,
     ProjectService,
 )
+from mygpr.domain.processing.automatic_background import BACKGROUND_MODES, DEFAULT_BACKGROUND_MODE
 from mygpr.domain.processing.models import BlockPipelineSummary, PipelineDefinition, ResourceEstimate
 from mygpr.domain.project.models import LineDatasetInfo, ProjectArtifact
 
@@ -110,6 +111,74 @@ class ProjectProcessingService:
             header_info=self._header_from_info(info),
         )
 
+    def execute_auto_background(
+        self,
+        project_id: str,
+        line_id: str,
+        *,
+        execute: Callable[[np.ndarray, dict], tuple[np.ndarray, dict]],
+        estimate: Callable[[tuple[int, int], str, dict, dict], ResourceEstimate],
+        context: ExecutionContext,
+        mode: str = DEFAULT_BACKGROUND_MODE,
+    ) -> ProjectArtifact:
+        """Run automatic selection directly on the original project line."""
+        self._require_writable_project(project_id)
+        label = BACKGROUND_MODES[mode]
+        result_name = f"自动选参_{line_id}" if mode == DEFAULT_BACKGROUND_MODE else f"{label}_{line_id}"
+        context.report_progress(0, 1, "自动选参资源预检")
+        info = self._projects.get_dataset_info(project_id, line_id)
+        resources = estimate(info.shape, info.dtype, {}, self._header_from_info(info))
+        self._processing.validate_estimate(resources, context=context, operation=result_name)
+        context.raise_if_cancelled()
+        line = self._projects.read_dataset(project_id, line_id)
+        self._init_marker_mapping(project_id, line_id, "", line.header_info, line.trace_metadata, line.data.shape[1])
+        waveform, metadata = execute(line.data, {
+            "_header_info": line.header_info,
+            "_trace_metadata": line.trace_metadata,
+            "_execution_context": context.child(0, 2),
+        })
+        context.raise_if_cancelled()
+        run_id = uuid.uuid4().hex
+        input_digest = source_sha256(info)
+        effective_mode = metadata.get("effective_mode", mode)
+        method_name = f"自动背景抑制（{label}）"
+        method_id = f"{mode}_background"
+        if effective_mode != mode:
+            effective_label = BACKGROUND_MODES[effective_mode]
+            result_name = f"{label}（回退 {effective_label}）_{line_id}"
+            method_name = f"{method_name} → {effective_label}"
+        artifact = self._projects.save_processing_artifact(
+            project_id, line_id, waveform, name=result_name,
+            method_id=method_id, method_name=method_name,
+            params={
+                "pipeline": [],
+                "workflow": "automatic_background",
+                "lineage": [{"method_id": method_id, "method_name": method_name,
+                             "category": "background_suppression",
+                             "implementation_version": "frozen-v2.1" if mode == DEFAULT_BACKGROUND_MODE else "field-trial.1",
+                             "metadata": summarize_metadata(metadata)}],
+                "output_header": _output_header_summary(line.header_info),
+                "artifact_kind": "processing", "run_group_id": run_id, "run_step_index": 1,
+                "lineage_version": 2, "execution_mode": "loaded",
+                "run_input_artifact_id": "", "step_input_artifact_id": "",
+                "result_label": result_name, "run_input_sha256": input_digest, "step_input_sha256": input_digest,
+            },
+            pipeline=[], branch_id=f"{line_id}:{run_id}", input_dataset={**line.header_info,
+                "execution_mode": "loaded", "input_data_sha256": input_digest},
+            context=context.child(1, 2), trace_metadata=line.trace_metadata,
+            configuration_map=metadata["configuration_map"],
+        )
+        context.mark_committed()
+        self._emit_artifact(artifact, context)
+        return artifact
+
+    def _require_writable_project(self, project_id: str) -> None:
+        summary = self._projects.get_summary(project_id)
+        if summary.read_only:
+            raise ProjectReadOnlyError(
+                f"项目以只读方式打开（可能存在残留锁或另一实例占用），"
+                f"无法保存处理成果：{summary.root_path}。请关闭其他实例后重新打开项目。")
+
     def execute_pipeline(
         self,
         project_id: str,
@@ -129,15 +198,7 @@ class ProjectProcessingService:
         （中间矩阵必须物化），自动改走 loaded 路径——多 GB 数据请传 False。
         """
         execution_context = context or ExecutionContext.null()
-        summary = self._projects.get_summary(project_id)
-        if summary.read_only:
-            # 只读会话（陈旧锁未恢复/另一实例占用）整条链算完才在 catalog
-            # 写入时失败，白费算力且报错不指向根因——入口即拦截并给
-            # 可操作提示（P1 评审：processing_service 缺 read_only 前置检查）。
-            raise ProjectReadOnlyError(
-                f"项目以只读方式打开（可能存在残留锁或另一实例占用），"
-                f"无法保存处理成果：{summary.root_path}。"
-                f"请关闭其他实例后重新打开项目。")
+        self._require_writable_project(project_id)
         use_block = (
             not save_intermediates
             and self._processing.supports_block_pipeline(pipeline)

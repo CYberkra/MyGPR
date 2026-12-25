@@ -3,7 +3,7 @@
 
 三层结构（design-ui-designer 方法论，折算到 Qt）：
 
-1. **原始值层**：色阶（蓝 / 中性 / 语义色），无语义，不直接引用；
+1. **原始值层**：色阶（蜜杏 / 石墨中性 / 语义色），无语义，不直接引用；
 2. **语义层**：``tokens(dark)`` 返回语义键 → 色值，组件只引用这一层；
 3. **组件层**：``palette(dark)`` 给具体控件族的调色板（图表 / 覆盖层 /
    原生表格 / 页签条），由语义层派生。
@@ -24,10 +24,10 @@ from typing import Any
 from ui import constants
 
 # ============================================================ 1. 原始值层
-# 品牌/强调色阶（primary 基准 500 = #3b82f6，与 qfluentwidgets 主题色一致）
-_BLUE = {
-    50: '#eff6ff', 100: '#dbeafe', 300: '#93c5fd', 400: '#60a5fa',
-    500: '#3b82f6', 600: '#2563eb', 700: '#1d4ed8', 900: '#1e3a8a',
+# 品牌/强调色阶（石墨 + 蜜杏：与 mygpr_logo.png 无人机滑坡剖面图标统一）
+_APRICOT = {
+    50: '#fdf4ed', 100: '#fae5d5', 300: '#f5b88a', 400: '#f09a5e',
+    500: '#d97236', 600: '#b8561e', 700: '#9c4616', 900: '#4a2410',
 }
 
 # ============================================================ 2. 语义层
@@ -35,51 +35,51 @@ _BLUE = {
 # 有测试守着，见 tests/test_design_tokens.py）。
 
 _LIGHT: dict[str, str] = {
-    # 背景
-    'bg_surface': '#ffffff',
+    # 背景（暖纸石分层，用明度差而非纯靠 1px 边框切碎）
+    'bg_surface': '#f7f6f3',
     'surface_card': '#ffffff',
-    'bg_subtle': '#f5f7fa',
-    'bg_muted': '#edf1f6',
-    'plot_background': '#fbfcfe',
-    'plot_foreground': '#455063',
+    'bg_subtle': '#ebe9e4',
+    'bg_muted': '#e3e0d9',
+    'plot_background': '#fcfcfb',
+    'plot_foreground': '#4a515c',
     # 文字（对比度实测见 tests/test_design_tokens.py）
-    'text_primary': '#202833',
-    'text_secondary': '#455063',
-    'text_muted': '#667184',
+    'text_primary': '#1f2328',
+    'text_secondary': '#495059',
+    'text_muted': '#636973',
     'text_inverse': '#ffffff',
-    # 强调（primary 与 qfw 主题色同值，消除多套强调色并存）
+    # 强调（primary 与 constants.ACCENT_SOLID 同值，WCAG AA 4.79:1）
     'primary': constants.ACCENT[0],
-    'primary_hover': _BLUE[700],
-    'primary_active': _BLUE[900],
-    'primary_subtle': _BLUE[50],
+    'primary_hover': _APRICOT[700],
+    'primary_active': _APRICOT[900],
+    'primary_subtle': _APRICOT[50],
     'primary_border': constants.ACCENT[0],
-    # 描边（border_strong 取 gray-500：#9ca3af 对白底实测仅 2.54:1，
-    # 不达非文本 3:1，已在令牌层提深一档而非逐组件打补丁）
-    'border_default': '#dbe1e8',
-    'border_strong': '#6b7280',
-    'border_focus': _BLUE[500],
+    # 描边
+    'border_default': '#e1ddd5',
+    'border_strong': '#6c727c',
+    'border_focus': _APRICOT[600],
 }
 
 _DARK: dict[str, str] = {
-    'bg_surface': '#20242b',
-    'surface_card': '#2d2e32',
-    'bg_subtle': '#282d35',
-    'bg_muted': '#323a45',
-    'plot_background': '#191d24',
-    'plot_foreground': '#c5ccd6',
-    'text_primary': '#edf0f5',
-    'text_secondary': '#c5ccd6',
-    'text_muted': '#9da8b8',
-    'text_inverse': '#202020',
-    # 暗底需更高明度的同色相（skill 暗色规则）
+    # 背景（统一石墨色温，告别冷青灰与暖炭灰混杂）
+    'bg_surface': '#1b1e22',
+    'surface_card': '#23272c',
+    'bg_subtle': '#2b3036',
+    'bg_muted': '#31373f',
+    'plot_background': '#111316',
+    'plot_foreground': '#adb6c2',
+    'text_primary': '#eceef2',
+    'text_secondary': '#c2c9d3',
+    'text_muted': '#9099a6',
+    'text_inverse': '#141618',
+    # 暗底取更高明度的蜜杏色（对 #1b1e22 对比度 7.56:1）
     'primary': constants.ACCENT[1],
-    'primary_hover': _BLUE[300],
-    'primary_active': _BLUE[100],
-    'primary_subtle': _BLUE[900],
-    'primary_border': _BLUE[400],
-    'border_default': '#3b4553',
-    'border_strong': '#8491a3',
-    'border_focus': _BLUE[400],
+    'primary_hover': _APRICOT[300],
+    'primary_active': _APRICOT[100],
+    'primary_subtle': _APRICOT[900],
+    'primary_border': _APRICOT[400],
+    'border_default': '#30363e',
+    'border_strong': '#7f8997',
+    'border_focus': _APRICOT[400],
 }
 
 # 语义状态色由 constants.STATUS_COLORS 派生（保持单源，不重复定义）
@@ -161,28 +161,28 @@ def palette(dark: bool) -> dict[str, Any]:
             'surface': t['bg_surface'], 'border': t['border_default'],
             'hover': t['bg_muted'], 'button_bg': t['bg_subtle'],
             'button_text': t['text_primary'],
-            'panel_bg': 'rgba(32,32,32,200)',
-            'panel_border': 'rgba(255,255,255,45)',
+            'panel_bg': _rgba_hex(t['surface_card'], 0.86),
+            'panel_border': _rgba_hex(t['text_primary'], 0.14),
             'text': t['text_primary'],
             'table_base': t['bg_surface'], 'table_text': t['text_primary'],
             'table_border': t['border_default'], 'table_header_bg': t['bg_subtle'],
             'table_grid': t['border_default'], 'selection': constants.ACCENT_SOLID,
-            'nav_line': 'rgba(255, 255, 255, 0.10)',
-            'nav_track': 'rgba(255, 255, 255, 0.06)',
+            'nav_line': _rgba_hex(t['text_primary'], 0.08),
+            'nav_track': _rgba_hex(t['text_primary'], 0.05),
         }
     return {
         'plot_bg': t['plot_background'], 'plot_fg': t['plot_foreground'],
         'surface': t['bg_surface'], 'border': t['border_default'],
-        'hover': t['bg_muted'], 'button_bg': '#ffffff',
-        'button_text': '#202020',
-        'panel_bg': 'rgba(255,255,255,220)',
-        'panel_border': 'rgba(0,0,0,45)',
-        'text': '#202020',
+        'hover': t['bg_muted'], 'button_bg': t['surface_card'],
+        'button_text': t['text_primary'],
+        'panel_bg': _rgba_hex(t['surface_card'], 0.90),
+        'panel_border': _rgba_hex(t['text_primary'], 0.14),
+        'text': t['text_primary'],
         'table_base': t['bg_surface'], 'table_text': t['text_primary'],
         'table_border': t['border_default'], 'table_header_bg': t['bg_subtle'],
         'table_grid': t['bg_muted'], 'selection': constants.ACCENT_SOLID,
-        'nav_line': 'rgba(0, 0, 0, 0.07)',
-        'nav_track': 'rgba(0, 0, 0, 0.05)',
+        'nav_line': _rgba_hex(t['text_primary'], 0.07),
+        'nav_track': _rgba_hex(t['text_primary'], 0.04),
     }
 
 

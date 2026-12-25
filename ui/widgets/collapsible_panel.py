@@ -13,7 +13,7 @@
 from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, pyqtSignal
 from PyQt6.QtGui import QIcon, QTransform
 from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon as FIF, PushButton, themeColor
+from qfluentwidgets import FluentIcon as FIF, ToolButton, setCustomStyleSheet, themeColor
 
 from ui import motion
 
@@ -30,14 +30,14 @@ def collapse_button_qss() -> str:
     c = themeColor()
     r, g, b = c.red(), c.green(), c.blue()
     return (
-        'PushButton {'
+        'ToolButton {'
         f' background-color: rgba({r}, {g}, {b}, 0.10);'
         f' border: 1px solid rgba({r}, {g}, {b}, 0.40);'
         ' border-radius: 6px; padding: 0; }'
-        'PushButton:hover {'
+        'ToolButton:hover {'
         f' background-color: rgba({r}, {g}, {b}, 0.22);'
         f' border: 1px solid rgba({r}, {g}, {b}, 0.60); }}'
-        'PushButton:pressed {'
+        'ToolButton:pressed {'
         f' background-color: rgba({r}, {g}, {b}, 0.32); }}')
 
 
@@ -71,12 +71,12 @@ class CollapsiblePanel(QWidget):
 
         # 折叠按钮：贴边的纵向长条，主题色淡底 + chevron 图标，
         # 常态可见、hover 加深，一眼可发现。
-        self._collapse_btn = PushButton(self)
+        self._collapse_btn = ToolButton(self)
         self._collapse_btn.setFixedWidth(_EXPAND_BUTTON_WIDTH)
-        # PushButton 默认垂直 sizePolicy 为 Fixed，需显式放开才能纵向铺满
+        # ToolButton 默认垂直 sizePolicy 为 Fixed，需显式放开才能纵向铺满
         self._collapse_btn.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-        self._collapse_btn.setStyleSheet(collapse_button_qss())
+        self._apply_button_style()
         self._collapse_btn.setAccessibleName('收起面板')
         self._collapse_btn.clicked.connect(self.toggle)
         self._update_button_icon()
@@ -197,6 +197,15 @@ class CollapsiblePanel(QWidget):
             self.setMaximumWidth(self._collapse_width if self._collapsed else self._expand_width)
             self._on_animation_finished()
         super().hideEvent(event)
+
+    def apply_theme(self, dark: bool) -> None:
+        # 主题切换会重置按钮样式，镜像箭头也需要从新主题重新取色。
+        self._apply_button_style()
+        self._update_button_icon()
+
+    def _apply_button_style(self) -> None:
+        style = collapse_button_qss()
+        setCustomStyleSheet(self._collapse_btn, style, style)
 
     def _update_button_icon(self) -> None:
         if self._side == 'left':

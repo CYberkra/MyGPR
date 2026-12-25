@@ -46,11 +46,13 @@ class DockPanel(QWidget):
         self._title_text = str(title or '')
         self._expanded_width = int(expanded_width)
         self._collapsed = False
+        self._hide_when_collapsed = False
         self._width_anim: QVariantAnimation | None = None
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 8, 6, 8)
-        layout.setSpacing(4)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(6, 8, 6, 8)
+        self._root_layout.setSpacing(4)
+        layout = self._root_layout
 
         # ---------------- 展开态视图（头 + 主体）
         self._expanded_view = QWidget(self)
@@ -69,11 +71,11 @@ class DockPanel(QWidget):
         self._head_layout.addWidget(self._title_label)
         self._head_layout.addStretch(1)
         self._header_widget: QWidget | None = None
-        # 透明图标钮：与底部输出面板（日志/任务工具条）同一美术语言——
-        # 平时无底色无边框，悬停才显底；14px 图标与全软件工具钮一致
-        self._collapse_btn = TransparentToolButton(FIF.LEFT_ARROW, header)
+        # 透明图标钮：与底部输出面板同一美术语言——使用细尖角 PAGE_LEFT
+        # 避免粗箭头带来的视觉割裂。
+        self._collapse_btn = TransparentToolButton(FIF.PAGE_LEFT, header)
         self._collapse_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
-        self._collapse_btn.setToolTip('收起为细条（点击细条可展开）')
+        self._collapse_btn.setToolTip('收起面板 (Ctrl+B)')
         self._collapse_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
         self._collapse_btn.setAccessibleName('收起面板')
         self._collapse_btn.clicked.connect(self._on_toggle_clicked)
@@ -197,8 +199,11 @@ class DockPanel(QWidget):
         self._collapsed = collapsed
         # 先换视图（不动宽度），再决定宽度是瞬时还是动画过渡
         self._apply_view_state(sync_width=False)
-        target_w = (constants.DOCK_COLLAPSED_WIDTH if collapsed
-                    else self._expanded_width)
+        target_w = (
+            0 if (collapsed and self._hide_when_collapsed)
+            else constants.DOCK_COLLAPSED_WIDTH if collapsed
+            else self._expanded_width
+        )
         if animate and animations_enabled():
             self._animate_width(self.width(), target_w)
         else:
@@ -208,13 +213,21 @@ class DockPanel(QWidget):
     # ------------------------------------------------------------ 内部
     def _apply_view_state(self, sync_width: bool = True) -> None:
         """按（collapsed）刷新两套视图；sync_width=False 供动画过渡场景。"""
+        hide_strip = self._collapsed and self._hide_when_collapsed
         self._expanded_view.setVisible(not self._collapsed)
-        self._strip_view.setVisible(self._collapsed)
-        if self._collapsed:
+        self._strip_view.setVisible(self._collapsed and not hide_strip)
+        if hide_strip:
+            self._root_layout.setContentsMargins(0, 0, 0, 0)
+            self._strip_line_label.setVisible(False)
+            if sync_width:
+                self.setFixedWidth(0)
+        elif self._collapsed:
+            self._root_layout.setContentsMargins(6, 8, 6, 8)
             self._update_strip_text()
             if sync_width:
                 self.setFixedWidth(constants.DOCK_COLLAPSED_WIDTH)
         else:
+            self._root_layout.setContentsMargins(6, 8, 6, 8)
             self._strip_line_label.setVisible(False)
             if sync_width:
                 self.setFixedWidth(self._expanded_width)

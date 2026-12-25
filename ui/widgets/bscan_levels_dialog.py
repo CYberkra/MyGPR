@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox,
                              QFormLayout, QLabel, QVBoxLayout)
 
 from ui import constants
+from ui.design_tokens import color
 
 __all__ = ['LevelsDialog']
 
@@ -50,7 +51,7 @@ class LevelsDialog(QDialog):
         self._hint = QLabel(_HINT, self)
         self._hint.setWordWrap(True)
         self._hint.setStyleSheet(
-            f'color: gray; font-size: {constants.FONT_SIZE_SECONDARY}pt;')
+            f'color: {color("secondary")}; font-size: {constants.FONT_SIZE_SECONDARY}pt;')
         root.addWidget(self._hint)
 
         buttons = QDialogButtonBox(
@@ -76,6 +77,6 @@ class LevelsDialog(QDialog):
         if low >= high:
             self._hint.setText('低百分位必须小于高百分位（例如 2 / 98）')
             self._hint.setStyleSheet(
-                f'color: #c8000a; font-size: {constants.FONT_SIZE_SECONDARY}pt;')
+                f'color: {color("error")}; font-size: {constants.FONT_SIZE_SECONDARY}pt;')
             return
         self.accept()
