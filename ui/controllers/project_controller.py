@@ -102,6 +102,8 @@ class ProjectController(QObject):
     spatial_tracks_ready = pyqtSignal(list)      # list[SpatialTrack]
     depth_preview_ready = pyqtSignal(object, list, float, int)  # payload, line_ids, cell_size_m, generation
     depth_layer_saved = pyqtSignal(str, list, float)       # job_id, line_ids, cell_size_m
+    cscan_preview_ready = pyqtSignal(object, int)          # payload, generation
+    cscan_preview_failed = pyqtSignal(str, int)           # message, generation
     depth_save_failed = pyqtSignal(str)                    # message
     artifact_descendants_ready = pyqtSignal(str, list, dict)  # line_id, 后代闭包, {artifact_id: 名称}
     line_source_path_ready = pyqtSignal(str, object)          # line_id, 源文件路径|None
@@ -141,6 +143,8 @@ class ProjectController(QObject):
         self._artifact_catalog_versions: dict[tuple[str, str], int] = {}
         # 深度切片预览代数：与数据/成果预览独立计数（不同预览域互不失效）。
         self._depth_preview_generation = 0
+        # C 扫预览代数：与深度预览独立计数。
+        self._cscan_preview_generation = 0
         # 当前预览中的成果 id（删除该成果时需清空各页预览）
         self._current_preview_artifact_id = ''
 
@@ -197,6 +201,7 @@ class ProjectController(QObject):
         self._project_context_generation += 1
         # 新建项目同样切换项目上下文，使旧项目在途预览回包过期。
         self._depth_preview_generation += 1
+        self._cscan_preview_generation += 1
         self._preview_generation += 1
         self.invalidate_artifact_previews()
         self._set_busy(True)
@@ -213,6 +218,7 @@ class ProjectController(QObject):
         # 打开/切换项目前使旧项目在途预览回包过期（A→B 直切时 A 的
         # 回包代数与新项目相同，不推进则门卫会放行旧 payload）。
         self._depth_preview_generation += 1
+        self._cscan_preview_generation += 1
         self._preview_generation += 1
         self.invalidate_artifact_previews()
         self._set_busy(True)
@@ -231,6 +237,7 @@ class ProjectController(QObject):
         self._project_context_generation += 1
         # 关闭前使在途预览回包过期，防止旧项目 payload 渲染进后续视图。
         self._depth_preview_generation += 1
+        self._cscan_preview_generation += 1
         self._preview_generation += 1
         self.invalidate_artifact_previews()
         self._set_busy(True)
@@ -242,6 +249,10 @@ class ProjectController(QObject):
     def invalidate_depth_previews(self) -> None:
         """使在途深度预览回包过期（项目关闭/测线变更等场景调用）。"""
         self._depth_preview_generation += 1
+
+    def invalidate_cscan_previews(self) -> None:
+        """使在途 C 扫预览回包过期（测线勾选或数据上下文变化时调用）。"""
+        self._cscan_preview_generation += 1
 
     def invalidate_artifact_previews(self) -> None:
         """使在途成果预览回包过期（切换测线/项目上下文等场景调用）。
@@ -305,6 +316,11 @@ class ProjectController(QObject):
     def depth_preview_generation(self) -> int:
         """深度预览当前代数（只读）：接线层交付门卫用，推进只在本类内部。"""
         return self._depth_preview_generation
+
+    @property
+    def cscan_preview_generation(self) -> int:
+        """C 扫预览当前代数（只读）：接线层交付门卫用。"""
+        return self._cscan_preview_generation
 
     # ------------------------------------------------------------------
     def line_source_path(self, line_id: str) -> None:
@@ -817,6 +833,42 @@ class ProjectController(QObject):
                                  float(cell_size_m or 1.0),
                                  self._depth_preview_generation),
             name="mygpr-depth-preview",
+        )
+
+    def request_cscan_preview(
+        self,
+        line_ids: list[str],
+        cell_size_m: float,
+        depth_start_m: float,
+        depth_end_m: float,
+        ground_relative_permittivity: float | None,
+        metric: str,
+        antenna_height_m: float | None = None,
+        auto_depth: bool = False,
+    ) -> None:
+        """离线程请求 C 扫幅值预览（深度窗 → 分层换算时间窗）；独立代数。"""
+        backend = self._backend()
+        project_id = self._project_id_or_warn()
+        if project_id is None:
+            return
+        self._cscan_preview_generation += 1
+        if backend is None:
+            self.cscan_preview_failed.emit(
+                '后端尚未就绪', self._cscan_preview_generation)
+            return
+        line_ids = [str(lid) for lid in (line_ids or []) if lid]
+        if not line_ids:
+            return
+        height = None if antenna_height_m is None else float(antenna_height_m)
+        eps = (None if ground_relative_permittivity is None
+               else float(ground_relative_permittivity))
+        run_command(
+            _CScanPreviewCommand(
+                self, project_id, line_ids, float(cell_size_m or 1.0),
+                float(depth_start_m), float(depth_end_m), eps,
+                str(metric or 'rms'), height, bool(auto_depth),
+                self._cscan_preview_generation),
+            name="mygpr-cscan-preview",
         )
 
     def submit_depth_layer(self, line_ids: list[str], cell_size_m: float) -> str | None:
@@ -1594,6 +1646,76 @@ class _DepthPreviewCommand:
                 return
             c.depth_preview_ready.emit(
                 payload, list(self._line_ids), self._cell_size_m, self._generation)
+
+
+class _CScanPreviewCommand:
+    """worker 线程执行 cscan_amplitude_preview，结果经 cscan_preview_ready 回 UI。"""
+
+    __slots__ = ("_controller", "_project_id", "_line_ids", "_cell_size_m",
+                 "_depth_start_m", "_depth_end_m", "_ground_eps", "_metric",
+                 "_antenna_height_m", "_auto_depth", "_generation")
+
+    def __init__(
+        self,
+        controller: ProjectController,
+        project_id: str,
+        line_ids: list[str],
+        cell_size_m: float,
+        depth_start_m: float,
+        depth_end_m: float,
+        ground_eps: float | None,
+        metric: str,
+        antenna_height_m: float | None,
+        auto_depth: bool,
+        generation: int,
+    ) -> None:
+        self._controller = controller
+        self._project_id = project_id
+        self._line_ids = line_ids
+        self._cell_size_m = cell_size_m
+        self._depth_start_m = depth_start_m
+        self._depth_end_m = depth_end_m
+        self._ground_eps = ground_eps
+        self._metric = metric
+        self._antenna_height_m = antenna_height_m
+        self._auto_depth = auto_depth
+        self._generation = generation
+
+    def _is_current(self) -> bool:
+        c = self._controller
+        return (c._cscan_preview_generation == self._generation
+                and c.current_project_id == self._project_id)
+
+    def execute(self) -> None:
+        c = self._controller
+        backend = c._backend()
+        if backend is None:
+            if self._is_current():
+                c.cscan_preview_failed.emit('后端尚未就绪', self._generation)
+            return
+        try:
+            payload = backend.cscan_amplitude_preview(
+                self._project_id,
+                self._line_ids,
+                cell_size_m=self._cell_size_m,
+                depth_start_m=self._depth_start_m,
+                depth_end_m=self._depth_end_m,
+                auto_depth=self._auto_depth,
+                ground_relative_permittivity=self._ground_eps,
+                metric=self._metric,
+                antenna_height_m=self._antenna_height_m,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not self._is_current():
+                return
+            _LOGGER.exception("C 扫预览失败")
+            message = friendly_error_message(exc)
+            c.log_message.emit(f"C 扫预览失败：{message}")
+            c.cscan_preview_failed.emit(message, self._generation)
+        else:
+            if not self._is_current():
+                return
+            c.cscan_preview_ready.emit(payload, self._generation)
 
 
 class _LineSourcePathCommand(_ProjectReadCommand):

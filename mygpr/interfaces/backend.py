@@ -599,6 +599,25 @@ class MyGPRBackend:
         return self.grid.interface_depth_preview(
             project_id, tuple(str(item) for item in line_ids), cell_size_m=cell_size_m)
 
+    def cscan_amplitude_preview(
+        self, project_id: str, line_ids: Sequence[str], *, cell_size_m: float = 1.0,
+        time_start_ns: float | None = None, time_end_ns: float | None = None,
+        depth_start_m: float | None = None, depth_end_m: float | None = None,
+        auto_depth: bool = False, metric: str = "rms",
+        ground_relative_permittivity: float | None = None,
+        air_relative_permittivity: float = 1.0,
+        antenna_height_m: float | None = None,
+    ) -> dict[str, Any]:
+        """C 扫幅值网格预览 payload（同步、轻量、不落盘；深度窗经分层换算）。"""
+        return self.grid.cscan_amplitude_preview(
+            project_id, tuple(str(item) for item in line_ids),
+            cell_size_m=cell_size_m, time_start_ns=time_start_ns,
+            time_end_ns=time_end_ns, depth_start_m=depth_start_m,
+            depth_end_m=depth_end_m, auto_depth=auto_depth, metric=metric,
+            ground_relative_permittivity=ground_relative_permittivity,
+            air_relative_permittivity=air_relative_permittivity,
+            antenna_height_m=antenna_height_m)
+
     def submit_project_restore(
         self,
         archive_path: str,

@@ -8,6 +8,7 @@ from typing import Any, Sequence
 
 from mygpr.application.grid.service import (
     DEFAULT_GROUP_TOLERANCE_M,
+    cscan_amplitude_preview,
     gridded_interface_depth,
     group_project_tracks,
     interface_depth_preview,
@@ -87,6 +88,34 @@ class GridService:
         """界面深度网格预览 payload（同步、不落盘；落盘走 export）。"""
         return interface_depth_preview(
             self._projects, project_id, line_ids, cell_size_m=cell_size_m)
+
+    def cscan_amplitude_preview(
+        self, project_id: str, line_ids: Sequence[str], *,
+        cell_size_m: float = 1.0,
+        time_start_ns: float | None = None,
+        time_end_ns: float | None = None,
+        depth_start_m: float | None = None,
+        depth_end_m: float | None = None,
+        auto_depth: bool = False,
+        metric: str = "rms",
+        ground_relative_permittivity: float | None = None,
+        air_relative_permittivity: float = 1.0,
+        antenna_height_m: float | None = None,
+    ) -> dict[str, Any]:
+        """C 扫幅值网格预览 payload（同步、不落盘；深度经分层换算）。"""
+        return cscan_amplitude_preview(
+            self._projects, project_id, line_ids,
+            cell_size_m=cell_size_m,
+            time_start_ns=time_start_ns,
+            time_end_ns=time_end_ns,
+            depth_start_m=depth_start_m,
+            depth_end_m=depth_end_m,
+            auto_depth=auto_depth,
+            metric=metric,
+            ground_relative_permittivity=ground_relative_permittivity,
+            air_relative_permittivity=air_relative_permittivity,
+            antenna_height_m=antenna_height_m,
+        )
 
     def _resolve_crs(self, project_id: str) -> str:
         metadata = self._projects.get_metadata(project_id)
