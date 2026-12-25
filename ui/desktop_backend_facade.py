@@ -577,3 +577,39 @@ def submit_live_processing(backend, snapshot, ui_pipeline):
         return bundle
 
     return backend.jobs.submit("实时处理", process)
+
+
+def export_cscan_geotiff(payload, destination, *, epsg=None, nodata=-9999.0):
+    """Export a C-Scan or depth-slice grid payload to a standard Float32 GeoTIFF."""
+    from core.engineering_exports import export_grid_geotiff
+
+    return export_grid_geotiff(
+        payload["matrix"],
+        x_origin_m=float(payload["x_origin_m"]),
+        y_origin_m=float(payload["y_origin_m"]),
+        cell_size_m=float(payload["cell_size_m"]),
+        destination=destination,
+        epsg=epsg,
+        nodata=nodata,
+    )
+
+
+def export_spatial_dxf(destination, *, tracks=(), interfaces=(), markers=()):
+    """Export spatial tracks, interfaces, and markers to AutoCAD DXF R12."""
+    from core.engineering_exports import export_spatial_dxf as _export_dxf
+
+    return _export_dxf(destination, tracks=tracks, interfaces=interfaces, markers=markers)
+
+
+def export_spatial_kml(destination, *, tracks=(), interfaces=(), markers=(), epsg=None, document_name="MyGPR Spatial Export"):
+    """Export spatial tracks, interfaces, and markers to OGC KML 2.2."""
+    from core.engineering_exports import export_spatial_kml as _export_kml
+
+    return _export_kml(
+        destination,
+        tracks=tracks,
+        interfaces=interfaces,
+        markers=markers,
+        epsg=epsg,
+        document_name=document_name,
+    )
