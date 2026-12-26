@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget, QListWidget, QListWidgetItem,
+    QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget, QListWidget, QListWidgetItem,
 )
-from qfluentwidgets import isDarkTheme
+from qfluentwidgets import SpinBox, isDarkTheme
 
 from ui.desktop_backend_facade import EventInterval, MarkerAnchor, MarkerRecord, PURPOSES
 from ui.widgets.marker_style import MarkerDisclosure, marker_form, marker_style, section_title
@@ -188,7 +188,7 @@ class MarkerEditor(QDialog):
         return widget
 
     def _spin(self, anchor):
-        widget = QSpinBox(self)
+        widget = SpinBox(self)
         widget.setRange(0, 2_000_000_000)
         widget.setSpecialValueText('未设置')
         widget.setValue(anchor.trace + 1 if anchor else 0)
@@ -196,6 +196,8 @@ class MarkerEditor(QDialog):
 
     def _reference(self, selected):
         combo = QComboBox(self)
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(8)
         combo.addItem('直接输入边界', '')
         for marker in self.view.document.markers:
             if marker.excluded and marker.uid != selected:
@@ -206,6 +208,8 @@ class MarkerEditor(QDialog):
         if selected and combo.findData(selected) < 0:
             combo.addItem(f'标记不存在 · {selected[:8]}', selected)
         combo.setCurrentIndex(combo.findData(selected))
+        combo.currentTextChanged.connect(combo.setToolTip)
+        combo.setToolTip(combo.currentText())
         return combo
 
     def _anchor(self, widget):
