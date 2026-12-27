@@ -182,3 +182,10 @@ def test_ascan_first_opened_in_fullscreen_survives_host_deletion(workspace, qapp
     view.set_ascan_follow(True)
     assert popup.isVisible()
     popup.hide()
+
+
+@pytest.fixture(autouse=True)
+def full_motion_mode(monkeypatch):
+    # These component tests exercise full animations explicitly, not app defaults.
+    from ui import constants, motion
+    monkeypatch.setattr(motion, '_mode', constants.EFFECTS_FULL)

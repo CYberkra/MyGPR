@@ -11,11 +11,13 @@ from qfluentwidgets import FluentIcon as FIF
 
 from ui import constants
 from ui.controllers.recent_projects_controller import RecentProjectsController
-from ui.design_tokens import color, radius
+from ui.design_tokens import color, radius, rgba
 from ui.page_scaffold import make_hint, style_transparent_scroll
+from ui.widgets.action_feedback import bind_rebound
 from ui.widgets.context_menus import add_action, make_menu
 from ui.widgets.object_context_menu import ObjectMenuBinding
-from ui.widgets.recent_project_list import RecentProjectRow
+from ui.widgets.recent_project_list import RecentProjectRow, RecentRowDelegate
+from ui.widgets.survey_art import SurveyRail, SurveyStack
 
 
 class HomePage(ScrollArea):
@@ -54,6 +56,8 @@ class HomePage(ScrollArea):
         self._layout.setSpacing(0)
         self._build_sidebar()
         self._build_browser()
+        bind_rebound(self.open_btn, self.new_btn, self.restore_btn, self._empty_action,
+                     self.recent_btn, self.pinned_btn, self.detail_open_btn)
         self.setWidget(self._content)
         # Compatibility sink: import belongs to the opened-project workspace.
         self.import_btn = PushButton('导入测线', self)
@@ -64,7 +68,7 @@ class HomePage(ScrollArea):
         self.apply_theme(self._dark)
 
     def _build_sidebar(self) -> None:
-        self._sidebar = QWidget(self._content)
+        self._sidebar = SurveyRail(self._content)
         self._sidebar.setObjectName('startupSidebar')
         self._sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._sidebar_layout = QVBoxLayout(self._sidebar)
@@ -76,7 +80,7 @@ class HomePage(ScrollArea):
         brand_row.setContentsMargins(2, 0, 2, 6)
         brand_row.setSpacing(10)
         self._brand_icon = QLabel(brand)
-        self._brand_icon.setFixedSize(28, 28)
+        self._brand_icon.setFixedSize(36, 36)
         self._brand_icon.setScaledContents(True)
         icon_path = Path(constants.APP_ICON_PATH)
         if icon_path.is_file():
@@ -84,7 +88,7 @@ class HomePage(ScrollArea):
             pix = QPixmap(str(icon_path))
             if not pix.isNull():
                 self._brand_icon.setPixmap(
-                    pix.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio,
+                    pix.scaled(108, 108, Qt.AspectRatioMode.KeepAspectRatio,
                                Qt.TransformationMode.SmoothTransformation))
         brand_row.addWidget(self._brand_icon)
         brand_text = QVBoxLayout()
@@ -100,7 +104,7 @@ class HomePage(ScrollArea):
         self._sidebar_layout.addWidget(brand)
         self.open_btn = PrimaryPushButton('打开项目…', self._sidebar, FIF.FOLDER)
         self.new_btn = PushButton('新建项目', self._sidebar, FIF.ADD)
-        self.restore_btn = PushButton('从备份恢复…', self._sidebar)
+        self.restore_btn = PushButton('从备份恢复…', self._sidebar, FIF.HISTORY)
         self.restore_btn.clicked.connect(self.restore_requested)
         self.open_btn.clicked.connect(lambda: self._request_dialog(False))
         self.new_btn.clicked.connect(lambda: self._request_dialog(True))
@@ -111,17 +115,19 @@ class HomePage(ScrollArea):
         self._sidebar_layout.addLayout(self._action_layout)
         self._sidebar_layout.addWidget(self.restore_btn)
         self._filter_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom)
-        self.recent_btn = PushButton('最近', self._sidebar)
+        self.recent_btn = PushButton('最近', self._sidebar, FIF.HISTORY)
         self.pinned_btn = PushButton('固定', self._sidebar, FIF.PIN)
         for button, pinned in ((self.recent_btn, False), (self.pinned_btn, True)):
+            button.setObjectName('startupFilter')
+            button.setMinimumHeight(34)
             button.setCheckable(True)
             button.clicked.connect(lambda _checked=False, p=pinned: self._set_filter(p))
             self._filter_layout.addWidget(button)
         self._filter_layout.setSpacing(6)
         self._sidebar_layout.addStretch(1)
         self._layout.addWidget(self._sidebar)
-        for button in (self.open_btn, self.new_btn, self.recent_btn, self.pinned_btn):
-            button.setMinimumHeight(38)
+        for button in (self.open_btn, self.new_btn, self.restore_btn):
+            button.setMinimumHeight(40)
 
     def _build_browser(self) -> None:
         self._main = QWidget(self._content)
@@ -136,7 +142,8 @@ class HomePage(ScrollArea):
         self.search.setAccessibleName('搜索项目名称或路径')
         self.search.setMinimumWidth(0)
         self.search.textChanged.connect(self._search_changed)
-        main.addWidget(self.search)
+        self.search.setMaximumWidth(360)
+        self._filter_layout.addWidget(self.search, 2)
         self._browser_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self._browser_layout.setSpacing(24)
         self._list_column = QWidget(self._main)
@@ -145,6 +152,7 @@ class HomePage(ScrollArea):
         column.setSpacing(10)
         self._recent_list = QListWidget(self._list_column)
         self._recent_list.setObjectName('recentProjects')
+        self._recent_list.setItemDelegate(RecentRowDelegate(self._recent_list))
         self._recent_list.setAccessibleName('最近项目')
         self._recent_list.setMinimumSize(0, 210)
         self._recent_list.setSpacing(3)
@@ -160,8 +168,11 @@ class HomePage(ScrollArea):
         self._recent_hint = QLabel('还没有项目', self._empty)
         self._recent_hint.setObjectName('startupEmpty')
         empty.addStretch(1)
+        empty.addWidget(SurveyStack(self._empty, large=True), 0, Qt.AlignmentFlag.AlignHCenter)
         empty.addWidget(self._recent_hint, 0, Qt.AlignmentFlag.AlignHCenter)
-        self._empty_action = PushButton('新建项目', self._empty)
+        empty.addSpacing(constants.SPACE_2)
+        self._empty_action = PushButton('新建项目', self._empty, FIF.ADD)
+        self._empty_action.setMinimumHeight(36)
         self._empty_action.clicked.connect(self._empty_action_clicked)
         empty.addWidget(self._empty_action, 0, Qt.AlignmentFlag.AlignHCenter)
         empty.addStretch(1)
@@ -286,7 +297,8 @@ class HomePage(ScrollArea):
             item.setSizeHint(QSize(0, 76))
             item.setToolTip(path)
             self._recent_list.addItem(item)
-            row = RecentProjectRow(path, self._project_display_name(path), path in self._pinned_paths)
+            row = RecentProjectRow(path, self._project_display_name(path), path in self._pinned_paths,
+                                   dark=self._dark)
             row.set_error(self._availability.get(path, ''))
             row.pin_requested.connect(self._toggle_pin)
             row.selected.connect(self._select_path)
@@ -304,8 +316,10 @@ class HomePage(ScrollArea):
         self.pinned_btn.setChecked(self._pinned_only)
         self._recent_hint.setText('没有匹配的项目' if query else '还没有固定项目' if self._pinned_only else '还没有项目')
         self._empty_action.setText('清空搜索' if query else '查看最近项目' if self._pinned_only else '新建项目')
+        self._empty_action.setIcon(FIF.CLOSE if query else FIF.HISTORY if self._pinned_only else FIF.ADD)
+        self._empty_action.setMinimumWidth(
+            self._empty_action.fontMetrics().horizontalAdvance(self._empty_action.text()) + 54)
         self.set_busy(self._busy)
-        self.apply_theme(self._dark)
 
     def _item_text(self, path: str) -> str:
         name = ('★ ' if path in self._pinned_paths else '') + self._project_display_name(path)
@@ -518,18 +532,28 @@ class HomePage(ScrollArea):
         self._dark = dark
         self._content.setStyleSheet(
             f'#startupContent {{ background: {color("bg_surface", dark)}; border-radius: {radius("xl")}px; }}'
-            f'#startupSidebar, #startupDetails {{ background: {color("bg_subtle", dark)};'
-            f' border-radius: {radius("lg")}px; }}'
+            f'#startupSidebar, #startupDetails {{ background: {color("surface_card", dark)};'
+            f' border: 1px solid {color("border_default", dark)}; border-radius: {radius("xl")}px; }}'
             f'#startupBrand {{ background: transparent; border: none; }}'
             f'#startupBrandTitle {{ color: {color("text_primary", dark)}; font-size: {constants.FONT_SIZE_SECTION}pt; font-weight: 700; }}'
             f'#startupBrandSub {{ color: {color("text_muted", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt; }}'
             f'#startupProjectName {{ color: {color("text_primary", dark)}; font-size: {constants.FONT_SIZE_SUBTITLE}pt; font-weight: 600; }}'
             f'#startupProjectPath {{ color: {color("text_muted", dark)}; font-size: {constants.FONT_SIZE_SECONDARY}pt; }}'
-            f'#startupEmpty {{ color: {color("text_secondary", dark)}; font-size: {constants.FONT_SIZE_SUBTITLE}pt; }}'
+            f'#startupEmpty {{ color: {color("text_primary", dark)}; font-size: {constants.FONT_SIZE_SECTION}pt; font-weight: 600; }}'
             f'#recentProjects {{ background: transparent; border: none; outline: none; }}'
             f'#recentProjects::item {{ padding: 0; border: none; background: transparent; }}'
             f'#recentProjects:focus {{ border: 1px solid {color("border_focus", dark)};'
             f' border-radius: {radius("lg")}px; }}')
+        for button in (self.recent_btn, self.pinned_btn):
+            button.setStyleSheet(
+                f'#startupFilter {{ padding: 5px 12px 5px 34px; background: transparent;'
+                f' color: {color("text_secondary", dark)};'
+                f' border: 1px solid transparent; border-radius: {radius("lg")}px; }}'
+                f'#startupFilter:hover {{ background: {color("bg_subtle", dark)}; }}'
+                f'#startupFilter:checked {{ background: {rgba("primary", .12, dark)};'
+                f' color: {color("text_accent", dark)}; font-weight: 600; }}'
+                f'#startupFilter:focus {{ border-color: {color("border_focus", dark)}; }}'
+                f'#startupFilter:disabled {{ color: {color("disabled", dark)}; }}')
         for _item, row in self._rows.values():
             row.apply_theme(dark)
         self._detail_state.apply_theme(dark)

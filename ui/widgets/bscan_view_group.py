@@ -1,7 +1,7 @@
 """Reusable B-scan tab group and its view controls."""
 from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt
 from PyQt6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon as FIF, ToolButton, TransparentPushButton, TransparentToolButton
+from qfluentwidgets import FluentIcon as FIF, ToolButton, TransparentDropDownPushButton, TransparentToolButton
 
 from ui import constants, motion
 from ui.widgets.bscan_preview_status import _PreviewStatus
@@ -13,6 +13,7 @@ class _ViewGroup(QWidget):
     def __init__(self, workspace, group_id):
         super().__init__(workspace)
         self.workspace, self.group_id = workspace, group_id
+        self.theme_state = None
         self.setObjectName('bscanWorkspaceGroup')
         self.setMinimumSize(140, 150)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -38,9 +39,17 @@ class _ViewGroup(QWidget):
         header.setContentsMargins(2, 0, 2, 0)
         header.setSpacing(2)
         header.addWidget(self.tabs, 1)
-        self.marker_menu = TransparentPushButton('标记 ▾', self)
+        self.marker_menu = TransparentDropDownPushButton('标记', self)
         self.marker_menu.setFixedHeight(constants.TOOL_BTN_SIZE[1])
-        self.marker_menu.clicked.connect(lambda: workspace.marker_tools.menu(self.view, self.marker_menu.mapToGlobal(QPoint(0, self.marker_menu.height()))))
+        self.marker_menu.clicked.connect(lambda: self.show_marker_menu(self.marker_menu))
+        self.compact_markers = TransparentToolButton(FIF.FLAG, self)
+        self.compact_markers.setFixedSize(*constants.TOOL_BTN_COMPACT)
+        self.compact_markers.setIconSize(QSize(*constants.TOOL_BTN_ICON))
+        self.compact_markers.setAccessibleName('标记与区间')
+        self.compact_markers.setToolTip('标记与区间')
+        self.compact_markers.clicked.connect(lambda: self.show_marker_menu(self.compact_markers))
+        self.compact_markers.hide()
+        header.addWidget(self.compact_markers)
         header.addWidget(self.marker_menu)
         header.addWidget(self.display_settings)
         header.addWidget(self.fit_view)
@@ -83,19 +92,24 @@ class _ViewGroup(QWidget):
             child.setAcceptDrops(True)
             child.installEventFilter(workspace)
 
+    def show_marker_menu(self, anchor):
+        self.workspace.marker_tools.menu(self.view, anchor.mapToGlobal(QPoint(0, anchor.height())))
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        compact = event.size().width() < 280
-        self.display_settings.setVisible(not compact)
-        self.fit_view.setVisible(not compact)
-        wide = event.size().width() >= 340
+        width = event.size().width()
+        wide = width >= 340
+        self.marker_menu.setVisible(wide)
+        self.compact_markers.setVisible(204 <= width < 340)
+        self.display_settings.setVisible(wide)
+        self.fit_view.setVisible(wide)
         self.fullscreen.setVisible(wide)
         self.view.set_fullscreen_in_toolbar(wide)
 
     def set_hint_visible(self, visible):
         self.hint_animation.stop()
         target = 1.0 if visible else 0.0
-        if not motion.animations_enabled():
+        if not motion.selection_animations_enabled():
             self.hint_effect.setOpacity(target)
             self.hint.setVisible(visible)
             return

@@ -7,7 +7,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import QBoxLayout, QVBoxLayout, QWidget
 
-from ui.motion import animations_enabled
+from ui.motion import animations_enabled, is_lightweight, start_effect
 
 __all__ = ['FullscreenHost']
 
@@ -135,14 +135,14 @@ class FullscreenHost(QWidget):
 
     def _animate_to(self, target: QRect, state: str) -> None:
         self._target_state = state
-        if not animations_enabled():
+        if is_lightweight() or not animations_enabled():
             self.setGeometry(target)
             self._finish_animation()
             return
         self._animation.stop()
         self._animation.setStartValue(self.geometry())
         self._animation.setEndValue(target)
-        self._animation.start()
+        start_effect(self._animation)
 
     def _finish_animation(self) -> None:
         if self._target_state == 'fullscreen':

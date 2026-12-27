@@ -209,6 +209,15 @@ BSCAN_GAIN_KEYS = ('bscan_gain_mode', 'bscan_gain_alpha', 'bscan_tvg_db', 'bscan
 
 THEME_LIGHT = '浅色主题'
 THEME_DARK = '深色主题'
+EFFECTS_FULL = 'full'
+EFFECTS_LIGHT = 'light'
+EFFECTS_MINIMAL = 'minimal'
+EFFECTS_MODES = (EFFECTS_MINIMAL, EFFECTS_LIGHT, EFFECTS_FULL)
+DEFAULT_EFFECTS_MODE = EFFECTS_LIGHT
+
+
+def normalize_effects_mode(mode: object) -> str:
+    return mode if isinstance(mode, str) and mode in EFFECTS_MODES else DEFAULT_EFFECTS_MODE
 
 # ---------------------------------------------------------------- 路径
 UI_DIR = os.path.dirname(os.path.abspath(__file__))

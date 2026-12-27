@@ -234,3 +234,10 @@ class TestPageWithoutGallery:
         finally:
             page.close()
             page.deleteLater()
+
+
+@pytest.fixture(autouse=True)
+def full_motion_mode(monkeypatch):
+    # These component tests exercise full animations explicitly, not app defaults.
+    from ui import constants, motion
+    monkeypatch.setattr(motion, '_mode', constants.EFFECTS_FULL)

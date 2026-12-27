@@ -8,12 +8,12 @@ from ui.page_scaffold import make_form_row
 from ui.widgets.collapsible_card import make_collapsible_card
 
 
-_SENSOR_ROWS = (
-    ('rtk', 'RTK 文件:'),
-    ('imu', 'IMU 文件:'),
-    ('altimeter', '高度计文件:'),
-    ('trace_timestamps', '道时间戳文件:'),
-)
+SENSOR_LABELS = {
+    'rtk': 'RTK 文件',
+    'imu': 'IMU 文件',
+    'altimeter': '高度计文件',
+    'trace_timestamps': '道时间戳文件',
+}
 
 _FIELDS = (
     ('rtk_time_offset_s', 'RTK 时间偏移/s', 0.0, 6),
@@ -47,13 +47,16 @@ class SensorSyncForm(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.edits = {}
-        for key, label in _SENSOR_ROWS:
+        for key, label in SENSOR_LABELS.items():
             edit = LineEdit(self)
             edit.setPlaceholderText('可选' if key != 'rtk' else '选择 RTK 文件（必填）…')
             browse = PushButton('浏览', self)
             browse.setFixedWidth(70)
             browse.clicked.connect(lambda _=False, name=key: self.browse_requested.emit(name))
-            layout.addLayout(make_form_row(label, edit, browse, parent=self))
+            edit.setAccessibleName(label)
+            browse.setAccessibleName('选择' + label)
+            layout.addLayout(make_form_row(label, edit, browse, parent=self,
+                                           trailing_stretch=False))
             edit.textChanged.connect(edit.setToolTip)
             self.edits[key] = edit
 
@@ -65,7 +68,8 @@ class SensorSyncForm(QWidget):
             spin.setDecimals(decimals)
             spin.setSingleStep(0.01 if decimals >= 3 else 0.1)
             spin.setValue(default)
-            advanced.addLayout(make_form_row(label, spin, parent=advanced_card))
+            advanced.addLayout(make_form_row(label, spin, parent=advanced_card,
+                                             label_min_width=180, trailing_stretch=False))
             self._fields[key] = spin
         extrapolation = CheckBox('范围外允许沿用端点值（受残差阈值限制）', advanced_card)
         advanced.addWidget(extrapolation)
@@ -73,7 +77,8 @@ class SensorSyncForm(QWidget):
         crs = LineEdit(advanced_card)
         crs.setPlaceholderText('留空沿用项目坐标系，例如 EPSG:4547')
         crs.setToolTip('项目坐标系未指定分带时，可填写明确的 EPSG。符合条件的经纬度轨迹也可自动推断分带。')
-        advanced.addLayout(make_form_row('项目坐标系', crs, parent=advanced_card))
+        advanced.addLayout(make_form_row('项目坐标系', crs, parent=advanced_card,
+                                         label_min_width=180, trailing_stretch=False))
         self._fields['project_crs'] = crs
         layout.addWidget(advanced_card)
         templates = QHBoxLayout()

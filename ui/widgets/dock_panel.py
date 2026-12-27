@@ -26,7 +26,7 @@ from qfluentwidgets import TransparentToolButton
 from qfluentwidgets import FluentIcon as FIF
 
 from ui import constants
-from ui.motion import animations_enabled
+from ui.motion import animations_enabled, is_lightweight, start_effect
 from ui.theme_helpers import accent_color, font_families_qss
 
 # 标题字号（pt，与 constants 的五档口径一致）。历史上这里写 px，
@@ -204,7 +204,7 @@ class DockPanel(QWidget):
             else constants.DOCK_COLLAPSED_WIDTH if collapsed
             else self._expanded_width
         )
-        if animate and animations_enabled():
+        if animate and not is_lightweight() and animations_enabled():
             self._animate_width(self.width(), target_w)
         else:
             self.setFixedWidth(target_w)
@@ -250,4 +250,4 @@ class DockPanel(QWidget):
         anim.setEndValue(int(target_w))
         anim.setDuration(constants.PANEL_ANIM_DURATION_MS)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.start()
+        start_effect(anim)

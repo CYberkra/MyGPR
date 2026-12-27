@@ -236,3 +236,10 @@ def test_interrupted_fold_restores_constraints_and_requested_state(qapp, monkeyp
     assert child.size().width() == 280
     host.close()
     host.deleteLater()
+
+
+@pytest.fixture(autouse=True)
+def full_motion_mode(monkeypatch):
+    # These component tests exercise full animations explicitly, not app defaults.
+    from ui import constants, motion
+    monkeypatch.setattr(motion, '_mode', constants.EFFECTS_FULL)

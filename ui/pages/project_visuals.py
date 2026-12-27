@@ -13,8 +13,8 @@ from PyQt6.QtWidgets import (
 from qfluentwidgets import TransparentPushButton
 
 from ui import constants
-from ui.design_tokens import color, radius
-from ui.page_scaffold import style_transparent_scroll
+from ui.design_tokens import color, radius, rgba
+from ui.page_scaffold import style_control_tabs, style_transparent_scroll
 from ui.theme_helpers import ui_font
 
 
@@ -136,7 +136,7 @@ class LineDetailsPanel(QWidget):
             f'color: {color("text_primary", dark)}; background: transparent;')
         self._source_kind.setFont(ui_font(constants.FONT_SIZE_SECONDARY, QFont.Weight.DemiBold))
         self._source_kind.setStyleSheet(
-            f'color: {color("primary" if self._source_kind_simulation else "text_secondary", dark)};'
+            f'color: {color("text_accent" if self._source_kind_simulation else "text_secondary", dark)};'
             ' background: transparent;')
         self._separator.setStyleSheet(f'background: {color("border_default", dark)};')
 
@@ -201,34 +201,27 @@ def apply_project_theme(page, dark: bool) -> None:
     page._sensor_detail.apply_theme(dark)
     for table in (page._lines_table, page._artifacts_table):
         table.setStyleSheet(
-            f'QTableWidget {{ background: {color("bg_surface", dark)}; '
+            f'QTableWidget {{ background: {color("surface_card", dark)}; '
+            f'alternate-background-color: {color("bg_subtle" if dark else "bg_surface", dark)}; '
             f'color: {color("text_primary", dark)}; '
             f'border: 1px solid {color("border_default", dark)}; '
-            f'border-radius: {radius("sm")}px; '
+            f'border-radius: {radius("lg")}px; '
             f'font-size: {constants.FONT_SIZE_BODY}pt; '
             f'selection-background-color: {color("primary_subtle", dark)}; '
             f'selection-color: {color("text_primary", dark)}; }}'
             f'QTableWidget::item {{ padding: 0 {constants.SPACE_2}px; border: none; }}'
+            f'QTableWidget::item:hover:!selected {{ background: {rgba("primary", .06, dark)}; }}'
             f'QTableWidget::item:selected {{ background: {color("primary_subtle", dark)}; '
             f'color: {color("text_primary", dark)}; border: none; }}'
             f'QHeaderView::section {{ background: {color("bg_subtle", dark)}; '
-            f'color: {color("text_muted", dark)}; border: none; '
+            f'color: {color("text_secondary", dark)}; border: none; '
             f'border-bottom: 1px solid {color("border_default", dark)}; '
             f'padding: {constants.SPACE_1}px {constants.SPACE_2}px; '
             f'font-size: {constants.FONT_SIZE_SECONDARY}pt; }}')
-    page._detail_tabs.setStyleSheet(
-        f'QTabWidget#projectDetailTabs::pane {{ border: none; '
-        f'border-top: 1px solid {color("border_default", dark)}; }}'
-        f'QTabBar::tab {{ background: transparent; color: {color("text_muted", dark)}; '
-        f'font-size: {constants.FONT_SIZE_SECONDARY}pt; '
-        f'padding: {constants.SPACE_2}px {constants.SPACE_3}px; '
-        f'border: none; border-bottom: 2px solid transparent; }}'
-        f'QTabBar::tab:selected {{ color: {color("text_primary", dark)}; '
-        f'border-bottom: 2px solid {color("primary", dark)}; }}'
-        f'QTabBar::tab:hover {{ background: {color("bg_subtle", dark)}; }}')
+    style_control_tabs(page._detail_tabs, dark)
     page._empty_project.setStyleSheet(
-        f'BodyLabel#projectEmptyLabel {{ color: {color("text_muted", dark)}; '
-        f'font-size: {constants.FONT_SIZE_BODY}pt; }}')
+        f'BodyLabel#projectEmptyLabel {{ color: {color("text_primary", dark)}; '
+        f'font-size: {constants.FONT_SIZE_SECTION}pt; font-weight: 600; }}')
     style_ledger_items(page._lines_table, page._artifacts_table, dark)
 
 
@@ -252,4 +245,7 @@ def style_ledger_items(lines_table: QTableWidget, artifacts_table: QTableWidget,
                 tone = 'text_muted' if numeric or not item.flags() else 'text_primary'
                 if table is lines_table and col == 5 and item.text() == '警告':
                     tone = 'warning'
+                if table is lines_table and col == 6:
+                    tone = {'未处理': 'text_muted', '已处理': 'success',
+                            '失败': 'error', '处理中': 'info'}.get(item.text(), tone)
                 item.setForeground(QBrush(QColor(color(tone, dark))))

@@ -14,15 +14,17 @@
 DoubleSpinBox 的值、SwitchButton 的开关态天然保留，无需另存。
 """
 
-from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QTransform
 from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
-from qfluentwidgets import CardWidget, FluentIcon as FIF, ToolButton
+from qfluentwidgets import FluentIcon as FIF, ToolButton
 
 from ui import constants
 from ui import motion
 from ui.design_tokens import color
-from ui.page_scaffold import card_title
+from ui.page_scaffold import SurfaceCard, card_title
+from ui.widgets.action_feedback import bind_rebound
+from ui.widgets.fold_surface import FoldSurface
 
 __all__ = ['CollapsibleCard', 'make_collapsible_card']
 
@@ -45,23 +47,49 @@ class _BodyViewport(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.content = QWidget(self)
+        self.content.installEventFilter(self)
+        self.fold = FoldSurface(self)
 
     def sizeHint(self) -> QSize:
-        return self.content.sizeHint().expandedTo(self.content.minimumSizeHint())
+        size = self.content.sizeHint().expandedTo(self.content.minimumSizeHint())
+        layout = self.content.layout()
+        if layout is not None and layout.hasHeightForWidth() and self.width() > 0:
+            size.setHeight(max(size.height(), layout.totalHeightForWidth(self.width())))
+        return size
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(self.content.minimumSizeHint().width(), 0)
+        # The scroll column sizes itself from the minimum. The animated
+        # maximum already clips that minimum during a fold.
+        return QSize(self.content.minimumSizeHint().width(), self.sizeHint().height())
+
+    def eventFilter(self, watched, event):
+        if watched is self.content and event.type() == QEvent.Type.LayoutRequest:
+            self.place_content()
+            self.updateGeometry()
+        return super().eventFilter(watched, event)
+
+    def place_content(self) -> None:
+        self.content.setGeometry(0, 0, self.width(), self.sizeHint().height())
 
     def resizeEvent(self, event) -> None:
-        layout = self.content.layout()
-        height = self.sizeHint().height()
-        if layout is not None and layout.hasHeightForWidth():
-            height = max(height, layout.totalHeightForWidth(self.width()))
-        self.content.setGeometry(0, 0, self.width(), height)
+        self.place_content()
+        if event.oldSize().width() != self.width():
+            self.updateGeometry()
+        if not self.fold.frame.isNull():
+            if abs(self.fold.frame.deviceIndependentSize().width() - self.width()) > 24:
+                self.fold.finish()
+            else:
+                self.fold.setGeometry(self.rect())
         super().resizeEvent(event)
 
+    def enterEvent(self, event) -> None:
+        # Reveal native controls before the pointer can interact with them.
+        if not self.fold.frame.isNull():
+            self.fold.finish()
+        super().enterEvent(event)
 
-class CollapsibleCard(CardWidget):
+
+class CollapsibleCard(SurfaceCard):
     """标题行右侧带 chevron 的可折叠卡片。
 
     用法::
@@ -77,10 +105,6 @@ class CollapsibleCard(CardWidget):
 
     def __init__(self, title: str, *, parent=None, collapsed: bool = False):
         super().__init__(parent)
-        # 美术打磨 C 同款：CardWidget 深色下实测渲染白底，显式主题底色。
-        # 底色仍由 CardWidget 自绘，箭头位图则须跟随主题重新生成。
-        self.setBackgroundColor(QColor(color('surface_card')))
-
         self._collapsed = bool(collapsed)
         self._animating = False
 
@@ -100,6 +124,7 @@ class CollapsibleCard(CardWidget):
         self._toggle_btn.setToolTip('展开' if self._collapsed else '收起')
         self._toggle_btn.setAccessibleName('展开' if self._collapsed else '收起')
         self._toggle_btn.clicked.connect(self.toggle)
+        bind_rebound(self._toggle_btn)
         header.addWidget(self._toggle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header)
 
@@ -176,13 +201,19 @@ class CollapsibleCard(CardWidget):
         self._toggle_btn.setToolTip('展开' if collapsed else '收起')
         self._toggle_btn.setAccessibleName('展开' if collapsed else '收起')
 
-        if animate and motion.animations_enabled() and self.isVisible() and current != target:
-            self._animation.start()
+        if animate and motion.effects_enabled() and self.isVisible() and current != target:
+            self.layout().activate()
+            self._body.place_content()
+            if not self._body.underMouse():
+                self._body.fold.begin(self._body.content)
+            motion.start_effect(self._animation)
         else:
             self._body.setMaximumHeight(target)
             self._on_animation_finished()
 
     def apply_theme(self, dark: bool) -> None:
+        self._body.fold.finish()
+        self.setBackgroundColor(QColor(color('surface_card', dark)))
         self._update_button_icon()
         self.update()
 
@@ -196,13 +227,14 @@ class CollapsibleCard(CardWidget):
     # ------------------------------------------------------------ 内部
     def _on_animation_finished(self) -> None:
         self._animating = False
+        self._body.fold.finish()
         self._body.setVisible(not self._collapsed)
         if not self._collapsed:
             self._body.setMaximumHeight(_QWIDGETSIZE_MAX)
         self.sig_collapsed.emit(self._collapsed)
 
     def hideEvent(self, event) -> None:
-        if self._animating:
+        if getattr(self, '_animating', False):
             self._animation.stop()
             self._body.setMaximumHeight(0 if self._collapsed else self.body_height())
             self._on_animation_finished()

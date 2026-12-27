@@ -13,21 +13,20 @@ import os
 import re
 from pathlib import Path
 
-from PyQt6.QtCore import (
-    Qt, QSize, pyqtSignal,
-)
+from PyQt6.QtCore import QEvent, QObject, Qt, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QSplitter, QToolButton,
     QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    FluentIcon as FIF, FluentWindow, InfoBar, InfoBarPosition,
-    LineEdit, NavigationItemPosition, PrimaryPushButton, PushButton,
-    SplashScreen, TransparentToolButton, isDarkTheme,
+    DropDownPushButton, FluentIcon as FIF, FluentWindow, InfoBar, InfoBarPosition,
+    NavigationItemPosition, LineEdit, PrimaryPushButton, PushButton,
+    TransparentToolButton, isDarkTheme,
 )
+from qfluentwidgets.common.style_sheet import styleSheetManager
 
-from ui import constants, design_tokens, file_dialogs
+from ui import constants, design_tokens, file_dialogs, motion
 from ui.icons import WorkbenchIcon
 from ui.main_window_bscan_prefs import BScanPreferenceMixin
 from ui.page_coordinator import PageCoordinator
@@ -36,8 +35,12 @@ from ui.logger_config import setup_logger
 from ui.settings_manager import SettingsManager
 from ui.theme_helpers import apply_theme, control_palette, mono_font_families_qss
 from ui.theme_qss import build_role_qss
+from ui.widgets.action_feedback import bind_rebound
+from ui.widgets.agent_viewport import AgentViewport
 from ui.widgets.file_tree_panel import FileTreePanel
 from ui.widgets.segment_tabs import SlimSegment
+from ui.widgets.survey_art import SurveySplash
+from ui.widgets.theme_reveal import ThemeReveal
 
 logger = setup_logger('mygpr_window', 'logs/mygpr_window.log', level=logging.DEBUG)
 
@@ -112,6 +115,16 @@ class PlaceholderPage(QWidget):
             self.setToolTip(title)
 
 
+class _ThemeOnShow(QObject):
+    """One observer for hidden widgets. No pending references to deleted pages."""
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Type.Show:
+            widget.removeEventFilter(self)
+            MyGPRMainWindow._apply_theme_to_widget(widget, isDarkTheme())
+        return False
+
+
 class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
     """主窗口组装器（SPEC §6.1）。
 
@@ -131,8 +144,10 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
     def __init__(self, settings: SettingsManager = None, parent=None):
         super().__init__(parent)
         self.settings = settings or SettingsManager()
+        motion.set_effects_mode(self.settings.get('effects_mode', constants.DEFAULT_EFFECTS_MODE))
         self.spacing = constants.PAGE_SPACING
         self._restoring_settings = False
+        self._theme_on_show = _ThemeOnShow(self)
         self.pages = {}             # objectName -> page widget
 
         # ---- 窗口自身状态 ----
@@ -221,6 +236,11 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         # 透明度淡入方案对重页面（B-Scan/表格）要整页离屏渲染，切换时卡顿。
         # 苹果系专业工具（System Settings/Xcode）与 VS Code 均为瞬时切换。
         self.stackedWidget.setAnimationEnabled(False)
+        # The horizontal shell has no inset navigation pane. Let the window
+        # paint its own background instead of repolishing every page each
+        # time Fluent changes the default stack's translucent corner.
+        styleSheetManager.deregister(self.stackedWidget)
+        self.stackedWidget.setStyleSheet('')
         # 禁用 Mica 亚克力背景：Win11 24H2 上浅色 Mica Backdrop 渲染失效，
         # 会导致标题栏/导航栏整片透明、透出桌面（浅色主题"基本不可用"的根因）。
         # 禁用后窗口使用工作台的主题底色，
@@ -230,7 +250,6 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.setCustomBackgroundColor(color('bg_surface', False), color('bg_surface', True))
         # 屏幕自适应：目标 1450×850，但不超过可用桌面的 92%；最小尺寸同样
         # 受屏幕约束，避免小屏/高缩放机器上窗口比屏幕大、按钮被挤出可视区。
-        from PyQt6.QtWidgets import QApplication
         screen = QApplication.primaryScreen()
         available = screen.availableGeometry() if screen is not None else None
         if available is not None and available.width() > 0:
@@ -252,11 +271,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self.setWindowIcon(QIcon(constants.APP_ICON_PATH))
         # 竖导航已隐藏（顶部横排 Pivot 页签替代），不再配置展开宽度
 
-        # 开屏画面：图标 256×256，删除关闭按钮，600ms 后关闭
-        self.splashScreen = SplashScreen(QIcon(constants.APP_ICON_PATH), self)
-        self.splashScreen.titleBar.closeBtn.hide()
+        # Keep startup independent of the animation and of backend readiness.
+        self.splashScreen = SurveySplash(QIcon(constants.APP_ICON_PATH), self)
         self.splashScreen.show()
-        defer_call(self, self.splashScreen.close, constants.SPLASH_DURATION_MS)
 
     def _create_controllers(self) -> None:
         """控制器缺失（A3 未交付）时为 None，connect 时判空。"""
@@ -363,6 +380,10 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._wire_bscan_preferences(SimpleNamespace(findChildren=lambda _kind: [view]))
         view.setProperty('mygprPreferencesWired', True)
 
+    def _on_effects_mode_changed(self, mode: str) -> None:
+        if self._save_settings_page_preferences('effects', {'effects_mode': mode}):
+            motion.set_effects_mode(mode)
+
     def _on_settings_general_changed(self) -> None:
         """保存即时通用项，并下发成功保存的默认值。"""
         settings_page = self._page('settingsInterface')
@@ -435,6 +456,14 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         defer_call(self, self._warmup_next_page)
 
     def _warmup_next_page(self) -> None:
+        if self._pages_warmed:
+            return
+        # Backend startup remains independent. Only defer speculative GUI
+        # construction during the first paint; explicit navigation stays eager.
+        if self.splashScreen.isVisible():
+            self.splashScreen.dismissed.connect(
+                self._warmup_next_page, Qt.ConnectionType.QueuedConnection)
+            return
         if not self._deferred_specs:
             self._finish_warmup()
             return
@@ -540,18 +569,28 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         # （_PageHostWidget：min hint 固定 300，见类注释——透传全页最大
         # min 会导致输出面板被 QSplitter 压死，问题 1/2 同根因）
         content_host = _PageHostWidget(self)
-        content_host.setMinimumHeight(_CONTENT_HOST_MIN_H)
+        # A high-DPI desktop can have < 500 logical pixels of available
+        # height. Leave room for the output header, table heading and a job.
+        available = self.minimumHeight() - self._top_nav_bar.height()
+        content_host.setMinimumHeight(min(_CONTENT_HOST_MIN_H, max(200, available - 132)))
         host_col = QVBoxLayout(content_host)
         host_col.setContentsMargins(0, 0, 0, 0)
         host_col.setSpacing(0)
         host_col.addLayout(self.widgetLayout, 1)
         self._v_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self._output_height_revision = 0
+        self._output_height_save = QTimer(self)
+        self._output_height_save.setSingleShot(True)
+        self._output_height_save.setInterval(160)
+        self._output_height_save.timeout.connect(self._save_output_height)
         self._v_splitter.setChildrenCollapsible(False)
         self._v_splitter.addWidget(content_host)
         if self.output_panel is not None:
             self._v_splitter.addWidget(self.output_panel)
             self._v_splitter.setStretchFactor(0, 1)
             self._v_splitter.setStretchFactor(1, 0)
+            surface = self.output_panel.attach_surface(self._right_area, self._v_splitter)
+            surface.mode_changed.connect(self._restore_output_panel_height)
             self.output_panel.sig_open_toggled.connect(
                 self._on_output_open_toggled)
             self._v_splitter.splitterMoved.connect(
@@ -574,9 +613,12 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_panel = FileTreePanel(self)
         self._file_tree_panel.set_settings_manager(self.settings)
         self.widgetLayout.insertWidget(0, self._file_tree_panel, 0)
-        self._agent_drawer = AgentPage(self) if AgentPage else None
+        self._agent_drawer = AgentPage(self, defer_status=True) if AgentPage else None
         if self._agent_drawer is not None:
-            self._agent_drawer.setFixedWidth(360)
+            self._agent_viewport = AgentViewport(
+                content_host, self._file_tree_panel, self._agent_drawer)
+            self._agent_viewport.dismissed.connect(
+                lambda: self._set_agent_drawer_open(False))
             if hasattr(self._agent_drawer, 'set_close_button_visible'):
                 self._agent_drawer.set_close_button_visible(True)
             if hasattr(self._agent_drawer, 'close_requested'):
@@ -586,10 +628,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 self._agent_drawer.open_settings_requested.connect(
                     self._open_agent_settings)
             self._connect_agent_page(self._agent_drawer)
-            self.widgetLayout.addWidget(self._agent_drawer, 0)
             drawer_open = bool(self.settings.get('agent_drawer_open')) if self.settings else False
             self._set_agent_drawer_open(drawer_open, remember=False)
-        self._apply_role_qss(isDarkTheme())
+        self._theme_reveal = ThemeReveal(self._right_area)
         self.stackedWidget.currentChanged.connect(self._on_page_switched)
         # currentChanged 不为"启动即所在的初始页"触发，补一次初始页应用，
         # 否则初始页（主页）在打开项目前一直停留在面板默认的展开态
@@ -639,7 +680,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         self._file_tree_btn.setFixedSize(*constants.TOOL_BTN_SIZE)
         self._file_tree_btn.clicked.connect(self._toggle_file_tree)
         left_row.addWidget(self._file_tree_btn)
-        self._project_switch_btn = PushButton('选择项目', bar, FIF.FOLDER)
+        self._project_switch_btn = DropDownPushButton('选择项目', bar, FIF.FOLDER)
+        self._project_switch_btn.setFixedHeight(constants.TOOL_BTN_COMPACT[1])
         self._project_switch_btn.setMaximumWidth(220)
         self._project_switch_btn.setToolTip('切换项目 / 新建 / 打开 / 关闭')
         self._project_switch_btn.setAccessibleName('项目切换')
@@ -651,15 +693,20 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         actions.setSpacing(4)
         actions.addStretch(1)
         layout.addLayout(actions, 0, 2)
+        self._theme_button = TransparentToolButton(WorkbenchIcon.SWITCH_THEME, bar)
+        self._theme_button.setFixedSize(*constants.TOOL_BTN_COMPACT)
+        self._theme_button.clicked.connect(self._toggle_theme)
+        actions.addWidget(self._theme_button)
         # 右端保留 Agent 副驾驶 (Ctrl+Shift+A)；输出面板由底栏点击或 Ctrl+J 切换。
         self._agent_btn = PushButton('Agent', bar, FIF.ROBOT)
         self._agent_btn.setObjectName('topAgentPill')
         self._agent_btn.setCheckable(True)
-        self._agent_btn.setFixedHeight(constants.TOOL_BTN_SIZE[1])
+        self._agent_btn.setFixedHeight(constants.TOOL_BTN_COMPACT[1])
         self._agent_btn.setToolTip('Agent 副驾驶 (Ctrl+Shift+A)')
         self._agent_btn.setAccessibleName('Agent 副驾驶')
         self._agent_btn.clicked.connect(self._toggle_agent_drawer)
         actions.addWidget(self._agent_btn)
+        bind_rebound(self._file_tree_btn, self._theme_button, self._agent_btn)
         self._apply_top_nav_style()
         # 初始选中第一个页面（与 addSubInterface 的初始 stack 页一致）
         if self._nav_specs:
@@ -697,7 +744,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         switch = getattr(self, '_project_switch_btn', None)
         if switch is not None:
             name = str(getattr(summary, 'name', '') or '选择项目')
-            switch.setText(name + '  ⌄')
+            # Reserve space for the folder, real chevron and button insets.
+            switch.setText(switch.fontMetrics().elidedText(
+                name, Qt.TextElideMode.ElideMiddle, switch.maximumWidth() - 68))
             switch.setToolTip(name + '\n切换项目 / 新建 / 打开 / 关闭')
         tree = getattr(self, '_file_tree_panel', None)
         if tree is not None:
@@ -718,10 +767,18 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
             item.setToolTip(reason)
 
     def _apply_role_qss(self, dark: bool) -> None:
-        """Apply declarative [uiRole=...] QSS from design_tokens."""
+        """Limit role QSS to actual participants instead of repolishing every plot."""
         target = getattr(self, '_right_area', None)
         if target is not None:
-            target.setStyleSheet(build_role_qss(bool(dark)))
+            roles = [w for w in target.findChildren(QWidget) if w.property('uiRole')]
+            if roles:
+                style = build_role_qss(bool(dark))
+                for widget in roles:
+                    if widget.styleSheet() != style:
+                        widget.setStyleSheet(style)
+
+    def _toggle_theme(self) -> None:
+        self._on_theme_changed(constants.THEME_LIGHT if isDarkTheme() else constants.THEME_DARK)
 
     def _apply_top_nav_style(self) -> None:
         """页签条底色、分隔线与右上 Agent 胶囊高亮跟随工作台主题。"""
@@ -733,14 +790,20 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         accent_soft = token_rgba('primary', 0.16 if dark else 0.10, dark)
         accent_line = token_rgba('primary', 0.48, dark)
         if getattr(self, '_top_nav_bar', None) is not None:
+            label = '切换至浅色主题' if dark else '切换至深色主题'
+            self._theme_button.setToolTip(label)
+            self._theme_button.setAccessibleName(label)
             self._top_nav_bar.setStyleSheet(
                 f'#topNavBar {{ background: {pal["surface"]}; border-bottom: 1px solid {line}; }}'
-                '#topNavTrack { background: transparent; border: none; }'
-                f'PushButton#topAgentPill {{ padding: 0 10px; border-radius: 6px; '
-                f'border: 1px solid {accent_line}; color: {accent}; background: transparent; }}'
-                f'PushButton#topAgentPill:hover {{ background: {accent_soft}; }}'
-                f'PushButton#topAgentPill:checked {{ background: {accent_soft}; '
-                f'border: 1px solid {accent}; font-weight: 600; }}')
+                f'#topNavTrack {{ background: {pal["nav_track"]}; border: none;'
+                f'border-radius: {design_tokens.radius("xl")}px; }}')
+            self._agent_btn.setStyleSheet(
+                f'#topAgentPill {{ padding: 4px 14px 4px 36px; border-radius: 10px;'
+                f' border: 1px solid {accent_line}; color: {pal["text"]}; background: transparent; }}'
+                f'#topAgentPill:hover {{ background: {accent_soft}; }}'
+                f'#topAgentPill:checked {{ background: {accent_soft}; color: {token_color("text_accent", dark)};'
+                f' border: 1px solid {accent}; }}'
+                f'#topAgentPill:focus {{ border-color: {accent}; }}')
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -768,13 +831,25 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         把这里的显式分配洗掉（下格 stretch=0 被压回 min）——故事件循环
         排空后再重申一次分配。
         """
-        total = sum(self._v_splitter.sizes()) or self._v_splitter.height()
+        # A compact/docked change arrives in the splitter's resize filter,
+        # before sizes() has caught up with the new height.
+        total = self._v_splitter.height() - self._v_splitter.handleWidth()
         if total <= 0:
             return
-        target = min(target, max(120, total - 200))
-        sizes = [max(200, total - target), target]
+        if self.output_panel.surface.compact:
+            target = self.output_panel.minimumSizeHint().height()
+        else:
+            target = min(target, max(126, total - 350))
+        sizes = [max(0, total - target), target]
+        self._output_height_revision += 1
+        revision = self._output_height_revision
         self._v_splitter.setSizes(sizes)
-        defer_call(self, lambda: self._v_splitter.setSizes(sizes))
+
+        def settle():
+            if revision == self._output_height_revision:
+                self._v_splitter.setSizes(sizes)
+
+        defer_call(self, settle)
 
     def _restore_output_panel_height(self) -> None:
         """启动恢复：按开合态把 splitter 下格设为展开高/头部栏高。"""
@@ -792,6 +867,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
 
     def _on_output_open_toggled(self, open_: bool) -> None:
         """输出面板收/展：下格在「展开高 ↔ 仅头部栏」间切换。"""
+        if open_ and self._v_splitter.sizes()[1] > constants.OUTPUT_PANEL_HEADER_HEIGHT + 8:
+            # A drag out of the collapsed state already placed the divider.
+            return
         if open_:
             self._set_output_panel_height(self._output_panel_target_height())
         else:
@@ -804,15 +882,19 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         收起态拖 handle = 用户想要更高面板：内容区恢复显示，高度以用户
         拖出的为准（本面板 min hint 恒定，显隐切换不会洗掉当前分配）。
         """
-        if self.output_panel is None:
+        self._output_height_revision += 1
+        if self.output_panel is None or self.output_panel.surface.compact:
             return
+        height = self._v_splitter.sizes()[1]
         if not self.output_panel.is_open():
-            if self._v_splitter.sizes()[1] > constants.OUTPUT_PANEL_HEADER_HEIGHT + 8:
-                self.output_panel.set_open(True)
-            return
+            if height <= constants.OUTPUT_PANEL_HEADER_HEIGHT + 8:
+                return
+            self.output_panel.set_open(True)
+        self.settings.set('output_panel_height', height)
+        self._output_height_save.start()
+
+    def _save_output_height(self):
         if self.settings is not None:
-            self.settings.set('output_panel_height',
-                              self._v_splitter.sizes()[1])
             self.settings.save()
 
     def _toggle_file_tree(self) -> None:
@@ -836,13 +918,12 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if drawer is None:
             return
         from PyQt6.QtCore import QEasingCurve, QVariantAnimation
-        from ui.motion import animations_enabled
 
         open_ = bool(open_)
         self._agent_drawer_open = open_
-        target_w = 360 if open_ else 0
-        use_anim = (animations_enabled() and self.isVisible()
-                    and (remember if animate is None else bool(animate)))
+        viewport = self._agent_viewport
+        target_w = drawer.width() if open_ else 0
+        use_anim = self.isVisible() and motion.effects_enabled() and (remember if animate is None else animate)
 
         btn = getattr(self, '_agent_btn', None)
         if btn is not None:
@@ -855,38 +936,34 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if anim is not None:
             anim.stop()
 
-        if not use_anim:
-            drawer.setFixedWidth(360)
+        start_w = viewport.width() if viewport.isVisible() else 0
+        if not use_anim or start_w == target_w:
+            viewport.setFixedWidth(target_w)
             drawer.setVisible(open_)
+            viewport.setVisible(open_)
             return
 
         if open_:
-            start_w = drawer.width() if not drawer.isHidden() else 0
-            drawer.setFixedWidth(start_w)
-            drawer.setVisible(True)
-        else:
-            start_w = drawer.width() if not drawer.isHidden() else 0
-            if start_w <= 0:
-                drawer.setVisible(False)
-                return
+            viewport.setFixedWidth(start_w)
+            drawer.show()
+            viewport.show()
 
         if anim is None:
             anim = QVariantAnimation(self)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            anim.setDuration(180)
-            anim.valueChanged.connect(lambda val: drawer.setFixedWidth(max(0, int(val))))
-
-            def _on_finished() -> None:
-                if not getattr(self, '_agent_drawer_open', False):
-                    drawer.setVisible(False)
-                drawer.setFixedWidth(360)
-
-            anim.finished.connect(_on_finished)
+            anim.setDuration(220)
+            anim.valueChanged.connect(viewport.setFixedWidth)
+            anim.finished.connect(self._settle_agent_drawer)
             self._agent_drawer_anim = anim
 
         anim.setStartValue(int(start_w))
         anim.setEndValue(int(target_w))
-        anim.start()
+        motion.start_effect(anim)
+
+    def _settle_agent_drawer(self):
+        if not self._agent_drawer_open:
+            self._agent_drawer.hide()
+            self._agent_viewport.hide()
 
     def _ensure_processing_page(self):
         page = self.pages.get('processingInterface')
@@ -996,6 +1073,8 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         # ---------------- 设置页（SPEC §6.4）
         if hasattr(settings_page, 'theme_changed'):
             settings_page.theme_changed.connect(self._on_theme_changed)
+        if hasattr(settings_page, 'effects_mode_changed'):
+            settings_page.effects_mode_changed.connect(self._on_effects_mode_changed)
         if hasattr(settings_page, 'bscan_view_changed'):
             settings_page.bscan_view_changed.connect(
                 self._on_settings_bscan_changed)
@@ -1072,18 +1151,41 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
                 'theme', {'theme': theme}):
             return
         dark = theme == constants.THEME_DARK
+        reveal = self._theme_reveal
+        if not self._restoring_settings and dark != isDarkTheme():
+            region = self._right_area.rect().adjusted(0, 48, 0, 0)
+            # Data pages and the Agent drawer get a toolbar-only transition.
+            page = self.stackedWidget.currentWidget()
+            startup = (page is self._page('projectInterface')
+                       and getattr(page, 'workspace_state', lambda: '')() == 'startup')
+            if (not (startup or page is self._page('settingsInterface'))
+                    or getattr(self, '_agent_drawer_open', False) or not reveal.fits(region)):
+                region.setHeight(constants.NAV_TOP_BAR_HEIGHT)
+            elif self.output_panel is not None:
+                region.setBottom(self.output_panel.mapTo(
+                    self._right_area, self.output_panel.rect().topLeft()).y() - 1)
+            reveal.capture(region, dark)
         apply_theme(theme)
         self._apply_role_qss(dark)
         if self.output_panel is not None:
             self.output_panel.apply_theme(dark)
         self._apply_top_nav_style()
         for widget in self.findChildren(QWidget):
-            self._apply_theme_to_widget(widget, dark, output_panel=self.output_panel)
+            if widget is self.output_panel:
+                continue
+            if widget.isVisible():
+                self._apply_theme_to_widget(widget, dark)
+            elif callable(getattr(type(widget), 'apply_theme', None)):
+                # Installing the same event filter again coalesces rapid theme
+                # switches. QEvent.Show arrives before painting the new page.
+                widget.installEventFilter(self._theme_on_show)
         self.update()
         # 设置页主题 ComboBox 回写（blockSignals 防循环）
         settings_page = self._page('settingsInterface')
         if hasattr(settings_page, 'set_theme_text'):
             settings_page.set_theme_text(theme)
+        if not self._restoring_settings:
+            reveal.play()
 
     def _set_backend_ready(self, ready: bool) -> None:
         """后端未就绪时禁用除主页/设置外的页面，就绪后恢复。"""
@@ -1379,6 +1481,9 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         if duration is None:
             duration = {'success': 2000, 'info': 2000,
                         'warning': 3000, 'error': 15000}[level]  # 错误常驻更久，避免来不及读
+        show_notice = getattr(getattr(self, 'output_panel', None), 'show_notice', None)
+        if callable(show_notice) and show_notice(level, title, str(content), duration):
+            return
         # 按提示栏正文的实际字宽折行，避免长路径横跨两侧工具区。
         from PyQt6.QtGui import QFont, QTextLayout, QTextOption
 
@@ -1496,6 +1601,7 @@ class MyGPRMainWindow(BScanPreferenceMixin, FluentWindow):
         shutdown_settings = getattr(settings, 'shutdown', None)
         if callable(shutdown_settings):
             shutdown_settings()
+        self._output_height_save.stop()
         self.settings.save()
         if self.agent_controller is not None:
             self.agent_controller.shutdown()

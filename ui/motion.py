@@ -17,13 +17,52 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from weakref import WeakSet
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QVariantAnimation
 from PyQt6.QtWidgets import QProgressBar, QWidget
+
+from ui import constants
 
 SPI_GETCLIENTAREAANIMATION = 0x1042
 DEFAULT_DURATION_MS = 200
 MAX_DURATION_MS = 400
+_mode = constants.DEFAULT_EFFECTS_MODE
+_effects: WeakSet[QVariantAnimation] = WeakSet()
+
+
+def set_effects_mode(mode: str) -> None:
+    """Apply a saved app preference. Never operate on Fluent's internal timers."""
+    global _mode
+    _mode = constants.normalize_effects_mode(mode)
+    if is_lightweight():
+        # Finishing (instead of stopping) releases transient rasters and runs
+        # layout/visibility cleanup. A receiver may destroy another animation.
+        for animation in tuple(_effects):
+            if not sip.isdeleted(animation) and animation.state() == animation.State.Running:
+                animation.setCurrentTime(animation.duration())
+        _effects.clear()
+
+
+def is_lightweight() -> bool:
+    return _mode != constants.EFFECTS_FULL
+
+
+def selection_animations_enabled() -> bool:
+    """Minimal mode updates selection and hints directly; progress still animates."""
+    return _mode != constants.EFFECTS_MINIMAL and animations_enabled()
+
+
+def effects_enabled() -> bool:
+    """Decorative and layout motion. Small selection/progress cues use the OS gate."""
+    return not is_lightweight() and animations_enabled()
+
+
+def start_effect(animation: QVariantAnimation) -> None:
+    """Start a finite, forward effect after its owner has checked the motion gate."""
+    _effects.add(animation)
+    animation.start()
 
 
 def animations_enabled() -> bool:
@@ -35,6 +74,31 @@ def animations_enabled() -> bool:
         return bool(value.value) if ok else True
     except (AttributeError, OSError):
         return True
+
+
+class PaintAnimation(QVariantAnimation):
+    """One finite 0..1 timeline for a widget that paints its own frames.
+
+    A stopped timeline always paints the settled state, including after a
+    hide, interrupted playback or a change in the OS animation preference.
+    """
+
+    def __init__(self, owner: QWidget, duration: int = DEFAULT_DURATION_MS):
+        super().__init__(owner)
+        self.setDuration(min(duration, MAX_DURATION_MS))
+        self.setStartValue(0.0)
+        self.setEndValue(1.0)
+        self.valueChanged.connect(owner.update)
+
+    @property
+    def progress(self) -> float:
+        return 1.0 if self.state() == self.State.Stopped else float(self.currentValue())
+
+    def play(self) -> None:
+        self.stop()
+        if effects_enabled() and self.parent().isVisible():
+            start_effect(self)
+        self.parent().update()
 
 
 def animate_progress(bar: QProgressBar, target: int, *,
@@ -76,7 +140,7 @@ def animate_progress(bar: QProgressBar, target: int, *,
         # a destruction context instead of a closure retaining its parent bar.
         anim.valueChanged.connect(bar.setValue)
         bar._motion_anim = anim
-    anim.setDuration(DEFAULT_DURATION_MS)
+    anim.setDuration(100 if is_lightweight() else DEFAULT_DURATION_MS)
     anim.setStartValue(int(current))
     anim.setEndValue(int(target))
     anim.start()
@@ -140,7 +204,7 @@ def animate_badge_color(badge, qss_template: str, start_hex: str,
         anim = _BadgeColorAnimation(badge)
         badge._motion_color_anim = anim
     anim.transition = (qss_template, start, end)
-    anim.setDuration(DEFAULT_DURATION_MS)
+    anim.setDuration(100 if is_lightweight() else DEFAULT_DURATION_MS)
     anim.setEasingCurve(QEasingCurve.Type.OutCubic)
     anim.setStartValue(0.0)
     anim.setEndValue(1.0)

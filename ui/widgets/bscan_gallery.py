@@ -1,38 +1,26 @@
 # -*- coding: utf-8 -*-
-"""BScanGallery — 总览墙（P1-4 重写，2026-10-11）。
+"""独立的 BScanGallery 总览墙。处理工作台使用 BScanWorkspace。
 
-定位是**总览工具而非精读工具**：当前上下文数据源（原始 + 本次 run_group
-各步，与结果网格一致）的卡片墙——真实 BScanView 缩略图 + 步序徽章 +
-名称；动态列数随源数 1→2→3→4 档增长；当前主区源 2px 描边 + 「当前」
-角标；hover 仅淡描边（无悬浮按钮）；单击整卡 = 设为当前并关闭；空状态
-居中；打开错峰淡入；Esc 关闭。
-
-单实例语义由宿主页托管（processing_page._open_gallery）：存活且可见 →
-set_sources 增量更新 + activateWindow；closeEvent 后经 finished 信号
-置页面引用 None（修旧版每次 new 实例覆盖引用、窗口堆叠的 bug）。
-
-数据源由宿主**显式传入**（原始 + 当前 run_group 各步，与结果网格一致）
-——不遍历 page._preview_sources 全量（历史积累会把几天前的成果混进
-当次结果，真机截图反馈）。
-
-网格重排纪律（复刻 bscan_result_grid 教训）：重排前列 stretch 全清，
-否则空列残留分走一半宽度。
+仅显示调用方显式传入的数据源。卡片头部标识步骤和当前源，图区保留
+完整的 BScanView 缩略图。点击或用键盘选取后关闭，Esc 取消。
 """
-from PyQt6.QtCore import QPropertyAnimation, Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QDialog, QGraphicsOpacityEffect, QGridLayout,
+from PyQt6.QtCore import QPropertyAnimation, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtWidgets import (QDialog, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
                              QLabel, QScrollArea, QSizePolicy, QVBoxLayout,
                              QWidget)
-from qfluentwidgets import CaptionLabel, FluentIcon as FIF
+from qfluentwidgets import FluentIcon as FIF
 
+from ui import motion
 from ui.design_tokens import color, radius, rgba
 from ui.widgets.bscan_view import BScanView
+from ui.widgets.elided_caption import ElidedCaptionLabel
 from ui.widgets.empty_state import EmptyStateOverlay
 
 _MIN_CARD_H = 200           # 卡最小高（总览工具低于结果网格 320，守可读下限）
 _MIN_CARD_W = 240           # 列宽最小值（Q3 视觉走查下限）
 _MAX_COLUMNS = 4            # 列数上限（1/2/3/4 档）
-_FADE_MS = 240              # 单卡淡入时长（复用结果网格规格）
-_STAGGER_MS = 60            # 错峰步进（index * 60ms）
+_FADE_MS = 200
+_STAGGER_MS = 36
 _PLACEHOLDER_TEXT = '预览尚未生成'   # 预览异步回填未到的占位文案（测试有断言）
 
 
@@ -56,13 +44,24 @@ class _GalleryCard(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding,
                            QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._apply_qss()
 
         body = QVBoxLayout(self)
-        body.setContentsMargins(8, 8, 8, 8)
-        body.setSpacing(6)
-        # 图区：BScanView + 浮层（徽章 / 角标 / 占位提示）
+        body.setContentsMargins(8, 10, 8, 8)
+        body.setSpacing(8)
+        header = QHBoxLayout()
+        header.setContentsMargins(2, 0, 2, 0)
+        self._badge = QLabel(self)
+        self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._name = ElidedCaptionLabel(self)
+        self._corner = QLabel('当前', self)
+        header.addWidget(self._badge)
+        header.addWidget(self._name, 1)
+        header.addWidget(self._corner)
+        body.addLayout(header)
         self._canvas = QWidget(self)
+        self._canvas.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._canvas.setMinimumHeight(120)
         canvas_layout = QVBoxLayout(self._canvas)
         canvas_layout.setContentsMargins(0, 0, 0, 0)
@@ -71,14 +70,6 @@ class _GalleryCard(QWidget):
         self._view.set_thumbnail_mode(True)     # 缩略图墙：不画轴、不挂全屏钮
         canvas_layout.addWidget(self._view, 1)
         body.addWidget(self._canvas, 1)
-        # 名称（卡底，常显）
-        self._name = CaptionLabel('', self)
-        body.addWidget(self._name)
-        # 浮层：步序徽章（左上）+「当前」角标（右上）+ 占位提示（铺满）
-        self._badge = QLabel(self._canvas)
-        self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._corner = QLabel('当前', self._canvas)
-        self._corner.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder = QLabel(_PLACEHOLDER_TEXT, self._canvas)
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._style_overlays()
@@ -87,33 +78,30 @@ class _GalleryCard(QWidget):
     def _apply_qss(self) -> None:
         """常态/hover/当前三态描边：2px 常宽（transparent 占位防布局跳）。"""
         r = radius('md')
-        if self._current:
-            self.setStyleSheet(
-                f'#galleryCard{{border:2px solid {color("border_focus")};'
-                f'border-radius:{r}px}}')
-        else:
-            self.setStyleSheet(
-                f'#galleryCard{{border:2px solid transparent;'
-                f'border-radius:{r}px}}'
-                f'#galleryCard:hover{{border:2px solid '
-                f'{rgba("primary", 0.35)};}}')
+        border = color("border_focus") if self._current else 'transparent'
+        hover = border if self._current else rgba("primary", 0.4)
+        self.setStyleSheet(
+            f'#galleryCard{{border:2px solid {border}; border-radius:{r}px;'
+            f'background:{color("surface_card")};}}'
+            f'#galleryCard:hover{{border-color:{hover};}}'
+            f'#galleryCard:focus{{border:2px dashed {color("border_focus")};}}')
 
     def _style_overlays(self) -> None:
         """徽章/角标/占位提示的令牌色（主题切换经 apply_theme 重刷）。"""
-        pill = radius('pill')
+        pill = radius('sm')
         self._badge.setStyleSheet(
-            f'QLabel{{color:{color("text_inverse")};'
-            f'background:{color("text_muted")};'
-            f'border-radius:{pill}px;padding:1px 8px;}}')
+            f'QLabel{{color:{color("text_secondary")};'
+            f'background:{color("bg_subtle")};'
+            f'border-radius:{pill}px;padding:2px 7px;}}')
         self._corner.setStyleSheet(
             f'QLabel{{color:{color("text_inverse")};'
             f'background:{color("primary")};'
-            f'border-radius:{pill}px;padding:1px 8px;}}')
+            f'border-radius:{pill}px;padding:2px 7px;}}')
         self._placeholder.setStyleSheet(
             f'color:{color("text_muted")};'
             f'border:1px dashed {color("border_default")};'
             f'border-radius:{radius("sm")}px;')
-        self._name.setStyleSheet(f'color:{color("text_secondary")};')
+        self._name.setStyleSheet(f'color:{color("text_primary")}; font-weight:600;')
 
     # ------------------------------------------------------------ 数据
     def set_source(self, source: dict, index: int) -> None:
@@ -122,30 +110,43 @@ class _GalleryCard(QWidget):
         self._key = str(source.get('key', ''))
         title = str(source.get('title', ''))
         self._name.setText(title)
+        self.setAccessibleName(title)
         self.setToolTip(title)
         # 步序徽章：原始数据槽位 = 「输入」，其余按步序 1..n
         self._badge.setText('输入' if index == 0 else str(index))
         bundle = source.get('bundle')
         if bundle is not None:
             self._view.set_bundle(bundle)
+            self._view.show()
             self._placeholder.setVisible(False)
         else:
             # 预览异步回填未到（自动弹画廊与预览回填有时序窗）：
             # 空画布无骨架无提示像故障 → muted 虚线占位（如实告知）
             self._view.clear()
+            self._view.hide()
             self._placeholder.setVisible(True)
 
     def set_current(self, current: bool) -> None:
         """当前主区源：2px 描边 + 「当前」角标。"""
         self._current = bool(current)
         self._corner.setVisible(self._current)
+        self.setAccessibleDescription('当前' if self._current else '')
         self._apply_qss()
 
     # ------------------------------------------------------------ 事件
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         if event.button() == Qt.MouseButton.LeftButton and self._key:
             self.sig_clicked.emit(self._key)
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if self._key and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.sig_clicked.emit(self._key)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
@@ -156,13 +157,19 @@ class _GalleryCard(QWidget):
         self._layout_overlays()
 
     def _layout_overlays(self) -> None:
-        """浮层定位：徽章左上、角标右上、占位提示铺满图区。"""
-        self._badge.adjustSize()
-        self._badge.move(6, 6)
-        self._corner.adjustSize()
-        self._corner.move(max(0, self._canvas.width()
-                              - self._corner.width() - 6), 6)
+        """预览尚未返回时，仅显示卡片自己的占位提示。"""
         self._placeholder.setGeometry(self._canvas.rect())
+
+    @pyqtSlot()
+    def start_fade(self):
+        if motion.effects_enabled():
+            motion.start_effect(self._fade_anim)
+        else:
+            self.finish_fade()
+
+    @pyqtSlot()
+    def finish_fade(self):
+        self.graphicsEffect().setEnabled(False)
 
     def apply_theme(self, dark: bool) -> None:
         """主题切换重刷令牌色（主窗 findChildren 鸭子类型遍历；幂等）。"""
@@ -196,7 +203,7 @@ class BScanGallery(QDialog):
         outer.addWidget(self._scroll)
         # 空状态：居中引导（源数为 0 时网格区不铺卡）
         self._empty = EmptyStateOverlay(
-            self._scroll, icon=FIF.PHOTO, title='暂无打开的数据源',
+            self._scroll, icon=FIF.PHOTO, title='暂无打开的数据源', illustration='profile',
             hint='选择测线或运行处理链后，此处展示原始数据与各步结果')
         self._empty.setVisible(True)
         self.setMinimumSize(max(420, _MIN_CARD_W + 48), 360)
@@ -214,6 +221,7 @@ class BScanGallery(QDialog):
             # access violation 的经典来源（teardown 竞态）
             fade = getattr(card, '_fade_anim', None)
             if fade is not None:
+                card._fade_timer.stop()
                 try:
                     fade.stop()
                 except RuntimeError:
@@ -256,7 +264,9 @@ class BScanGallery(QDialog):
         return 4
 
     def _start_fade(self, card: _GalleryCard, index: int) -> None:
-        """错峰淡入：初始透明，index*60ms 后 240ms 淡入（结果网格规格）。"""
+        """Limit staggering to the first row and release compositing after entry."""
+        if not motion.effects_enabled():
+            return
         effect = QGraphicsOpacityEffect(card)
         effect.setOpacity(0.0)
         card.setGraphicsEffect(effect)
@@ -264,13 +274,14 @@ class BScanGallery(QDialog):
         anim.setDuration(_FADE_MS)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
+        anim.finished.connect(card.finish_fade)
         card._fade_anim = anim
         # Bind a Qt receiver directly: Python may collect a closure's defaults
         # before a pending deleteLater destroys this card and its timer.
         timer = QTimer(card)
         timer.setSingleShot(True)
-        timer.timeout.connect(anim.start)
-        timer.start(index * _STAGGER_MS)
+        timer.timeout.connect(card.start_fade)
+        timer.start(min(index, _MAX_COLUMNS) * _STAGGER_MS)
         card._fade_timer = timer
 
     # ------------------------------------------------------------ 事件

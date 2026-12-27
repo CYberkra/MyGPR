@@ -15,18 +15,18 @@
 """
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import (QHBoxLayout, QListWidgetItem, QVBoxLayout, QWidget)
-from qfluentwidgets import CaptionLabel, CardWidget, ScrollArea, SubtitleLabel
+from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtWidgets import QDialogButtonBox, QHBoxLayout, QListWidgetItem, QTabWidget, QVBoxLayout, QWidget
+from qfluentwidgets import CaptionLabel, ScrollArea, SimpleCardWidget, SubtitleLabel
 
 from ui import constants
-from ui.design_tokens import color
+from ui.design_tokens import color, radius, rgba
 from ui.theme_helpers import hint_qss, ui_font
 
 __all__ = [
-    'make_card', 'make_segment_card', 'card_title', 'style_transparent_scroll',
-    'make_scroll_column', 'make_collapsible_column', 'wrap_centered',
-    'make_form_row',
+    'SurfaceCard', 'make_card', 'make_segment_card', 'card_title', 'style_transparent_scroll',
+    'make_scroll_column', 'make_collapsible_column', 'wrap_centered', 'style_control_tabs',
+    'make_form_row', 'style_dialog_actions',
     'HintLabel', 'make_hint',
     'refill_combo', 'rebuild_check_list', 'PanelStateMixin',
 ]
@@ -36,6 +36,21 @@ SIDE_COLLAPSE_WIDTH = constants.DOCK_COLLAPSED_WIDTH
 
 
 # ---------------------------------------------------------------- 卡片
+class SurfaceCard(SimpleCardWidget):
+    """A passive group retains its fill on child hover, press and re-enable."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setBorderRadius(radius('lg'))
+
+    def _normalBackgroundColor(self):
+        return QColor(color('surface_card'))
+
+    def _updateBackgroundColor(self):
+        # Only interactive children need hover transitions.
+        self.setBackgroundColor(self._normalBackgroundColor())
+
+
 def card_title(text: str) -> SubtitleLabel:
     """卡片标题：SubtitleLabel 微软雅黑 10pt Bold（SPEC §1）。
 
@@ -53,9 +68,7 @@ def make_card(title: str = '', *, parent=None, header_action: QWidget | None = N
     空标题不创建占位标签；内容已经能表达用途的单一画布或表格页由此省去
     重复标题。``header_action`` 仍可独立形成右侧工具行。
     """
-    card = CardWidget(parent)
-    from PyQt6.QtGui import QColor
-    card.setBackgroundColor(QColor(color('surface_card')))
+    card = SurfaceCard(parent)
     layout = QVBoxLayout(card)
     layout.setContentsMargins(*constants.CARD_MARGINS)
     layout.setSpacing(constants.CARD_SPACING)
@@ -80,6 +93,43 @@ def make_segment_card(title: str, segment: QWidget, *, parent=None) -> tuple:
     :func:`make_card` 同构 ``(card, layout)``。
     """
     return make_card(title, parent=parent, header_action=segment)
+
+
+def style_dialog_actions(buttons: QDialogButtonBox) -> None:
+    """Match the Fluent controls without changing native roles or keyboard order."""
+    accept = buttons.button(QDialogButtonBox.StandardButton.Ok)
+    if accept is not None:
+        accept.setObjectName('dialogAccept')
+    buttons.setStyleSheet(
+        f'QPushButton {{ padding: 5px 14px; min-height: 21px; border-radius: {radius()}px;'
+        f' background: {color("surface_card")}; color: {color("text_primary")};'
+        f' border: 1px solid {color("border_default")}; }}'
+        f'QPushButton:hover {{ background: {color("bg_muted")}; }}'
+        f'QPushButton:focus {{ border-color: {color("border_focus")}; }}'
+        f'QPushButton#dialogAccept:enabled {{ background: {color("primary")};'
+        f' color: {color("text_inverse")}; border-color: {color("primary")}; }}'
+        f'QPushButton#dialogAccept:hover:enabled {{ background: {color("primary_hover")}; }}'
+        f'QPushButton:disabled {{ color: {color("text_muted")}; }}')
+
+
+def style_control_tabs(tabs: QTabWidget, dark: bool) -> None:
+    """Compact local tabs, with native keyboard navigation and overflow."""
+    tabs.setDocumentMode(True)
+    bar = tabs.tabBar()
+    bar.setDrawBase(False)
+    bar.setExpanding(False)
+    tabs.setStyleSheet(
+        f'QTabWidget#{tabs.objectName()}::pane {{ background: transparent; border: none; }}')
+    bar.setStyleSheet(
+        'QTabBar { background: transparent; border: none; }'
+        f'QTabBar::tab {{ color: {color("text_secondary", dark)}; background: transparent;'
+        f' font-size: {constants.FONT_SIZE_BODY}pt; padding: 5px 10px; margin: 2px;'
+        f' border: 1px solid transparent; border-radius: {radius("lg")}px; }}'
+        f'QTabBar::tab:!selected:hover {{ background: {rgba("text_primary", .06, dark)}; }}'
+        f'QTabBar::tab:selected {{ color: {color("text_accent", dark)};'
+        f' background: {rgba("primary", .11, dark)}; font-weight: 600; }}'
+        f'QTabBar::tab:selected:focus {{ border-color: {color("border_focus", dark)}; }}'
+        f'QTabBar::tab:disabled {{ color: {color("disabled", dark)}; }}')
 
 
 # ---------------------------------------------------------------- 透明滚动栏
@@ -182,6 +232,7 @@ def make_form_row(label_text: str, field, *extra,
     row = QHBoxLayout()
     label = CaptionLabel(label_text, parent)
     label.setMinimumWidth(label_min_width)
+    label.setBuddy(field)
     row.addWidget(label)
     row.addWidget(field, 1)
     for widget in extra:
@@ -213,6 +264,8 @@ class HintLabel(CaptionLabel):
 
     def set_hint_key(self, key: str) -> None:
         """切换语义色键（secondary/success/warning/error/info…）并重刷。"""
+        if self._hint_key == key:
+            return
         self._hint_key = str(key)
         self.setStyleSheet(hint_qss(self._hint_key))
 
@@ -335,6 +388,7 @@ class PanelStateMixin:
     """
 
     _PANEL_STATE_PREFIX = ''
+    _MIDDLE_MIN_WIDTH = _MIDDLE_MIN_PX
     _AUTO_COLLAPSE_ORDER = ('left', 'right')
 
     def _panel_sides(self):
@@ -386,11 +440,11 @@ class PanelStateMixin:
                 # 展开后仍不低于阈值才自动展开，且仅限自动折叠过的。
                 cost = panel.expand_width() - panel.footprint_width()
                 if (side in self._auto_collapsed_sides
-                        and room - cost >= _MIDDLE_MIN_PX):
+                        and room - cost >= self._MIDDLE_MIN_WIDTH):
                     self._auto_panel(panel, False)
                     self._auto_collapsed_sides.discard(side)
                     room -= cost
-            elif room < _MIDDLE_MIN_PX:
+            elif room < self._MIDDLE_MIN_WIDTH:
                 # 该侧栏展开占位下中栏过窄 → 自动折叠让位（记住自动痕迹）。
                 # 标记在折叠之后落：set_collapsed 同步触发 sig_collapsed →
                 # _on_side_panel_collapsed 清理痕迹，随后再补标记。
@@ -417,7 +471,8 @@ class PanelStateMixin:
             return
         prefix = self._PANEL_STATE_PREFIX
         for side, panel in self._panel_sides():
-            sm.set(f'{prefix}_{side}_collapsed', panel.is_collapsed())
+            if side not in self._auto_collapsed_sides:
+                sm.set(f'{prefix}_{side}_collapsed', panel.is_collapsed())
         sm.save()
 
     def _restore_panel_state(self) -> None:

@@ -2,8 +2,7 @@
 
 状态中文映射：queued 排队 / running 运行中 / completed 已完成 /
 failed 失败 / cancelled 已取消。
-徽章配色：白字彩底，颜色随主题查表（ui.theme_helpers.status_color，
-深色取同色相高亮度变体，保证深底对比度）；running 状态显示进度条。
+徽章配色：彩底配反色字，颜色随主题查表；running 状态显示进度条。
 """
 
 import re
@@ -12,11 +11,12 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QHBoxLayout, QHeaderView, QLabel,
                              QStackedLayout, QTableWidget, QTableWidgetItem,
                              QVBoxLayout, QWidget)
-from qfluentwidgets import ProgressBar, PushButton, ScrollArea
+from qfluentwidgets import ProgressBar, PushButton, ScrollArea, isDarkTheme
 
+from ui.design_tokens import color
 from ui.motion import animate_badge_color, animate_progress
 from ui.page_scaffold import HintLabel, style_transparent_scroll
-from ui.theme_helpers import BADGE_QSS, status_color
+from ui.theme_helpers import BADGE_QSS, BADGE_QSS_PAIR, status_color
 
 _STATUS_TEXT = {
     'queued': '排队',
@@ -26,13 +26,13 @@ _STATUS_TEXT = {
     'cancelled': '已取消',
 }
 
-# 状态 → status_color 语义键（queued/cancelled 灰色同 disabled）
+# 等待和取消也是可阅读的状态，使用次要文字色。
 _STATUS_COLOR_KEY = {
-    'queued': 'disabled',
+    'queued': 'secondary',
     'running': 'info',
     'completed': 'success',
     'failed': 'error',
-    'cancelled': 'disabled',
+    'cancelled': 'secondary',
 }
 
 _ACTIVE_STATUSES = ('queued', 'running')
@@ -43,16 +43,32 @@ def _status_badge_color(status: str) -> str:
     return status_color(_STATUS_COLOR_KEY.get(status, 'disabled'))
 
 
+def _badge_template() -> str:
+    return BADGE_QSS_PAIR % (color('text_inverse'), '%s') if isDarkTheme() else BADGE_QSS
+
+
 def _make_status_badge(status: str) -> QLabel:
     badge = QLabel(_STATUS_TEXT.get(status, status))
-    badge.setStyleSheet(BADGE_QSS % _status_badge_color(status))
+    badge.setStyleSheet(_badge_template() % _status_badge_color(status))
+    badge.setFixedHeight(23)
     return badge
 
 
 def _restyle_status_badge(badge: QLabel, status: str) -> None:
     """不换文字只按状态重刷徽章配色（主题切换路径用，无渐变动画）。"""
     color = _status_badge_color(status)
-    animate_badge_color(badge, BADGE_QSS, color, color)
+    animate_badge_color(badge, _badge_template(), color, color)
+
+
+class _Cell(QWidget):
+    """QTableWidget shows its cell widgets on relayout. Keep visibility on the child."""
+
+    def __init__(self, control, parent):
+        super().__init__(parent)
+        self.control = control
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.addWidget(control)
 
 
 class JobTable(QWidget):
@@ -61,6 +77,7 @@ class JobTable(QWidget):
     cancel_requested = pyqtSignal(str)
     # 行数/状态变化（宿主据此同步「清理已完成」的可用态：空表点了没反应）
     rows_changed = pyqtSignal()
+    progress_reported = pyqtSignal(str, int)
     action_requested = pyqtSignal(str)
 
     _COL_TITLE, _COL_STATUS, _COL_PROGRESS, _COL_MESSAGE, _COL_ACTION = range(5)
@@ -87,7 +104,13 @@ class JobTable(QWidget):
         self._table = QTableWidget(0, 5, self)
         self._table.setHorizontalHeaderLabels(
             ['标题', '状态', '进度', '消息', '操作'])
+        for col in (self._COL_TITLE, self._COL_MESSAGE):
+            self._table.horizontalHeaderItem(col).setTextAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._table.verticalHeader().setVisible(False)
+        self._table.verticalHeader().setDefaultSectionSize(36)
+        self._table.setShowGrid(False)
+        self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(
             QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(
@@ -110,6 +133,7 @@ class JobTable(QWidget):
         self._stack.addWidget(empty_page)   # index 0 = 空态
         self._stack.addWidget(self._table)  # index 1 = 表格
         layout.addLayout(self._stack)
+        self.apply_theme(isDarkTheme())
 
     def _update_empty_state(self) -> None:
         status_messages = {
@@ -125,9 +149,36 @@ class JobTable(QWidget):
         return sum(self._status_of(row) in statuses for job_id, row in self._rows.items()
                    if job_id not in self._batches)
 
+    def active_job(self) -> tuple[str, str, str, int]:
+        """首个运行中任务优先，其次取首个排队任务。进度只读上报值。"""
+        queued = None
+        for job_id, row in self._rows.items():
+            if job_id in self._batches:
+                continue
+            status = self._status_of(row)
+            title = self._table.item(row, self._COL_TITLE)
+            if status == 'running':
+                item = self._table.item(row, self._COL_MESSAGE)
+                percent = item.data(Qt.ItemDataRole.UserRole)
+                return job_id, title.text(), status, percent if percent is not None else -1
+            if status == 'queued' and queued is None:
+                queued = (job_id, title.text(), status, -1)
+        return queued or ('', '', '', -1)
+
     def set_visible_statuses(self, statuses) -> None:
         self._statuses = statuses
         self._refresh_rows()
+
+    def reveal_active_job(self) -> None:
+        job_id, *_ = self.active_job()
+        if not job_id:
+            return
+        batch = self._parent_batch.get(job_id)
+        if batch and batch not in self._expanded_batches:
+            self.activate_job(batch)
+        row = self._rows[job_id]
+        self._table.selectRow(row)
+        self._table.scrollToItem(self._table.item(row, self._COL_TITLE))
 
     def _refresh_rows(self) -> None:
         for job_id, row in self._rows.items():
@@ -140,13 +191,21 @@ class JobTable(QWidget):
 
     def apply_theme(self, dark: bool) -> None:
         """主题切换：徽章配色按新主题重刷（空态 HintLabel 自刷，主窗口遍历调用）。"""
+        # Selecting the active job must not hide its accent-coloured progress.
+        self._table.setStyleSheet(
+            f'QTableWidget {{ selection-background-color: {color("primary_subtle", dark)};'
+            f' selection-color: {color("text_primary", dark)}; }}')
         for job_id, badge in self._badges.items():
             _restyle_status_badge(badge, self._status_of(self._rows[job_id]))
 
     # ------------------------------------------------------------- 接口
     def upsert_job(self, job_id: str, title: str, *, before=None) -> None:
         if job_id in self._rows:
-            self._table.item(self._rows[job_id], self._COL_TITLE).setText(title)
+            item = self._table.item(self._rows[job_id], self._COL_TITLE)
+            if title != item.text():
+                item.setText(title)
+                item.setToolTip(title)
+                self.rows_changed.emit()
             return
         row = self._table.rowCount() if before is None else self._rows[before]
         self._table.insertRow(row)
@@ -160,6 +219,7 @@ class JobTable(QWidget):
         holder = QWidget(self._table)
         lay = QHBoxLayout(holder)
         lay.setContentsMargins(4, 2, 4, 2)
+        lay.addStretch(1)
         lay.addWidget(badge)
         lay.addStretch(1)
         self._table.setCellWidget(row, self._COL_STATUS, holder)
@@ -168,15 +228,16 @@ class JobTable(QWidget):
         self._table.setItem(row, self._COL_STATUS, marker)
 
         bar = ProgressBar(self._table)
+        bar.setCustomBackgroundColor(color('border_default', False), color('border_default', True))
         bar.setRange(0, 100)
         bar.setValue(0)
-        bar.setVisible(False)
-        self._table.setCellWidget(row, self._COL_PROGRESS, bar)
+        self._table.setCellWidget(row, self._COL_PROGRESS, _Cell(bar, self._table))
+        bar.hide()
         self._table.setItem(row, self._COL_MESSAGE, QTableWidgetItem(''))
         cancel_btn = PushButton('取消', self._table)
         cancel_btn.clicked.connect(
             lambda _checked=False, jid=job_id: self.activate_job(jid))
-        self._table.setCellWidget(row, self._COL_ACTION, cancel_btn)
+        self._table.setCellWidget(row, self._COL_ACTION, _Cell(cancel_btn, self._table))
         self._badges[job_id] = badge
         self._refresh_rows()
         self.rows_changed.emit()
@@ -186,16 +247,20 @@ class JobTable(QWidget):
         row = self._rows.get(job_id)
         if row is None:
             return
-        bar = self._table.cellWidget(row, self._COL_PROGRESS)
+        bar = self._table.cellWidget(row, self._COL_PROGRESS).control
         if total and total > 0:
             bar.setRange(0, int(total))
             animate_progress(bar, min(int(completed), int(total)))
+            percent = max(0, min(100, int(completed) * 100 // int(total)))
         else:
-            bar.setRange(0, 100)
-            animate_progress(bar, int(completed))
-        bar.setVisible(True)
-        self._table.item(row, self._COL_MESSAGE).setText(message or '')
-        self._table.item(row, self._COL_MESSAGE).setToolTip(message or '')
+            percent = -1
+        bar.setVisible(self._status_of(row) == 'running' and percent >= 0)
+        item = self._table.item(row, self._COL_MESSAGE)
+        item.setText(message or '')
+        item.setToolTip(message or '')
+        if item.data(Qt.ItemDataRole.UserRole) != percent:
+            item.setData(Qt.ItemDataRole.UserRole, percent)
+            self.progress_reported.emit(job_id, percent)
 
     def set_status(self, job_id: str, status: str) -> None:
         row = self._rows.get(job_id)
@@ -209,12 +274,13 @@ class JobTable(QWidget):
             match = re.search(r'background-color:\s*(#[0-9a-fA-F]{6})',
                               badge.styleSheet())
             start_hex = match.group(1) if match else _status_badge_color(status)
-            animate_badge_color(badge, BADGE_QSS, start_hex, end_hex)
+            animate_badge_color(badge, _badge_template(), start_hex, end_hex)
         item = self._table.item(row, self._COL_STATUS)
         if item is not None:
             item.setData(Qt.ItemDataRole.UserRole, status)
-        bar = self._table.cellWidget(row, self._COL_PROGRESS)
-        bar.setVisible(status == 'running')
+        bar = self._table.cellWidget(row, self._COL_PROGRESS).control
+        percent = self._table.item(row, self._COL_MESSAGE).data(Qt.ItemDataRole.UserRole)
+        bar.setVisible(status == 'running' and percent is not None and percent >= 0)
         self._sync_action(job_id)
         if job_id in self._parent_batch:
             self._update_batch(self._parent_batch[job_id])
@@ -233,7 +299,7 @@ class JobTable(QWidget):
             label = '收起测线' if job_id in self._expanded_batches else '查看测线'
         else:
             label = '取消' if active else self._actions.get(job_id, '')
-        button = self._table.cellWidget(row, self._COL_ACTION)
+        button = self._table.cellWidget(row, self._COL_ACTION).control
         button.setText(label)
         button.setVisible(bool(label))
         button.setEnabled(bool(label))
@@ -430,7 +496,7 @@ class MiniJobList(QWidget):
         badge = entry['badge']
         end_hex = _status_badge_color(status)
         badge.setText(_STATUS_TEXT.get(status, status))
-        animate_badge_color(badge, BADGE_QSS, old_hex, end_hex)
+        animate_badge_color(badge, _badge_template(), old_hex, end_hex)
         entry['cancel'].setEnabled(status in _ACTIVE_STATUSES)
         self._refresh_visibility()
 

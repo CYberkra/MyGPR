@@ -2,20 +2,19 @@
 """CollapsiblePanel — 可折叠侧栏容器。
 
 把任意内容 QWidget 包裹成可横向折叠/展开的侧栏。
-折叠按钮为沿面板边缘的纵向长条（chevron 图标 + 主题色淡底），
+折叠按钮为沿面板边缘的纵向长条（chevron 图标 + 悬停高亮），
 展开/折叠时都容易发现；折叠后按钮铺满整个窄条。
 
-与底部 OutputPanel 的收展动画风格保持一致：
-- QPropertyAnimation 220ms OutCubic
-- 主题色淡底 + hover 加深
+收展使用 220ms OutCubic，随系统动画偏好调整。
 """
 
-from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, Qt, pyqtSignal
 from PyQt6.QtGui import QIcon, QTransform
 from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon as FIF, ToolButton, setCustomStyleSheet, themeColor
+from qfluentwidgets import FluentIcon as FIF, ToolButton, setCustomStyleSheet
 
 from ui import motion
+from ui.design_tokens import color, radius, rgba
 
 _EXPAND_BUTTON_WIDTH = 20
 
@@ -26,19 +25,16 @@ def chevron_left_icon() -> QIcon:
     return QIcon(pm.transformed(QTransform().scale(-1, 1)))
 
 
-def collapse_button_qss() -> str:
-    c = themeColor()
-    r, g, b = c.red(), c.green(), c.blue()
+def collapse_button_qss(dark: bool | None = None) -> str:
     return (
         'ToolButton {'
-        f' background-color: rgba({r}, {g}, {b}, 0.10);'
-        f' border: 1px solid rgba({r}, {g}, {b}, 0.40);'
-        ' border-radius: 6px; padding: 0; }'
+        f' background-color: {rgba("text_primary", .045, dark)};'
+        f' border: 1px solid transparent; border-radius: {radius("lg")}px; padding: 0; }}'
         'ToolButton:hover {'
-        f' background-color: rgba({r}, {g}, {b}, 0.22);'
-        f' border: 1px solid rgba({r}, {g}, {b}, 0.60); }}'
-        'ToolButton:pressed {'
-        f' background-color: rgba({r}, {g}, {b}, 0.32); }}')
+        f' background-color: {rgba("primary", .10, dark)};'
+        f' border-color: {rgba("primary", .35, dark)}; }}'
+        f'ToolButton:pressed {{ background-color: {rgba("primary", .18, dark)}; }}'
+        f'ToolButton:focus {{ border-color: {color("border_focus", dark)}; }}')
 
 
 class CollapsiblePanel(QWidget):
@@ -51,6 +47,7 @@ class CollapsiblePanel(QWidget):
     """
 
     sig_collapsed = pyqtSignal(bool)
+    expanding = pyqtSignal()
 
     def __init__(self, side: str = 'right', expand_width: int = 400,
                  collapse_width: int = 32, parent=None):
@@ -69,9 +66,10 @@ class CollapsiblePanel(QWidget):
         self._content_layout.setContentsMargins(0, 0, 0, 0)
         self._content_layout.setSpacing(0)
 
-        # 折叠按钮：贴边的纵向长条，主题色淡底 + chevron 图标，
-        # 常态可见、hover 加深，一眼可发现。
+        # 保留整条命中范围，悬停或键盘聚焦时才加强调色。
         self._collapse_btn = ToolButton(self)
+        self._collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._collapse_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._collapse_btn.setFixedWidth(_EXPAND_BUTTON_WIDTH)
         # ToolButton 默认垂直 sizePolicy 为 Fixed，需显式放开才能纵向铺满
         self._collapse_btn.setSizePolicy(
@@ -139,6 +137,8 @@ class CollapsiblePanel(QWidget):
 
         self._animating = True
         self._collapsed = collapsed
+        if not collapsed:
+            self.expanding.emit()
 
         target = self._collapse_width if collapsed else self._expand_width
         # Stop does not emit finished. Resume from the width actually on screen.
@@ -153,14 +153,14 @@ class CollapsiblePanel(QWidget):
 
         self._update_button_icon()
 
-        if animate and motion.animations_enabled() and self.isVisible() and current != target:
+        if animate and motion.effects_enabled() and self.isVisible() and current != target:
             if self._animation_minimum_width is None:
                 self._animation_minimum_width = self.minimumWidth()
             self._content.setSizePolicy(QSizePolicy.Policy.Ignored,
                                         self._content_policy.verticalPolicy())
             self._content.setVisible(True)
             self.setMinimumWidth(current)
-            self._animation.start()
+            motion.start_effect(self._animation)
         else:
             self.setMaximumWidth(target)
             self._on_animation_finished()
@@ -192,7 +192,7 @@ class CollapsiblePanel(QWidget):
         self.sig_collapsed.emit(self._collapsed)
 
     def hideEvent(self, event) -> None:
-        if self._animating:
+        if getattr(self, '_animating', False):
             self._animation.stop()
             self.setMaximumWidth(self._collapse_width if self._collapsed else self._expand_width)
             self._on_animation_finished()
@@ -204,8 +204,7 @@ class CollapsiblePanel(QWidget):
         self._update_button_icon()
 
     def _apply_button_style(self) -> None:
-        style = collapse_button_qss()
-        setCustomStyleSheet(self._collapse_btn, style, style)
+        setCustomStyleSheet(self._collapse_btn, collapse_button_qss(False), collapse_button_qss(True))
 
     def _update_button_icon(self) -> None:
         if self._side == 'left':

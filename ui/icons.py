@@ -16,6 +16,7 @@ class WorkbenchIcon(FluentIconBase, Enum):
     TASK_LIST = 'task-list'
     WAVEFORM_FILE = 'waveform-file'
     RESULT_CHART = 'result-chart'
+    SWITCH_THEME = 'switch-theme'
 
     def path(self, theme=Theme.AUTO) -> str:
         dark = isDarkTheme() if theme == Theme.AUTO else theme == Theme.DARK

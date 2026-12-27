@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """MyGPR Qt 前端入口（SPEC §0/§8）。
 
-启动流程：QApplication → apply_theme(设置主题，树空时零成本) → MyGPRMainWindow（SplashScreen 600ms）
+启动流程：QApplication → apply_theme(设置主题，树空时零成本) → MyGPRMainWindow
 
-``--smoke``：offscreen 验收模式——3 秒后将主窗口及各导航页截图保存到
+``--smoke``：3 秒后开始依次截取主窗口、五个导航页和 Agent 抽屉，保存到
 系统临时目录下的 ``mygpr_shots/``（可由 ``MYGPR_SMOKE_SHOTS_DIR`` 覆盖），
-随后以退出码 0 退出。
+截图和检查全部成功后以退出码 0 退出。
 """
 import argparse
 from pathlib import Path
@@ -95,8 +95,22 @@ def _setup_diagnostics() -> None:
         sys.version.split()[0], platform.platform(), os.getpid())
 
 
+def _load_offscreen_fonts() -> None:
+    """The Windows offscreen platform can start with an empty font database."""
+    from PyQt6.QtCore import QStandardPaths
+    from PyQt6.QtGui import QFontDatabase
+
+    if QFontDatabase.families(QFontDatabase.WritingSystem.SimplifiedChinese):
+        return
+    for directory in QStandardPaths.standardLocations(QStandardPaths.StandardLocation.FontsLocation):
+        for name in ('msyh.ttc', 'msyhbd.ttc', 'simsun.ttc', 'segoeui.ttf', 'seguisb.ttf', 'consola.ttf'):
+            font = Path(directory) / name
+            if font.is_file():
+                QFontDatabase.addApplicationFont(str(font))
+
+
 def _run_smoke(window: MyGPRMainWindow) -> None:
-    """截图全部导航页、Agent 抽屉 + 整体窗口到 ``SMOKE_SHOTS_DIR``，并做结构性断言。
+    """截图全部导航页、Agent 抽屉和整体窗口，并做结构性断言。
 
     断言内容：
     - 页面数量与命名符合预期；
@@ -106,13 +120,30 @@ def _run_smoke(window: MyGPRMainWindow) -> None:
 
     任一断言失败均以非 0 退出码终止，避免“页面建设中”也被判定为成功。
     """
-    os.makedirs(SMOKE_SHOTS_DIR, exist_ok=True)
+    from ui.motion import MAX_DURATION_MS
+
     app = QApplication.instance()
-    # 页面为首屏后空闲预热构造（启动提速），断言前需确保全部就位
-    window.ensure_pages_ready()
     saved = []
     errors = []
 
+    def finish():
+        for path in saved:
+            print(f'[smoke] saved: {path}')
+        for err in errors:
+            print(f'[smoke] FAIL: {err}', file=sys.stderr)
+        if not errors:
+            print(f'[smoke] OK, {len(saved)} screenshots -> {SMOKE_SHOTS_DIR}')
+        window.close()
+        app.exit(1 if errors else 0)
+
+    try:
+        os.makedirs(SMOKE_SHOTS_DIR, exist_ok=True)
+    except OSError as exc:
+        errors.append(str(exc))
+        finish()
+        return
+
+    window.ensure_pages_ready()
     expected_names = [
         'projectInterface', 'processingInterface',
         'interpretationInterface', 'spatialInterface', 'settingsInterface',
@@ -140,64 +171,57 @@ def _run_smoke(window: MyGPRMainWindow) -> None:
         errors.append('ProjectController 未加载')
     if window.processing_controller is None:
         errors.append('ProcessingController 未加载')
-
-    # 4) 后端就绪（等待最多 SMOKE_BACKEND_TIMEOUT_MS）
-    waited = 0
-    step_ms = 100
-    while not window._backend_ready and waited < SMOKE_BACKEND_TIMEOUT_MS:
-        app.processEvents()
-        # QThread.msleep 会阻塞事件循环，改用轮询 processEvents
-        time.sleep(step_ms / 1000.0)
-        waited += step_ms
-    if not window._backend_ready:
-        errors.append(
-            f'后端未在 {SMOKE_BACKEND_TIMEOUT_MS}ms 内就绪')
+    if window._agent_drawer is None:
+        errors.append('Agent 抽屉未加载')
 
     if errors:
-        for err in errors:
-            print(f'[smoke] FAIL: {err}', file=sys.stderr)
-        window.close()
-        app.exit(1)
+        finish()
         return
 
-    pages = list(window.pages.items())
-    for object_name, page in pages:
+    # Keep the installer image names while exercising the real drawer. Do not
+    # save a temporary open/closed state as the user's workspace preference.
+    scenes = [(f'page_{key}', key, False) for key in expected_names]
+    scenes.extend([('page_agentInterface', 'projectInterface', True),
+                   ('window_overall', 'projectInterface', False)])
+
+    def advance():
+        if not scenes:
+            finish()
+            return
+        name, key, show_agent = scenes.pop(0)
+        page = window.pages[key]
         window.switchTo(page)
-        app.processEvents()
-        shot_path = os.path.join(SMOKE_SHOTS_DIR, f'page_{object_name}.png')
-        window.grab().save(shot_path)
-        saved.append(shot_path)
+        window._set_agent_drawer_open(show_agent, remember=False, animate=False)
 
-    # 保留发布验收需要的 Agent 独立截图，但实际使用新抽屉。
-    window._set_agent_drawer_open(True, remember=False)
-    app.processEvents()
-    if window._agent_drawer.isHidden():
-        print('[smoke] FAIL: Agent drawer did not open', file=sys.stderr)
-        window.close()
-        app.exit(1)
-        return
-    agent_shot = os.path.join(SMOKE_SHOTS_DIR, 'page_agentInterface.png')
-    if not window.grab().save(agent_shot):
-        print('[smoke] FAIL: Agent drawer screenshot was not saved', file=sys.stderr)
-        window.close()
-        app.exit(1)
-        return
-    saved.append(agent_shot)
-    window._set_agent_drawer_open(False, remember=False)
+        def capture():
+            path = os.path.join(SMOKE_SHOTS_DIR, name + '.png')
+            if (window.stackedWidget.currentWidget() is not page
+                    or window._top_nav.currentRouteKey() != key
+                    or window._agent_drawer.isVisible() != show_agent):
+                errors.append(f'截图时页面或抽屉未就绪：{name}')
+            elif window.grab().save(path):
+                saved.append(path)
+            else:
+                errors.append(f'截图写入失败：{path}')
+            advance()
 
-    # 整体窗口（回到项目工作区）
-    if pages:
-        window.switchTo(pages[0][1])
-        app.processEvents()
-    overall_path = os.path.join(SMOKE_SHOTS_DIR, 'window_overall.png')
-    window.grab().save(overall_path)
-    saved.append(overall_path)
+        # Give the active marker and empty-state artwork their full timeline
+        # without sleeping on the GUI thread or processing nested input events.
+        QTimer.singleShot(MAX_DURATION_MS + 60, capture)
 
-    for path in saved:
-        print(f'[smoke] saved: {path}')
-    print(f'[smoke] OK, {len(saved)} screenshots -> {SMOKE_SHOTS_DIR}')
-    window.close()
-    app.exit(0)
+    # Keep Qt processing the real backend's startup signals until ready.
+    deadline = time.monotonic() + SMOKE_BACKEND_TIMEOUT_MS / 1000
+
+    def begin_when_ready():
+        if window._backend_ready:
+            advance()
+        elif time.monotonic() >= deadline:
+            errors.append(f'后端未在 {SMOKE_BACKEND_TIMEOUT_MS}ms 内就绪')
+            finish()
+        else:
+            QTimer.singleShot(100, begin_when_ready)
+
+    begin_when_ready()
 
 
 def main() -> int:
@@ -218,7 +242,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description=constants.APP_NAME)
     parser.add_argument('--smoke', action='store_true',
-                        help='offscreen 验收：3s 后截图各页面到临时目录（可由 MYGPR_SMOKE_SHOTS_DIR 覆盖）并退出')
+                        help='3s 后开始截图五个页面、Agent 抽屉和整体窗口（目录可由 MYGPR_SMOKE_SHOTS_DIR 覆盖）并退出')
     parser.add_argument('--live-session', type=Path, help='打开当前 CDUT 采集的临时实时会话')
     args, _ = parser.parse_known_args()
     if args.smoke and args.live_session is not None:
@@ -231,6 +255,8 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName('MyGPR')
+    if args.smoke and sys.platform == 'win32' and app.platformName() == 'offscreen':
+        _load_offscreen_fonts()
     # 强制 Fusion 样式：windowsvista 样式在 Win11 系统深色模式下会无视
     # QApplication.setPalette 自行绘制深色原生控件（表格/列表/下拉框），
     # 导致浅色应用主题里控件仍然深色。Fusion 完全遵循 palette，
@@ -249,8 +275,10 @@ def main() -> int:
     if args.live_session is None:
         window = MyGPRMainWindow(settings=settings)
     else:
+        from ui import motion
         from ui.live_acquisition_window import LiveAcquisitionWindow
 
+        motion.set_effects_mode(settings.get('effects_mode', constants.EFFECTS_FULL))
         window = LiveAcquisitionWindow(args.live_session)
     # Pages/signals can retain a closed window beyond main's local reference.
     # Qt must destroy an accepted close while QApplication/styles still live;

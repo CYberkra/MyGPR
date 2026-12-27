@@ -13,8 +13,10 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 import pyqtgraph as pg
+from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtGui import QColor, QFont, QPalette
-from PyQt6.QtWidgets import QApplication, QAbstractItemView, QStyleFactory, QTabBar, QTabWidget
+from PyQt6.QtWidgets import (QApplication, QAbstractItemView, QSplitter, QSplitterHandle,
+                             QStyleFactory, QTabBar, QTabWidget)
 from qfluentwidgets import RoundMenu, Theme, isDarkTheme, setTheme
 from qfluentwidgets.components.widgets.combo_box import ComboBoxMenu
 
@@ -312,6 +314,21 @@ def native_views_qss(dark: bool) -> str:
         'QTabBar::tab:disabled {'
         ' color: palette(text);'
         ' }'
+        'QSplitter::handle { background: palette(mid); }'
+        'QSplitter::handle:hover, QSplitter::handle:pressed { background: palette(link); }'
+        'QTabBar::tab:hover:!selected { background: palette(midlight); }'
+        'QScrollBar { background: transparent; border: none; }'
+        'QScrollBar:vertical { width: 14px; margin: 2px 0; }'
+        'QScrollBar:horizontal { height: 14px; margin: 0 2px; }'
+        'QScrollBar::handle { background: rgba(125,130,139,155); border-radius: 3px; }'
+        'QScrollBar::handle:vertical { margin: 0 4px; min-height: 26px; }'
+        'QScrollBar::handle:horizontal { margin: 4px 0; min-width: 26px; }'
+        'QScrollBar::handle:hover, QScrollBar::handle:pressed { background: palette(link); }'
+        'QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }'
+        'QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; border: none; }'
+        'QListWidget[checkList="true"] { border-radius: 7px; padding: 3px; }'
+        'QListWidget[checkList="true"]::item { min-height: 27px; padding: 2px 5px; }'
+        'QListWidget[checkList="true"]::item:hover:!selected { background: palette(midlight); }'
     )
 
 
@@ -335,6 +352,24 @@ def _native_view_palette(dark: bool) -> QPalette:
     return palette
 
 
+def _refresh_native_view(widget, palette: QPalette) -> None:
+    widget.setPalette(palette)
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+class _NativePaletteOnShow(QObject):
+    """Keep one observer per application, without retaining hidden views."""
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Type.Show:
+            widget.removeEventFilter(self)
+            _refresh_native_view(widget, QApplication.palette())
+        return False
+
+
 def _refresh_native_view_palettes(app: QApplication, palette: QPalette) -> None:
     """QSS caches resolved palettes; refresh only matching native controls.
 
@@ -342,15 +377,17 @@ def _refresh_native_view_palettes(app: QApplication, palette: QPalette) -> None:
     Explicit palette + local polish fixes that without reapplying global QSS.
     New widgets inherit the current application palette and the stable rules.
     """
+    pending = getattr(app, '_mygpr_native_palette', None)
+    if pending is None:
+        pending = app._mygpr_native_palette = _NativePaletteOnShow(app)
     for widget in app.allWidgets():
-        if (not isinstance(widget, (QAbstractItemView, QTabBar, QTabWidget))
+        if (not isinstance(widget, (QAbstractItemView, QTabBar, QTabWidget, QSplitter, QSplitterHandle))
                 and not widget.inherits('QTableCornerButton')):
             continue
-        widget.setPalette(palette)
-        style = widget.style()
-        style.unpolish(widget)
-        style.polish(widget)
-        widget.update()
+        if widget.isVisible():
+            _refresh_native_view(widget, palette)
+        else:
+            widget.installEventFilter(pending)
 
 
 # 已应用主题状态（None = 尚未应用）。启动链 main() 在窗口树为空时先
@@ -363,9 +400,7 @@ _applied_dark: bool | None = None
 def apply_theme(theme: str) -> None:
     """应用主题：setTheme + 强调色统一 + pyqtgraph 语义背景 + palette + 原生控件 QSS。
 
-    强调色：qfluentwidgets 默认是青绿（#009FAA），折叠柄/徽章/主按钮
-    全在用——与科学仪器的克制诉求不符（用户真机目检点名），统一替换为
-    沉稳蓝（Tailwind blue-500），与链条滑动胶囊、选中描边同族。
+    强调色由 constants.ACCENT_SOLID 和 Fluent 的明暗变体统一管理。
 
     幂等：目标主题与已应用主题一致、**且 qfluentwidgets 当前实际主题也一致**
     时直接返回（重复的全局样式重算对大控件树是秒级开销）。需要强制重放时
@@ -389,23 +424,22 @@ def apply_theme(theme: str) -> None:
     if _applied_dark is not None and dark == _applied_dark \
             and isDarkTheme() == dark:
         return
-    # 先收一次垃圾：qfluentwidgets 的 updateStyleSheet 用
-    # `list(styleSheetManager.items())` 遍历内部 WeakKeyDictionary，而
-    # `items()` 是直通该字典的迭代器视图——若在展开它的过程中某个已销毁
-    # 控件的弱引用键恰好被 GC 回收，就会抛
-    #   RuntimeError: dictionary changed size during iteration
-    # （CPython 3.13 上更易命中，CI gui-linux-offscreen 全量跑时偶发，
-    #  见 tests/test_main_window_titlebar.py 的 setup 报错）。
-    # 这里主动 gc.collect() 把"已死未回收"的键提前清掉，让库的遍历过程
-    # 不再因 GC 抖动而改字典；保留这一生命周期保护，换肤提速不移除它。
-    gc.collect()
     from qfluentwidgets import qconfig, setThemeColor
     from PyQt6.QtGui import QColor
     accent = QColor(constants.ACCENT_SOLID)
-    if qconfig.themeColor.value != accent:
-        setThemeColor(accent, lazy=True)
-    # Hidden Fluent widgets refresh their dirty QSS before their next paint.
-    setTheme(Theme.DARK if dark else Theme.LIGHT, lazy=True)
+    # Fluent 1.11 snapshots a WeakKeyDictionary in updateStyleSheet. Avoid a
+    # cyclic GC mutating it mid-iteration, without doing a full heap collection
+    # on every click. Restore the caller's GC policy even if a style fails.
+    collect_automatically = gc.isenabled()
+    if collect_automatically:
+        gc.disable()
+    try:
+        if qconfig.themeColor.value != accent:
+            setThemeColor(accent, lazy=True)
+        setTheme(Theme.DARK if dark else Theme.LIGHT, lazy=True)
+    finally:
+        if collect_automatically:
+            gc.enable()
     # 美术打磨 A（2026-09-27）：绘图区背景融入主题——深色近黑蓝调 /
     # 浅色纸白，替代纯 'k'/'w'（灰圈显旧）；前景同步降一档对比
     plot_palette = control_palette(dark)

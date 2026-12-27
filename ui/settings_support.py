@@ -10,28 +10,31 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
-from PyQt6.QtCore import QT_VERSION_STR
-from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtCore import QT_VERSION_STR, Qt
+from PyQt6.QtGui import QColor, QGuiApplication, QPainter
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
     QDialogButtonBox,
     QHeaderView,
-    QLabel,
-    QLineEdit,
     QPlainTextEdit,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+from qfluentwidgets import FluentIcon as FIF, LineEdit
 
 from ui.constants import LOG_DIR
 from ui.desktop_backend_facade import get_tile_cache_dir
-from ui.page_scaffold import PanelStateMixin
+from ui.design_tokens import color, radius
+from ui.page_scaffold import PanelStateMixin, make_hint, style_dialog_actions
 from ui.settings_manager import DEFAULT_SETTINGS, SettingsManager
 from ui.widgets.bscan_fullscreen import FullscreenHost
+from ui.widgets.empty_state import EmptyStateOverlay
 from ui.widgets.settings_controls import SettingsDisclosure
 
 
@@ -47,6 +50,7 @@ SETTINGS_CATEGORIES = {
 _DEFERRED_SEARCH = {
     'appearance': (
         ('主题', '浅色 深色 外观 颜色'),
+        ('界面特效', '动效 动画 轻量 全量 流畅 性能 镜像 粒子'),
         ('恢复面板布局', '还原 默认 文件树 边栏 侧栏 窗口'),
         ('查看快捷键', 'F1 键盘'),
     ),
@@ -124,6 +128,7 @@ def read_application_version() -> str:
 
 # Widget-scoped bindings also appear when their pages have yet to be initialized.
 _CONTEXT_SHORTCUTS = (
+    ('搜索设置', 'Ctrl+F', '设置页'),
     ('运行待执行处理', 'Ctrl+R', '处理页'),
     ('关闭当前标签', 'Ctrl+W', 'B-scan 成果区'),
     ('恢复最近关闭的标签', 'Ctrl+Shift+T', 'B-scan 成果区'),
@@ -160,8 +165,30 @@ def _add_close_button(dialog: QDialog, layout: QVBoxLayout) -> QDialogButtonBox:
     close.setText('关闭')
     close.setAutoDefault(False)
     buttons.rejected.connect(dialog.reject)
+    style_dialog_actions(buttons)
     layout.addWidget(buttons)
     return buttons
+
+
+class _ShortcutKeyDelegate(QStyledItemDelegate):
+    """Keep key sequences searchable and expose the complete text to assistive tools."""
+
+    def paint(self, painter, option, index):
+        cell = QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        width = min(cell.rect.width() - 6, max(40, cell.fontMetrics.horizontalAdvance(cell.text) + 16))
+        key = cell.rect.adjusted(0, 5, 0, -5)
+        key.setWidth(width)
+        key.moveCenter(cell.rect.center())
+        painter.save()
+        painter.setClipRect(cell.rect)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor(color('border_default')))
+        painter.setBrush(QColor(color('surface_card')))
+        painter.drawRoundedRect(key, 5, 5)
+        painter.setPen(QColor(color('text_primary')))
+        painter.drawText(key, Qt.AlignmentFlag.AlignCenter, cell.text)
+        painter.restore()
 
 
 def show_shortcuts(parent: QWidget) -> None:
@@ -170,9 +197,11 @@ def show_shortcuts(parent: QWidget) -> None:
     dialog = QDialog(parent)
     dialog.setWindowTitle('快捷键')
     dialog.setObjectName('settingsShortcutDialog')
-    dialog.resize(625, 460)
+    dialog.resize(646, 498)
     layout = QVBoxLayout(dialog)
-    search = QLineEdit(dialog)
+    layout.setContentsMargins(16, 16, 16, 14)
+    layout.setSpacing(12)
+    search = LineEdit(dialog)
     search.setObjectName('settingsShortcutSearch')
     search.setAccessibleName('搜索快捷键')
     search.setPlaceholderText('输入操作、按键或使用位置')
@@ -185,19 +214,29 @@ def show_shortcuts(parent: QWidget) -> None:
     table.setHorizontalHeaderLabels(['操作', '按键', '使用位置'])
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    table.setShowGrid(False)
+    table.setAlternatingRowColors(True)
+    table.setItemDelegateForColumn(1, _ShortcutKeyDelegate(table))
+    table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    table.verticalHeader().setDefaultSectionSize(34)
     table.verticalHeader().hide()
     header = table.horizontalHeader()
     header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-    header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+    header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+    for column in (1, 2):
+        width = max(table.fontMetrics().horizontalAdvance(item[column]) for item in rows)
+        table.setColumnWidth(column, width + 36)
     for row, data in enumerate(rows):
         for column, value in enumerate(data):
-            table.setItem(row, column, QTableWidgetItem(value))
+            item = QTableWidgetItem(value)
+            if column == 2:
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            table.setItem(row, column, item)
     layout.addWidget(table)
 
-    empty = QLabel('没有匹配的快捷键。', dialog)
+    empty = EmptyStateOverlay(table.viewport(), icon=FIF.SEARCH, title='没有匹配的快捷键')
     empty.hide()
-    layout.addWidget(empty)
     _add_close_button(dialog, layout)
 
     def filter_rows(text: str) -> None:
@@ -213,6 +252,7 @@ def show_shortcuts(parent: QWidget) -> None:
     search.textChanged.connect(filter_rows)
     search.setFocus()
     dialog.exec()
+    dialog.deleteLater()
 
 
 def settings_locations(manager: SettingsManager) -> dict[str, Path]:
@@ -246,12 +286,19 @@ def show_diagnostic_summary(parent: QWidget, *, backend_ready: bool | None = Non
     dialog.setObjectName('settingsDiagnosticDialog')
     dialog.resize(490, 300)
     layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(16, 16, 16, 14)
+    layout.setSpacing(12)
     editor = QPlainTextEdit(summary, dialog)
     editor.setObjectName('settingsDiagnosticSummary')
     editor.setAccessibleName('诊断摘要内容')
     editor.setReadOnly(True)
+    editor.setTabChangesFocus(True)
+    editor.setStyleSheet(
+        f'QPlainTextEdit {{background:{color("surface_card")}; color:{color("text_primary")};'
+        f' padding:10px; border:1px solid {color("border_default")}; border-radius:{radius()}px;}}'
+        f'QPlainTextEdit:focus {{border-color:{color("border_focus")};}}')
     layout.addWidget(editor)
-    copied = QLabel('已复制摘要。', dialog)
+    copied = make_hint('已复制摘要', parent=dialog, key='success')
     copied.hide()
     layout.addWidget(copied)
     buttons = _add_close_button(dialog, layout)
@@ -265,6 +312,7 @@ def show_diagnostic_summary(parent: QWidget, *, backend_ready: bool | None = Non
 
     copy.clicked.connect(copy_summary)
     dialog.exec()
+    dialog.deleteLater()
 
 
 def restore_workspace_layout(window) -> bool:

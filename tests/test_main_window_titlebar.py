@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 
 @pytest.fixture
-def window(qapp, monkeypatch, tmp_path, request):
+def window(qapp, monkeypatch, tmp_path, request, close_main_window):
     import ui.main_window as mw
     # 控制器置 None：不启动后端线程，纯 UI 组装
     for name in ('BackendController', 'ProjectController',
@@ -75,15 +75,7 @@ def window(qapp, monkeypatch, tmp_path, request):
     w.show()
     qapp.processEvents()
     yield w
-    w.close()
-    # FluentWidgets 的全局路由没有注销页面栈的接口；本夹具主动销毁
-    # 窗口前清理它拥有的记录，避免后续用例访问已删除的 StackedWidget。
-    from qfluentwidgets import qrouter
-    stacked = w.stackedWidget
-    qrouter.stackHistories.pop(stacked, None)
-    qrouter.history[:] = [item for item in qrouter.history if item.stacked is not stacked]
-    w.deleteLater()
-    qapp.processEvents()
+    close_main_window(w)
 
 
 def test_titlebar_buttons_receive_mouse(window):
@@ -96,6 +88,136 @@ def test_titlebar_buttons_receive_mouse(window):
             f'{type(hit).__name__ if hit is not None else None}，'
             '不在 titleBar 内——标题栏被遮挡，鼠标点击将被吞'
         )
+
+
+def test_effects_choice_is_searchable_immediate_and_survives_reload(window, monkeypatch, qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QRadioButton
+    from ui import constants, motion
+    from ui.settings_manager import SettingsManager
+
+    monkeypatch.setattr(motion, 'animations_enabled', lambda: True)
+    page = window._page('settingsInterface')
+    window._goto_page('settingsInterface')
+    assert 'appearance' not in page._panels
+    page._search.setText('轻量')
+    page._search.textEdited.emit('轻量')
+    page._open_first_result()
+    # On Qt offscreen the closed completer can still be the active window.
+    window.activateWindow()
+    qapp.processEvents()
+    assert page._active_category == 'appearance'
+    light = page.findChild(QRadioButton, 'settingsEffectsLight')
+    full = page.findChild(QRadioButton, 'settingsEffectsFull')
+    assert light.isChecked() and motion.is_lightweight()
+    QTest.mouseClick(full, Qt.MouseButton.LeftButton)
+    assert full.isChecked() and not motion.is_lightweight()
+    try:
+        QTest.mouseClick(light, Qt.MouseButton.LeftButton)
+        assert light.isChecked() and motion.is_lightweight()
+        assert SettingsManager(window.settings.settings_file).get('effects_mode') == 'light'
+        assert page.settings()['effects_mode'] == 'light'
+        target = window.settings.get('theme')
+        window._theme_button.click()
+        assert window.settings.get('theme') != target
+        assert window._theme_reveal.frame.isNull()
+        with monkeypatch.context() as save:
+            save.setattr(window.settings, 'save', lambda: False)
+            QTest.mouseClick(full, Qt.MouseButton.LeftButton)
+        assert light.isChecked() and light.hasFocus() and motion.is_lightweight()
+        assert '未保存' in page._status.text()
+        assert page.settings()['effects_mode'] == window.settings.get('effects_mode') == 'light'
+        QTest.keyClick(light, Qt.Key.Key_Right)
+        assert full.isChecked() and full.hasFocus() and motion.effects_enabled()
+        assert SettingsManager(window.settings.settings_file).get('effects_mode') == 'full'
+        window._theme_button.click()
+        assert window._theme_reveal.isVisible()
+    finally:
+        motion.set_effects_mode(constants.EFFECTS_FULL)
+
+
+def test_selected_navigation_text_contrasts_with_rendered_track(window, qapp, monkeypatch):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QPalette
+    from tests.test_design_tokens import _contrast
+    from ui import motion
+
+    monkeypatch.setattr(motion, 'animations_enabled', lambda: False)
+    nav = window._top_nav
+    for _ in range(2):
+        window._theme_button.click()
+        qapp.processEvents()
+        item = nav.currentItem()
+        foreground = item.palette().color(QPalette.ColorRole.ButtonText).name()
+        # Sample the padding inside the pill, after both translucent layers.
+        pos = item.mapTo(window, QPoint(9, item.height() // 2))
+        frame = window.grab().toImage()
+        background = frame.pixelColor(pos * frame.devicePixelRatio()).name()
+        assert _contrast(foreground, background) >= 4.5, (foreground, background)
+
+
+def test_theme_shortcut_preserves_page_and_failed_save_does_not_start_wipe(window, monkeypatch, qapp):
+    from qfluentwidgets import isDarkTheme
+    from ui import constants, motion
+    from ui import motion
+    motion.set_effects_mode('full')
+    monkeypatch.setattr(motion, 'animations_enabled', lambda: True)
+    page = window.stackedWidget.currentWidget()
+    stack_style = window.stackedWidget.styleSheet()
+    title_style = window.titleBar.styleSheet()
+    dark = isDarkTheme()
+    target = constants.THEME_LIGHT if dark else constants.THEME_DARK
+    with monkeypatch.context() as save:
+        save.setattr(window.settings, 'commit', lambda _values: False)
+        window._theme_button.click()
+    assert isDarkTheme() == dark
+    assert window._theme_reveal.isHidden()
+    window._theme_button.click()
+    assert window._theme_reveal.isVisible()
+    assert window.settings.get('theme') == target
+    assert window._page('settingsInterface').settings()['theme'] == target
+    assert window.stackedWidget.currentWidget() is page
+    assert window.stackedWidget.styleSheet() == stack_style
+    assert window.titleBar.styleSheet() != title_style
+    window._theme_reveal.dismiss()
+    window._goto_page('processingInterface')
+    window._theme_button.click()
+    assert window._theme_reveal.height() == constants.NAV_TOP_BAR_HEIGHT
+    assert isDarkTheme() == dark
+    window._theme_reveal.dismiss()
+
+
+def test_hidden_theme_updates_coalesce_before_first_paint(window, monkeypatch, qapp):
+    from qfluentwidgets import isDarkTheme
+    from ui import motion
+
+    monkeypatch.setattr(motion, 'animations_enabled', lambda: False)
+    processing = window._page('processingInterface')
+    view = processing._workspace.primary_view()
+    assert not view.isVisible()
+    seen = []
+    apply = view.apply_theme
+
+    def record(dark):
+        seen.append(dark)
+        apply(dark)
+
+    monkeypatch.setattr(view, 'apply_theme', record)
+    initial = isDarkTheme()
+    for _ in range(3):
+        window._theme_button.click()
+    assert seen == []
+    assert window._theme_reveal.isHidden()
+    window._goto_page('processingInterface')
+    qapp.processEvents()
+    assert view.isVisible() and view._dark is not initial
+    assert seen == [not initial]
+    window._theme_button.click()
+    assert seen == [not initial, initial]
+    window._goto_page('projectInterface')
+    window._goto_page('processingInterface')
+    assert seen == [not initial, initial]
 
 
 def test_cancel_unsaved_annotation_keeps_window_open(window):
@@ -266,6 +388,88 @@ def test_startup_navigation_includes_agent_and_aliases_home_to_project(window):
     assert window._page('homeInterface') is window._page('projectInterface').startup
 
 
+def test_agent_drawer_slides_without_squeezing_the_editor(window, qapp, monkeypatch):
+    from ui import motion
+    from ui import motion
+    motion.set_effects_mode('full')
+    monkeypatch.setattr(motion, 'animations_enabled', lambda: True)
+    window._set_agent_drawer_open(True)
+    anim = window._agent_drawer_anim
+    anim.setCurrentTime(48)
+    qapp.processEvents()
+    drawer = window._agent_drawer
+    width = drawer._requirement.width()
+    assert drawer.width() == 360
+    assert 0 < drawer.parentWidget().width() < drawer.width()
+    for opened in (False, True, False, True):
+        window._set_agent_drawer_open(opened)
+        assert window._agent_drawer_anim is anim
+        anim.setCurrentTime(45)
+        qapp.processEvents()
+        assert drawer._requirement.width() == width
+    anim.setCurrentTime(anim.duration())
+    assert drawer.isVisible() and drawer.width() == drawer.parentWidget().width()
+    monkeypatch.setattr(motion, 'animations_enabled', lambda: False)
+    window._set_agent_drawer_open(False)
+    assert drawer.isHidden() and drawer.parentWidget().isHidden()
+
+
+def test_agent_floats_only_when_docking_would_crush_the_page(window, qapp, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    monkeypatch.setattr("ui.motion.animations_enabled", lambda: False)
+    window.setMinimumSize(800, 450)
+    window.resize(890, 470)
+    window._set_agent_drawer_open(True, remember=False)
+    qapp.processEvents()
+    viewport = window._agent_viewport
+    host = viewport.parentWidget()
+    assert viewport.shade.isVisible()
+    assert host.layout().contentsMargins().right() == 0
+    assert window.stackedWidget.width() > 720
+    assert viewport.shade.geometry().right() + 1 == viewport.x()
+    QTest.mouseClick(viewport.shade, Qt.MouseButton.LeftButton)
+    assert not viewport.isVisible() and not viewport.shade.isVisible()
+    window._set_agent_drawer_open(True, remember=False)
+    window.resize(1260, 740)
+    qapp.processEvents()
+    assert not viewport.shade.isVisible()
+    assert host.layout().contentsMargins().right() == viewport.width() == 360
+    window.resize(905, 530)
+    qapp.processEvents()
+    assert viewport.shade.isVisible() and viewport.height() == host.height()
+    editor = window._agent_drawer._requirement
+    editor.setFocus()
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    assert not window._agent_drawer_open
+    assert not viewport.shade.isVisible()
+
+
+def test_agent_apply_rejection_clears_success_feedback(window, monkeypatch):
+    from types import SimpleNamespace
+    from tests.test_ui_r2_contracts import _agent_project, _agent_plan
+    drawer = window._agent_drawer
+    drawer.set_projects([_agent_project()])
+    drawer.set_plan(_agent_plan())
+    warnings = []
+    fake = SimpleNamespace(append_agent_steps=lambda *a: False)
+    monkeypatch.setattr(window, '_ensure_processing_page', lambda: fake)
+    monkeypatch.setattr(window, '_infobar', lambda kind, *args: warnings.append(kind))
+    button = drawer._step_cards[0]._apply_button
+    button.click()
+    assert button.text() == '加入'
+    drawer._apply_all_btn.click()
+    assert drawer._apply_all_btn.text() == '全部加入处理链'
+    assert warnings == ['warning', 'warning']
+    fake.append_agent_steps = lambda *a: True
+    button.click()
+    assert '已加入' in button.text() and warnings[-1] == 'success'
+    fake.append_agent_steps = lambda *a: False
+    button.click()
+    assert button.text() == '加入' and warnings[-1] == 'warning'
+
+
 def test_empty_workspace_disables_data_navigation_with_reason(window):
     item = window._top_nav.items['processingInterface']
     assert not item.isEnabled()
@@ -375,6 +579,78 @@ class TestOutputPanelSplitter:
             f'min hint 随开合变化：open={h_open} closed={h_closed} '
             f'reopen={h_reopen}')
 
+    @pytest.mark.parametrize('light', [False, True])
+    def test_short_window_floats_existing_jobs_without_resizing_the_plot(self, window, qapp,
+                                                                         monkeypatch, light):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from ui import motion
+
+        monkeypatch.setattr(motion, 'animations_enabled', lambda: True)
+        monkeypatch.setattr(motion, '_mode', 'light' if light else 'full')
+        window.setMinimumSize(820, 450)
+        window.resize(883, 469)
+        window.activateWindow()
+        window._goto_page('processingInterface')
+        panel = window.output_panel
+        panel.set_open(False)
+        panel.append_log('before the resize')
+        jobs = panel.job_table()
+        jobs.upsert_job('a', 'import line')
+        jobs.set_status('a', 'running')
+        jobs.update_progress('a', 42, 100, 'computing')
+        window.settings.set('output_panel_height', 232)
+        qapp.processEvents()
+        table = jobs.context_table()
+        height = window._v_splitter.sizes()[0]
+        assert panel.surface.compact and panel.surface.isHidden()
+        QTest.mouseClick(panel.activity, Qt.MouseButton.LeftButton)
+        qapp.processEvents()
+        assert panel.is_open() and panel.surface.isVisible()
+        assert panel.surface._expansion.isVisible() == (not light)
+        assert window._v_splitter.sizes()[0] == height
+        assert table.currentRow() == 0 and table.horizontalHeader().isHidden()
+        assert table.viewport().rect().contains(table.visualItemRect(table.item(0, 0)))
+        assert table.cellWidget(0, jobs._COL_ACTION).control.isVisible()
+        panel.activity.setFocus()
+        QTest.keyClick(panel.activity, Qt.Key.Key_Escape)
+        assert panel.surface.isHidden() and not panel.is_open()
+        panel._on_tab_clicked('log')
+        assert panel.surface.isVisible() and 'before the resize' in panel._log_edit.toPlainText()
+        panel.show_jobs()
+        window.resize(1280, 815)
+        qapp.processEvents()
+        qapp.processEvents()
+        assert not panel.surface.compact and panel.surface.isHidden()
+        assert table.horizontalHeader().isVisible() and table.currentRow() == 0
+        assert panel.isAncestorOf(table) and panel.is_open()
+        assert window._v_splitter.sizes()[1] == 232
+        window.resize(883, 469)
+        qapp.processEvents()
+        assert window.settings.get('output_panel_height') == 232
+        assert panel.surface.isVisible()
+        QTest.mouseClick(window._top_nav.items['settingsInterface'], Qt.MouseButton.LeftButton)
+        qapp.processEvents()
+        assert window.stackedWidget.currentWidget() is window._page('settingsInterface')
+        assert panel.surface.isHidden() and not panel.is_open()
+
+    def test_drag_from_collapsed_beats_queued_height_and_saves_last_size(self, window, monkeypatch):
+        from PyQt6.QtTest import QTest
+
+        panel = window.output_panel
+        panel.set_open(False)
+        sp = window._v_splitter
+        total = sum(sp.sizes())
+        saves = []
+        monkeypatch.setattr(window.settings, 'save', lambda: saves.append(True))
+        for height in (142, 155, 165, 182, 203):
+            sp.setSizes([total - height, height])
+            window._on_output_splitter_moved(total - height, 1)
+        QTest.qWait(260)
+        assert panel.is_open() and sp.sizes()[1] == 203
+        assert window.settings.get('output_panel_height') == 203
+        assert len(saves) <= 2
+
     def test_output_panel_height_assignable_and_sticky(self, window, qapp):
         """setSizes 显式分配下格高度必须生效且在事件排空后保持。"""
         from PyQt6.QtCore import QTimer
@@ -404,6 +680,8 @@ def test_agent_drawer_animation_reversal_and_reduced_motion(window, monkeypatch)
     from PyQt6.QtCore import QVariantAnimation
     from PyQt6.QtTest import QSignalSpy, QTest
 
+    from ui import motion
+    motion.set_effects_mode('full')
     monkeypatch.setattr("ui.motion.animations_enabled", lambda: True)
     window._set_agent_drawer_open(False, remember=False)
     window._set_agent_drawer_open(True, remember=False, animate=True)

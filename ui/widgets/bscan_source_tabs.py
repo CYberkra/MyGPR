@@ -1,7 +1,7 @@
 """Tab interaction shared by B-scan workspace groups."""
 from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QDrag
-from PyQt6.QtWidgets import QApplication, QTabBar, QWidget
+from PyQt6.QtWidgets import QApplication, QTabBar, QToolButton, QWidget
 from qfluentwidgets import FluentIcon as FIF, ToolButton
 from ui import motion
 from ui.widgets.context_menus import bind_menu_keys
@@ -30,6 +30,9 @@ class _SourceTabBar(QTabBar):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName('B-scan 数据标签')
+        self._arrows = (self.findChild(QToolButton, 'ScrollLeftButton'),
+                        self.findChild(QToolButton, 'ScrollRightButton'))
+        self._indicator_target = QRect()
         self._menu_shortcuts = bind_menu_keys(self, self._show_keyboard_menu)
         self.indicator = QWidget(self)
         self.indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -41,6 +44,8 @@ class _SourceTabBar(QTabBar):
         self.tabMoved.connect(lambda *_args: self.sync_indicator(animate=False))
 
     def _current_tab_changed(self, index):
+        if self._press is not None:  # A tentative press can still turn into a drag.
+            return
         self._sync_close_visibility()
         self.sync_indicator(index)
 
@@ -50,20 +55,48 @@ class _SourceTabBar(QTabBar):
     def sync_indicator(self, index=None, *, animate=True):
         index = self.currentIndex() if index is None else index
         rect = self.tabRect(index) if index >= 0 else QRect()
-        self.indicator_animation.stop()
+        visible = self.rect()
+        for button in self._arrows:
+            if button is not None and button.isVisible():
+                if self.isRightToLeft():
+                    visible.setLeft(max(visible.left(), button.geometry().right() + 1))
+                else:
+                    visible.setRight(min(visible.right(), button.x() - 1))
+        rect = rect.intersected(visible)
         if not rect.isValid():
+            self.indicator_animation.stop()
+            self._indicator_target = QRect()
             self.indicator.hide()
             return
         target = QRect(rect.left(), rect.bottom() - 1, rect.width(), 2)
+        # Workspace activation, catalog refresh and keyboard focus can each
+        # resync this same target in the event that started its animation.
+        if target == self._indicator_target and not self.indicator.isHidden():
+            return
+        self._indicator_target = target
+        self.indicator_animation.stop()
         if (not animate or self.indicator.isHidden()
-                or not motion.animations_enabled() or not self.isVisible()):
+                or not motion.selection_animations_enabled() or not self.isVisible()):
             self.indicator.setGeometry(target)
             self.indicator.show()
             self.indicator.raise_()
             return
+        self.indicator_animation.setDuration(95 if motion.is_lightweight() else 160)
         self.indicator_animation.setStartValue(self.indicator.geometry())
         self.indicator_animation.setEndValue(target)
         self.indicator_animation.start()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # Qt scrolls the tab strip without changing the selected index.
+        if self._press is None:
+            self.sync_indicator(animate=False)
+
+    def hideEvent(self, event):
+        self.indicator_animation.stop()
+        self._indicator_target = QRect()
+        self.indicator.hide()
+        super().hideEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
