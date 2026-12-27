@@ -167,6 +167,16 @@ class OutputPanel(QWidget):
         header_layout.addWidget(self.activity)
         header_layout.addWidget(self._fold_btn)
 
+        self._build_content(jobs_layout)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(make_h_separator())
+        layout.addWidget(header)
+        layout.addWidget(self._content)
+
+    def _build_content(self, jobs_layout: QHBoxLayout) -> None:
         # ---------------- 内容区：日志 / 任务
         self._log_edit = QTextEdit(self)
         self._log_edit.setReadOnly(True)
@@ -193,13 +203,6 @@ class OutputPanel(QWidget):
         # 压回 min，表现为展开后只剩一条、拖出的高度丢失）；min 恒定后
         # 重算的 clamp 无操作，分配得以保持。
         self._content.setMinimumHeight(0)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(make_h_separator())
-        layout.addWidget(header)
-        layout.addWidget(self._content)
 
     # ============================================================ 对外接口（与旧 LogPanel 对齐）
     def attach_surface(self, host, splitter) -> OutputSurface:
