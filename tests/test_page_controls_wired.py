@@ -26,7 +26,7 @@ pytest.importorskip("PyQt6")  # 后端 CI（无 Qt）自动跳过，见 tests/co
 
 from PyQt6.QtCore import QCoreApplication, Qt  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
-    QAbstractButton, QComboBox, QDoubleSpinBox, QLineEdit, QListWidget,
+    QAbstractButton, QCheckBox, QComboBox, QDoubleSpinBox, QLineEdit, QListWidget,
     QSlider, QSpinBox,
 )
 
@@ -64,6 +64,9 @@ def _primary_signals(widget) -> list[str]:
         names.append('textChanged')
     elif isinstance(widget, QListWidget):
         names.append('itemChanged')
+    elif isinstance(widget, QCheckBox):
+        # Checkboxes are state-driven; also cover programmatic state updates.
+        names.append('stateChanged')
     elif isinstance(widget, QAbstractButton):
         names.append('clicked')
     return names
@@ -396,6 +399,27 @@ class TestRestoreLastProject:
 # ============================================================ 空间页接线
 class TestSpatialPageControlsWired:
     """SpatialPage 全部命名交互控件的接线防线。"""
+
+    def test_cscan_checkboxes_update_once_per_change(self, qapp, monkeypatch):
+        page = SpatialPage()
+        try:
+            changes = []
+            monkeypatch.setattr(page, '_recompute_cscan_slice', lambda: changes.append(1))
+            for box in (page._cscan_env_chk, page._cscan_norm_chk, page._cscan_smooth_chk):
+                changes.clear()
+                box.click()
+                assert changes == [1]
+            changes.clear()
+            monkeypatch.setattr(page._cscan_view._image, 'getLevels', lambda: (-0.2, 0.2))
+            page._cscan_lock_chk.click()
+            assert page._cscan_locked_levels == (-0.2, 0.2)
+            assert not changes
+            page._cscan_lock_chk.click()
+            assert page._cscan_locked_levels is None
+            assert changes == [1]
+        finally:
+            page.close()
+            page.deleteLater()
 
     def test_every_named_interactive_widget_has_receiver(self, qapp):
         page = SpatialPage()
