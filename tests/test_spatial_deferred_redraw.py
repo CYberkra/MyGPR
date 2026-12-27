@@ -66,7 +66,7 @@ class _Point:
 
 class TestDeferredRedraw:
     def test_hidden_page_defers_all_views(self, spatial):
-        """页面不可见 → 四个视图全部只记脏，不发生实际 set_tracks。"""
+        """页面不可见 → 全部视图只记脏，不发生实际 set_tracks。"""
         calls = []
         for key, view in spatial._views().items():
             if view is None:
@@ -78,7 +78,7 @@ class TestDeferredRedraw:
 
         assert calls == [], f'页面不可见时不应重绘，实际重绘了 {calls}'
         assert spatial._dirty_views == set(spatial._views()), (
-            '四个视图都应标记为脏')
+            '全部视图都应标记为脏')
 
     def test_switch_view_flushes_only_that_segment(self, spatial, qapp):
         """切到某分段 → 只补齐该分段，且补后从脏集合移除。
@@ -102,7 +102,7 @@ class TestDeferredRedraw:
         assert calls == [SP._SEG_PROFILE], (
             f'切到剖面应只补剖面，实际 {calls}')
         assert SP._SEG_PROFILE not in spatial._dirty_views
-        assert len(spatial._dirty_views) == 3
+        assert spatial._dirty_views == set(spatial._views()) - {SP._SEG_PROFILE}
 
         # 再切一次同一分段不应重复重绘（已不在脏集合）
         calls.clear()

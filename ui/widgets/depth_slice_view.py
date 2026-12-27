@@ -21,7 +21,7 @@ from PyQt6.QtGui import QPainterPath, QTransform
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import isDarkTheme
 
-from ui import constants
+from ui import constants, design_tokens
 from ui.widgets.context_menus import add_action, bind_menu_keys, make_menu, show_menu
 from ui.widgets.empty_state import EmptyStateOverlay
 from ui.widgets.marching_squares import isoline_paths
@@ -39,11 +39,16 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
     复制图像）随本类补齐（UI 收敛轮能力补齐）。
     """
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, empty_title: str = '\u6682\u65e0\u6df1\u5ea6\u5207\u7247',
+                 empty_hint: str = '\u8bf7\u6c42\u6df1\u5ea6\u9884\u89c8\u6216\u52fe\u9009\u6d4b\u7ebf\u540e\uff0c\u6b64\u5904\u663e\u793a\u5207\u7247\u573a\u4e0e\u822a\u8ff9',
+                 stop_axis_at_tick: bool = True) -> None:
         super().__init__(parent)
+        self._stop_axis_at_tick = bool(stop_axis_at_tick)
         self._plot_item = self.getPlotItem()
         self._plot_item.setLabel('bottom', '东向坐标', units='m')
         self._plot_item.setLabel('left', '北向坐标', units='m')
+        for edge in ('left', 'bottom'):
+            self._plot_item.getAxis(edge).enableAutoSIPrefix(False)
         # 网格透明度在 apply_theme 里按主题取 token（浅 0.28 / 深 0.18）：
         # 构造期写死 0.3 会让深色主题的网格明显抢过数据。
         self._plot_item.setAspectLocked(True)
@@ -54,6 +59,13 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
         self._cmap = pg.colormap.get('viridis')
         self._colorbar = pg.ColorBarItem(label='场值', interactive=False)
         self._colorbar.setImageItem(self._image, insert_in=self._plot_item)
+        self._colorbar.axis.setWidth(58)
+        # The data description can include acquisition units and calibration
+        # caveats. Let it span the axes too, so it cannot push out the scale.
+        title = self._plot_item.titleLabel
+        self._plot_item.layout.removeItem(title)
+        self._plot_item.layout.addItem(title, 0, 0, 1, 6)
+        self._colorbar.hide()
         self._isocurve = pg.IsocurveItem(axisOrder='row-major')
         self._isocurve.setPen(pg.mkPen(_ISOLINE_PEN_DARK, width=2))
         self._isocurve.setZValue(5)
@@ -80,8 +92,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
 
         # 空态引导浮层：零网格/零轨迹时替代"只剩坐标轴"的空画布
         self._empty_overlay = EmptyStateOverlay(
-            self, icon=FIF.PHOTO, title='暂无深度切片',
-            hint='请求深度预览或勾选测线后，此处显示切片场与航迹')
+            self, icon=FIF.PHOTO, title=empty_title, hint=empty_hint, illustration='map')
         self.apply_theme(isDarkTheme())
 
     # ------------------------------------------------------------ 网格
@@ -120,6 +131,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
             self._colorbar.setLevels(levels)
         self._image.setLookupTable(self._cmap.getLookupTable())
         self._colorbar.setColorMap(self._cmap)
+        self._colorbar.show()
         self._isocurve.setData(values, level=self._isocurve.level)
         self._rebuild_isoline()          # 覆盖 IsocurveItem 自己算的伪路径
         self._isocurve.setTransform(transform)
@@ -129,7 +141,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
         x1 = x0 + ncols * cell
         y1 = y0 - nrows * cell
         self._grid_extent = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-        self._plot_item.setTitle(attribute or None)
+        self._plot_item.setTitle(attribute or None, size='9pt')
         self._auto_range()
         self._sync_empty_state()
 
@@ -142,6 +154,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
         self._grid_extent = None
         self._plot_item.setTitle(None)
         self._colorbar.setLevels((0.0, 1.0))
+        self._colorbar.hide()
         self._sync_empty_state()
 
     def _sync_empty_state(self) -> None:
@@ -328,15 +341,21 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
 
     # ------------------------------------------------------------ 主题
     def apply_theme(self, dark: bool) -> None:
-        """深色 bg 'k'/文字 'w'；浅色 bg 'w'/文字 'k'（与剖面视图一致）。
+        """与高程剖面和参考剖面共用画布配色。
 
         轴/标题/色标轴统一走 style_plot_item（色标轴随主题同步）；
         网格透明度随主题取 token（深底用更淡的值避免抢过数据）。
         """
         self._dark = bool(dark)
-        self.setBackground('k' if dark else 'w')
+        self.setBackground(design_tokens.color('plot_background', dark))
         style_plot_item(self._plot_item, dark,
                         colorbar_axis=self._colorbar.axis)
+        if not self._stop_axis_at_tick:
+            # pyqtgraph 0.14 can supply None tick positions to the clipped
+            # axis-line painter on tiny grids. Only C-Scan opts out of this
+            # decorative line clipping; tick values and data are unchanged.
+            for name in ('bottom', 'left'):
+                self._plot_item.getAxis(name).setStyle(stopAxisAtTick=(False, False))
         self._plot_item.showGrid(
             x=True, y=True,
             alpha=(constants.CHART_GRID_ALPHA_DARK if dark
