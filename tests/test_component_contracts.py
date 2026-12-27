@@ -25,7 +25,7 @@ def test_card_surface_has_a_single_token_source():
     from ui.design_tokens import palette, rgba, tokens
 
     assert tokens(False)['surface_card'] == '#ffffff'
-    assert tokens(True)['surface_card'] == '#23272c'
+    assert tokens(True)['surface_card'] == '#2d2e32'
     for dark, alpha in ((False, 0.90), (True, 0.86)):
         assert palette(dark)['panel_bg'] == rgba('surface_card', alpha, dark)
 

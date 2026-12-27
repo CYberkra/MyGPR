@@ -160,7 +160,6 @@ def test_selected_navigation_text_contrasts_with_rendered_track(window, qapp, mo
 def test_theme_shortcut_preserves_page_and_failed_save_does_not_start_wipe(window, monkeypatch, qapp):
     from qfluentwidgets import isDarkTheme
     from ui import constants, motion
-    from ui import motion
     motion.set_effects_mode('full')
     monkeypatch.setattr(motion, 'animations_enabled', lambda: True)
     page = window.stackedWidget.currentWidget()
@@ -389,7 +388,6 @@ def test_startup_navigation_includes_agent_and_aliases_home_to_project(window):
 
 
 def test_agent_drawer_slides_without_squeezing_the_editor(window, qapp, monkeypatch):
-    from ui import motion
     from ui import motion
     motion.set_effects_mode('full')
     monkeypatch.setattr(motion, 'animations_enabled', lambda: True)

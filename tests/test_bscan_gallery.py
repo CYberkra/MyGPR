@@ -165,7 +165,8 @@ class TestEmptyState:
 
 
 class TestStaggeredFade:
-    def test_cards_start_transparent_with_effect(self, gallery):
+    def test_cards_start_transparent_with_effect(self, gallery, monkeypatch):
+        monkeypatch.setattr('ui.motion.animations_enabled', lambda: True)
         gallery.set_sources(_sources(3), 'k0')
         for card in gallery.cards():
             effect = card.graphicsEffect()

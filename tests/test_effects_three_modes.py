@@ -1,3 +1,8 @@
+import pytest
+
+pytest.importorskip('PyQt6')
+pytest.importorskip('qfluentwidgets')
+
 from PyQt6.QtCore import QAbstractAnimation
 from PyQt6.QtWidgets import QProgressBar, QRadioButton, QWidget
 
