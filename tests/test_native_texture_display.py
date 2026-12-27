@@ -14,18 +14,20 @@ import pytest
 def test_texture_upload_and_fallback_preserve_geometry(tmp_path):
     if find_spec("pyqtgraph") is None or find_spec("OpenGL") is None:
         pytest.skip("GUI/OpenGL dependencies unavailable")
-    env = dict(os.environ, QT_QPA_PLATFORM="windows:darkmode=0")
+    env = dict(os.environ, QT_QPA_PLATFORM="windows:darkmode=0", QT_OPENGL="desktop")
     for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
         location = tmp_path / key
         location.mkdir()
         env[key] = str(location)
     code = textwrap.dedent(r'''
         import numpy as np
+        from PyQt6.QtCore import Qt
         from PyQt6.QtWidgets import QApplication
         import pyqtgraph.opengl as gl
         from ui.widgets.trajectory_3d_view import _register_terrain_shader, _TERRAIN_SHADER
-        from ui.widgets.textured_surface import make_textured_surface, release_surface_texture
+        from ui.textured_surface import make_textured_surface, release_surface_texture
 
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseDesktopOpenGL)
         app = QApplication([])
         view = gl.GLViewWidget()
         view.resize(440, 440)
@@ -43,8 +45,19 @@ def test_texture_upload_and_fallback_preserve_geometry(tmp_path):
         view.show()
         app.processEvents()
         assert view.isValid()
+        # Qt and PyOpenGL must use the same desktop context; check this
+        # before drawing a textured surface so driver failures are explicit.
+        from OpenGL import GL
+        view.makeCurrent()
+        try:
+            version = GL.glGetString(GL.GL_VERSION)
+            assert version, "No current desktop OpenGL context"
+            print("OpenGL:", version, GL.glGetString(GL.GL_RENDERER), flush=True)
+            GL.glClearColor(0., 0., 0., 1.)
+        finally:
+            view.doneCurrent()
         frame = view.grabFramebuffer()
-        assert not surface._image_disabled and surface._image_texture.isCreated()
+        assert surface._image_texture is not None and not surface._image_disabled and surface._image_texture.isCreated()
         center = frame.pixelColor(frame.width()//2, frame.height()//2)
         assert center.red() > center.blue() + 30, center.name()
         vertices = surface._vertexes.copy()

@@ -48,7 +48,7 @@ from ui.widgets.map_tiles import (TILE_SOURCE_MAX_ZOOM, WORLD_SIZE_M,
                                   extract_epsg, lonlat_to_tile, tile_url,
                                   unique_tmp_path, wgs84_to_gcj02,
                                   zoom_for_resolution)
-from ui.widgets.textured_surface import add_image_atlas, create_surface, release_surface_texture
+from ui.textured_surface import add_image_atlas, create_surface, release_surface_texture
 from ui.widgets.terrain_tiles import (decode_terrarium, interpolate_scatter,
                                       mosaic_from_tiles,
                                       sample_bilinear, sample_imagery_pixels,

@@ -1,7 +1,7 @@
 """Generic 2D texture atlas contract, independent of the surface mesh."""
 import numpy as np
 
-from ui.widgets.textured_surface import build_image_atlas
+from ui.textured_surface import build_image_atlas
 
 
 def test_texture_atlas_preserves_pixels_and_uv_order():
@@ -37,7 +37,7 @@ def test_anisotropy_clamps_to_driver_limit_and_falls_back():
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from ui.widgets.textured_surface import _configure_anisotropy
+    from ui.textured_surface import _configure_anisotropy
 
     texture = Mock()
     texture.maximumAnisotropy.return_value = 4.0
@@ -58,7 +58,7 @@ def test_anisotropy_clamps_to_driver_limit_and_falls_back():
 
 
 def test_atlas_failure_does_not_discard_existing_surface_payload(monkeypatch):
-    from ui.widgets import textured_surface as module
+    from ui import textured_surface as module
     payload = {"z": np.zeros((2, 2)), "imagery": np.ones((2, 2, 3))}
     def fail(*args, **kwargs):
         raise ValueError("invalid texture")
@@ -74,7 +74,7 @@ def test_texture_construction_failure_falls_back_to_same_geometry(monkeypatch):
     from unittest.mock import Mock
 
     pytest.importorskip("OpenGL")
-    from ui.widgets import textured_surface as module
+    from ui import textured_surface as module
     terrain = Mock()
     gl = SimpleNamespace(GLSurfacePlotItem=terrain)
     monkeypatch.setattr(module, "make_textured_surface", Mock(side_effect=RuntimeError("driver failure")))
