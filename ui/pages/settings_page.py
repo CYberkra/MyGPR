@@ -3,8 +3,8 @@
 from contextlib import ExitStack
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QPointF, QSignalBlocker, QStringListModel, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QWheelEvent
+from PyQt6.QtCore import QEvent, QPointF, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut, QWheelEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -20,15 +20,18 @@ from PyQt6.QtWidgets import (
 )
 from ui.settings_gain_controls import SettingsGainControls
 from ui.settings_preview_bridge import SettingsPreviewBridge
+from ui.settings_search import SettingsSearchMixin
 from qfluentwidgets import (
     CheckBox,
     ComboBox,
     DoubleSpinBox,
+    FluentIcon as FIF,
     LineEdit,
     MessageBox,
     PushButton,
     ScrollArea,
     SpinBox,
+    Theme,
     isDarkTheme,
 )
 
@@ -40,7 +43,6 @@ from ui.settings_support import (
     SettingTarget,
     deferred_setting_targets,
     finite_setting_value,
-    match_setting_targets,
     settings_locations,
 )
 from ui.widgets.settings_bscan_preview import SettingsBScanPreview
@@ -48,6 +50,8 @@ from ui.widgets.kimi_code_provider_settings import KimiCodeProviderSettings
 from ui.widgets.settings_controls import (
     SettingsChoice,
     SettingsDisclosure,
+    SettingsRail,
+    SettingsSurface,
     settings_label,
     settings_stylesheet,
 )
@@ -77,10 +81,11 @@ def _column(parent: QWidget) -> QVBoxLayout:
     return layout
 
 
-class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
+class SettingsPage(SettingsGainControls, SettingsPreviewBridge, SettingsSearchMixin, QWidget):
     """Display preferences without owning writes or project data."""
 
     theme_changed = pyqtSignal(str)
+    effects_mode_changed = pyqtSignal(str)
     bscan_view_changed = pyqtSignal()
     general_changed = pyqtSignal()
     project_root_requested = pyqtSignal(str)
@@ -93,6 +98,7 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self._manager = None
         self._project_root = constants.DEFAULT_PROJECT_ROOT
         self._theme_text = constants.THEME_LIGHT
+        self._effects_mode = constants.DEFAULT_EFFECTS_MODE
         self._general = {'default_dielectric': constants.DEFAULT_DIELECTRIC,
                          'max_workers': constants.MAX_WORKERS, 'auto_prefetch_basemap': True}
         self._general_controls = {}
@@ -112,13 +118,10 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self._location_buttons: dict[str, PushButton] = {}
 
         outer = _column(self)
-        self._surface = QWidget(self, objectName='settingsSurface')
-        self._surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._surface = SettingsSurface(self, objectName='settingsSurface')
         outer.addWidget(self._surface, 1)
         shell = _column(self._surface)
-        shell.addWidget(self._build_search())
         self._dark_theme: bool | None = None
-        self.apply_theme(isDarkTheme())
 
         main = QWidget(self._surface)
         body = QHBoxLayout(main)
@@ -128,6 +131,8 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         body.addWidget(self._sidebar)
         self._body = QWidget(main)
         self._body_layout = _column(self._body)
+        self._header = self._build_search()
+        self._body_layout.addWidget(self._header)
         body.addWidget(self._body, 1)
         shell.addWidget(main, 1)
 
@@ -136,6 +141,7 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self._status.setContentsMargins(14, 6, 14, 8)
         self._status.hide()
         shell.addWidget(self._status)
+        self.apply_theme(isDarkTheme())
 
         # UpdateBinding may start before the About category is displayed.
         self.update_panel = UpdatePanel(self)
@@ -151,9 +157,11 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self._update_viewport()
 
     def _build_search(self) -> QWidget:
-        header = QWidget(self._surface)
+        header = QWidget(self._body)
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(16, 8, 16, 8)
+        layout.setContentsMargins(20, 15, 20, 10)
+        self._category_title = settings_label('', 'title')
+        layout.addWidget(self._category_title)
         self._category_choice = ComboBox(header)
         self._protect_scroll_input(self._category_choice)
         _name(self._category_choice, 'settingsCategories', '设置分类')
@@ -170,8 +178,12 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self._search = QLineEdit(header)
         _name(self._search, 'settingsSearch', '搜索设置')
         self._search.setPlaceholderText('搜索设置')
+        self._search_icon = self._search.addAction(
+            FIF.SEARCH.icon(), QLineEdit.ActionPosition.LeadingPosition)
+        self._search_icon.setToolTip('搜索设置 (Ctrl+F)')
+        self._search_icon.triggered.connect(self._focus_search)
         self._search.setClearButtonEnabled(True)
-        self._search.setMaximumWidth(350)
+        self._search.setMaximumWidth(312)
         self._search.setMinimumWidth(108)
         self._search_model = QStringListModel(self)
         self._completer = QCompleter(self._search_model, self._search)
@@ -182,16 +194,23 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self._search.textEdited.connect(self._search_changed)
         self._search.returnPressed.connect(self._open_first_result)
         self._completer.activated[str].connect(self._open_result)
+        self._find_action = QShortcut(QKeySequence.StandardKey.Find, self)
+        self._find_action.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._find_action.activated.connect(self._focus_search)
         layout.addWidget(self._search, 1)
         return header
 
+    def _focus_search(self):
+        self._search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._search.selectAll()
+
     def _build_sidebar(self, parent: QWidget) -> QWidget:
-        sidebar = QWidget(parent, objectName='settingsSidebar')
+        sidebar = SettingsRail(parent)
         sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        sidebar.setFixedWidth(164)
+        sidebar.setFixedWidth(176)
         nav = QVBoxLayout(sidebar)
-        nav.setContentsMargins(8, 10, 8, 0)
-        nav.setSpacing(3)
+        nav.setContentsMargins(11, 12, 10, 0)
+        nav.setSpacing(4)
         self._category_buttons = QButtonGroup(sidebar)
         for key, label in SETTINGS_CATEGORIES.items():
             button = QPushButton(label, sidebar)
@@ -210,11 +229,12 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         panel = QWidget(scroll, objectName='settingsPanel')
         panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(18, 12, 18, 18)
-        layout.setSpacing(8)
-        layout.addWidget(settings_label(SETTINGS_CATEGORIES[key], 'title'))
+        layout.setContentsMargins(14, 0, 14, 18)
+        layout.setSpacing(6)
         if description:
-            layout.addWidget(settings_label(description, 'hint', wrap=True))
+            hint = settings_label(description, 'hint', wrap=True)
+            hint.setContentsMargins(6, 0, 6, 6)
+            layout.addWidget(hint)
         scroll.setWidget(panel)
         self._panels[key] = scroll
         self._body_layout.addWidget(scroll)
@@ -227,10 +247,11 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         row.setProperty('settingsRole', 'row')
         row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(1, 7, 1, 7)
-        row_layout.setSpacing(6)
+        row_layout.setContentsMargins(6, 10, 6, 10)
+        row_layout.setSpacing(8)
         captions = QWidget(row)
         caption_layout = _column(captions)
+        caption_layout.setSpacing(3)
         caption = settings_label(label, 'label', wrap=True)
         if controls and label:
             caption.setBuddy(controls[-1])
@@ -297,10 +318,22 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
             ('浅色', constants.THEME_LIGHT, 'settingsThemeLight'),
             ('深色', constants.THEME_DARK, 'settingsThemeDark'),
         ))
+        self._theme_combo.show_theme_swatches()
         _name(self._theme_combo, 'settingsTheme', '主题')
         self._theme_combo.setCurrentText(self._theme_text)
         self._theme_combo.currentTextChanged.connect(self._request_theme)
         self._row(layout, '主题', self._theme_combo)
+        self._effects_choice = SettingsChoice((
+            ('极简', constants.EFFECTS_MINIMAL, 'settingsEffectsMinimal'),
+            ('轻量', constants.EFFECTS_LIGHT, 'settingsEffectsLight'),
+            ('全量', constants.EFFECTS_FULL, 'settingsEffectsFull'),
+        ))
+        _name(self._effects_choice, 'settingsEffects', '界面特效')
+        self._effects_choice.show_effects_swatches(isDarkTheme())
+        self._effects_choice.setCurrentText(self._effects_mode)
+        self._effects_choice.currentTextChanged.connect(self._request_effects)
+        self._row(layout, '界面特效', self._effects_choice,
+                  hint='极简：基础进度反馈；轻量：短过渡；全量：粒子、折叠和镜像等。')
         reset = PushButton('恢复面板布局…')
         reset.clicked.connect(self._confirm_layout_reset)
         self._row(layout, '面板布局', reset, hint='恢复侧栏、任务区和全屏图窗的位置或显示状态。')
@@ -308,6 +341,7 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         shortcuts.clicked.connect(self.shortcuts_requested)
         self._row(layout, '快捷键', shortcuts, hint='按操作或按键查找。')
         self._target(key, '主题', self._theme_combo)
+        self._target(key, '界面特效', self._effects_choice)
         self._target(key, '恢复面板布局', reset)
         self._target(key, '查看快捷键', shortcuts)
         layout.addStretch()
@@ -596,9 +630,12 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
             return
         if key not in self._panels:
             builder(key)
+        self._style_panel(key)
         self._highlight(None)
         self._active_category = key
         self._nav_buttons[key].setChecked(True)
+        self._category_title.setText(SETTINGS_CATEGORIES[key])
+        self._sidebar.select(self._nav_buttons[key])
         with QSignalBlocker(self._category_choice):
             self._category_choice.setCurrentIndex(list(SETTINGS_CATEGORIES).index(key))
         for category, scroll in self._panels.items():
@@ -620,62 +657,6 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self.shutdown()
         super().closeEvent(event)
 
-    def _search_changed(self, text: str) -> None:
-        words = text.casefold().split()
-        self._matches = match_setting_targets(self._targets, words)
-        self._search_model.setStringList([target.caption for target in self._matches])
-        self._empty_search.setVisible(bool(words and not self._matches))
-        if self._matches:
-            self._completer.complete()
-        else:
-            self._completer.popup().hide()
-
-    def _open_first_result(self) -> None:
-        if self._matches:
-            self._go_to_target(self._matches[0])
-
-    def _open_result(self, caption: str) -> None:
-        target = next((item for item in self._targets.values() if item.caption == caption), None)
-        if target is not None:
-            self._go_to_target(target)
-
-    def _go_to_target(self, target: SettingTarget) -> None:
-        with QSignalBlocker(self._search):
-            self._search.clear()
-        self._search_changed('')
-        self._select_category(target.category)
-        target = self._targets[(target.category, target.label)]
-        if target.disclosure is not None:
-            target.disclosure.set_expanded(True)
-        self._pending_focus = target
-        self._focus_timer.start(0)
-
-    def _reveal(self) -> None:
-        target, self._pending_focus = self._pending_focus, None
-        if target is None or target.control is None or self._active_category != target.category:
-            return
-        if self._search.text() == target.caption:
-            self._search.clear()
-        self._panels[target.category].ensureWidgetVisible(target.control, 12, 16)
-        row = target.control.parentWidget()
-        if row is not None and row.property('settingsRole') == 'row':
-            self._highlight(row)
-        target.control.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def _highlight(self, row: QWidget | None) -> None:
-        if self._highlighted is not None:
-            self._highlighted.setProperty('settingsFocus', False)
-            self._highlighted.style().unpolish(self._highlighted)
-            self._highlighted.style().polish(self._highlighted)
-        self._highlighted = row
-        if row is not None:
-            row.setProperty('settingsFocus', True)
-            row.style().unpolish(row)
-            row.style().polish(row)
-
-    def focus_bscan_settings(self) -> None:
-        self._go_to_target(SettingTarget('颜色映射', 'bscan', self._bscan_cmap_combo))
-
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if hasattr(self, '_preview_grid'):
@@ -684,6 +665,7 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
     def _update_viewport(self) -> None:
         sidebar = self.width() >= 660
         self._sidebar.setVisible(sidebar)
+        self._category_title.setVisible(sidebar)
         self._category_choice.setVisible(not sidebar)
         wide = self.width() - (self._sidebar.width() if sidebar else 0) >= 685
         if wide == self._preview_wide:
@@ -700,12 +682,32 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
         self._preview_grid.setColumnStretch(1, 1 if wide else 0)
         self._preview_grid.setRowStretch(1, 1 if wide else 0)
 
+    def _style_panel(self, key: str) -> None:
+        # A stylesheet on the common ancestor repolishes the hidden preview
+        # and every previously opened form on each theme switch.
+        panel = self._panels[key].widget()
+        if panel.styleSheet() != self._panel_style:
+            panel.setStyleSheet(self._panel_style)
+
     def apply_theme(self, dark: bool) -> None:
         if self._dark_theme == dark:
             return
         style = settings_stylesheet(dark)
-        self._surface.setStyleSheet(style)
+        self._search_icon.setIcon(FIF.SEARCH.icon(Theme.DARK if dark else Theme.LIGHT))
+        self._panel_style = style
+        self._surface.update()
+        for widget in (self._sidebar, self._header, self._status):
+            widget.setStyleSheet(style)
+        if self._active_category in self._panels:
+            self._style_panel(self._active_category)
+        if hasattr(self, '_effects_choice'):
+            self._effects_choice.show_effects_swatches(dark)
         self._completer.popup().setStyleSheet(style)
+        icons = {'appearance': FIF.PALETTE, 'bscan': FIF.VIEW, 'processing': FIF.DEVELOPER_TOOLS,
+                 'spatial': FIF.GLOBE, 'agent': FIF.ROBOT, 'storage': FIF.FOLDER, 'about': FIF.INFO}
+        for key, button in self._nav_buttons.items():
+            button.setIcon(icons[key].icon(Theme.DARK if dark else Theme.LIGHT))
+            button.setIconSize(QSize(*constants.TOOL_BTN_ICON))
         self._dark_theme = dark
 
     def _contrast_changed(self, value: float) -> None:
@@ -850,6 +852,7 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
     def load_settings(self, data: dict) -> None:
         """Replay persisted preferences without notifying their writers."""
         self.restore_preferences(data, 'theme')
+        self.restore_preferences(data, 'effects')
         self.restore_preferences(data, 'general')
         self.commit_project_root(str(data.get('project_root', constants.DEFAULT_PROJECT_ROOT)))
         self.sync_bscan_view_settings(data, initial=True)
@@ -858,6 +861,11 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
     def restore_preferences(self, values: dict, scope: str) -> None:
         if scope == 'theme':
             self.set_theme_text(str(values.get('theme', constants.THEME_LIGHT)))
+        elif scope == 'effects':
+            self._effects_mode = constants.normalize_effects_mode(values.get('effects_mode'))
+            if 'appearance' in self._panels:
+                with QSignalBlocker(self._effects_choice):
+                    self._effects_choice.setCurrentText(self._effects_mode)
         elif scope == 'general':
             dielectric = finite_setting_value(values.get('default_dielectric'), constants.DEFAULT_DIELECTRIC)
             workers = int(finite_setting_value(values.get('max_workers'), constants.MAX_WORKERS))
@@ -884,6 +892,10 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
     def _request_theme(self, theme: str) -> None:
         self._theme_text = theme
         self.theme_changed.emit(theme)
+
+    def _request_effects(self, mode: str) -> None:
+        self._effects_mode = mode
+        self.effects_mode_changed.emit(mode)
 
     @staticmethod
     def _select_by_data(combo, value, fallback: str) -> None:
@@ -970,6 +982,7 @@ class SettingsPage(SettingsGainControls, SettingsPreviewBridge, QWidget):
     def settings(self) -> dict:
         return {
             'theme': self._theme_text,
+            'effects_mode': self._effects_mode,
             **self._general,
             'project_root': self._project_root,
             **self.bscan_view_settings(),

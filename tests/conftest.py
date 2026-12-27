@@ -115,6 +115,30 @@ def qapp():
     app.processEvents()
 
 
+@pytest.fixture
+def close_main_window(qapp):
+    """Match app_qt's accepted close even in tests without an outer app.exec()."""
+    from PyQt6 import sip
+    from PyQt6.QtCore import QCoreApplication, QEvent, Qt
+    from qfluentwidgets import qrouter
+
+    def close(window):
+        if sip.isdeleted(window):
+            return
+        stacked = window.stackedWidget
+        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        assert window.close()
+        # Fluent's process-global router has no unregister method. Only drop
+        # this stack, leaving other live windows and their history intact.
+        qrouter.stackHistories.pop(stacked, None)
+        qrouter.history[:] = [item for item in qrouter.history if item.stacked is not stacked]
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+        assert sip.isdeleted(window)
+        qapp.processEvents()
+
+    return close
+
+
 @pytest.fixture(autouse=True)
 def offline_spatial_downloads(request, monkeypatch):
     """Ordinary GUI tests never depend on public basemap/terrain servers.

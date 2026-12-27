@@ -8,8 +8,9 @@ from qfluentwidgets import FluentIcon as FIF
 
 from ui.desktop_backend_facade import BACKGROUND_HINTS, BACKGROUND_MODES
 from ui import constants
-from ui.page_scaffold import make_form_row
+from ui.page_scaffold import make_form_row, style_transparent_scroll
 from ui.widgets import PipelineList
+from ui.widgets.action_feedback import bind_rebound
 from ui.widgets.bscan_workspace import BScanWorkspace
 from ui.widgets.collapsible_card import make_collapsible_card
 from ui.widgets.elided_caption import ElidedCaptionLabel
@@ -151,9 +152,11 @@ class ProcessingPageUI:
         options.addWidget(self._autotune_card)
         chain_layout.addStretch(1)
         scroll = QScrollArea(self._tools_panel)
-        scroll.setWidgetResizable(True)
+        style_transparent_scroll(scroll)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidget(chain_page)
+        scroll.viewport().setAutoFillBackground(False)
+        chain_page.setAutoFillBackground(False)
         self._chain_scroll = scroll
         tab_layout.addWidget(scroll, 1)
         tab_layout.addWidget(self._step_actions)
@@ -178,6 +181,8 @@ class ProcessingPageUI:
         main.setContentsMargins(0, 0, 0, 0)
         main.setSpacing(4)
         self._build_chain_view(main)
+        bind_rebound(self._tools_btn, self._resources_btn, self._source_path_btn,
+                     self._run_btn, self._batch_btn, self._estimate_btn)
         self._draft_revision_hint = CaptionLabel('', center)
         self._draft_revision_hint.setWordWrap(True)
         main.addWidget(self._draft_revision_hint)

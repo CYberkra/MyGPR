@@ -38,8 +38,8 @@ _LIGHT: dict[str, str] = {
     # 背景（暖纸石分层，用明度差而非纯靠 1px 边框切碎）
     'bg_surface': '#f7f6f3',
     'surface_card': '#ffffff',
-    'bg_subtle': '#ebe9e4',
-    'bg_muted': '#e3e0d9',
+    'bg_subtle': '#efeeea',
+    'bg_muted': '#e6e4dd',
     'plot_background': '#fcfcfb',
     'plot_foreground': '#4a515c',
     # 文字（对比度实测见 tests/test_design_tokens.py）
@@ -47,6 +47,8 @@ _LIGHT: dict[str, str] = {
     'text_secondary': '#495059',
     'text_muted': '#636973',
     'text_inverse': '#ffffff',
+    # Small labels need more contrast than a solid button on tinted tracks.
+    'text_accent': _APRICOT[700],
     # 强调（primary 与 constants.ACCENT_SOLID 同值，WCAG AA 4.79:1）
     'primary': constants.ACCENT[0],
     'primary_hover': _APRICOT[700],
@@ -62,22 +64,23 @@ _LIGHT: dict[str, str] = {
 _DARK: dict[str, str] = {
     # 背景（统一石墨色温，告别冷青灰与暖炭灰混杂）
     'bg_surface': '#1b1e22',
-    'surface_card': '#23272c',
-    'bg_subtle': '#2b3036',
-    'bg_muted': '#31373f',
+    'surface_card': '#2d2e32',
+    'bg_subtle': '#24272c',
+    'bg_muted': '#34383e',
     'plot_background': '#111316',
     'plot_foreground': '#adb6c2',
     'text_primary': '#eceef2',
     'text_secondary': '#c2c9d3',
-    'text_muted': '#9099a6',
+    'text_muted': '#a4acb8',
     'text_inverse': '#141618',
+    'text_accent': _APRICOT[300],
     # 暗底取更高明度的蜜杏色（对 #1b1e22 对比度 7.56:1）
     'primary': constants.ACCENT[1],
     'primary_hover': _APRICOT[300],
     'primary_active': _APRICOT[100],
     'primary_subtle': _APRICOT[900],
     'primary_border': _APRICOT[400],
-    'border_default': '#30363e',
+    'border_default': '#393d43',
     'border_strong': '#7f8997',
     'border_focus': _APRICOT[400],
 }

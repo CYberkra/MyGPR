@@ -5,9 +5,11 @@ from PyQt6.QtWidgets import (
     QDialog, QHBoxLayout, QHeaderView, QPlainTextEdit, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QListWidget, QListWidgetItem,
 )
-from qfluentwidgets import ComboBox, PrimaryPushButton, PushButton
+from qfluentwidgets import ComboBox, FluentIcon, PrimaryPushButton, PushButton
 
 from ui.page_scaffold import card_title, make_hint
+from ui.widgets.action_feedback import bind_rebound
+from ui.widgets.empty_state import EmptyStateOverlay
 
 
 class QualityCenterDialog(QDialog):
@@ -20,9 +22,12 @@ class QualityCenterDialog(QDialog):
         super().__init__(parent)
         self._reports = []
         self.setWindowTitle('项目数据质检')
-        self.setMinimumSize(860, 560)
+        self.setMinimumSize(690, 440)
+        self.resize(880, 580)
         self.setModal(False)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
         title = card_title('测线质量与问题定位')
         title.setParent(self)
         layout.addWidget(title)
@@ -45,13 +50,22 @@ class QualityCenterDialog(QDialog):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setAccessibleName('测线质量报告')
+        self._table.verticalHeader().hide()
+        self._table.verticalHeader().setDefaultSectionSize(34)
+        self._table.setAlternatingRowColors(True)
+        self._table.setShowGrid(False)
+        self._table.setWordWrap(False)
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self._table.itemSelectionChanged.connect(self._show_selected_details)
+        self._empty = EmptyStateOverlay(self._table.viewport(), icon=FluentIcon.SEARCH,
+                                        title='暂无质检报告', illustration='profile')
         layout.addWidget(self._table, 2)
-        hint = make_hint('问题详情与修复建议', parent=self)
-        layout.addWidget(hint)
+        self._detail_heading = make_hint('问题详情与修复建议', parent=self)
+        layout.addWidget(self._detail_heading)
         self._details = QPlainTextEdit(self)
         self._details.setReadOnly(True)
+        self._details.setAccessibleName('问题详情与修复建议')
         layout.addWidget(self._details, 1)
         self._locations = QListWidget(self)
         self._locations.setMaximumHeight(120)
@@ -66,6 +80,8 @@ class QualityCenterDialog(QDialog):
         self._line_check_btn.clicked.connect(self._check_selected)
         self._refresh_btn.clicked.connect(self.refresh_requested)
         self._status_filter.currentIndexChanged.connect(self._refill)
+        bind_rebound(self._refresh_btn, self._project_check_btn, self._line_check_btn, self._locate_btn)
+        self._refill()
 
     def set_reports(self, reports):
         self._reports = list(reports or [])
@@ -74,7 +90,7 @@ class QualityCenterDialog(QDialog):
     def selected_line_id(self):
         row = self._table.currentRow()
         item = self._table.item(row, 0) if row >= 0 else None
-        return str(item.data(Qt.ItemDataRole.UserRole) or '') if item else ''
+        return str(item.data(Qt.ItemDataRole.UserRole) or '') if item and item.isSelected() else ''
 
     def _refill(self, *_args):
         wanted = str(self._status_filter.currentData() or '')
@@ -95,12 +111,15 @@ class QualityCenterDialog(QDialog):
             )
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setToolTip(value)
                 if col == 0:
                     item.setData(Qt.ItemDataRole.UserRole, str(getattr(report, 'line_id', '')))
                 self._table.setItem(row, col, item)
             if str(getattr(report, 'line_id', '')) == selected:
                 self._table.selectRow(row)
-        self._line_check_btn.setEnabled(bool(reports))
+        self._empty.set_title('当前筛选无匹配报告' if self._reports else '暂无质检报告')
+        self._empty.setVisible(not reports)
         self._show_selected_details()
 
     def _selected_report(self):
@@ -110,8 +129,14 @@ class QualityCenterDialog(QDialog):
     def _show_selected_details(self):
         self._locations.clear()
         report = self._selected_report()
+        self._line_check_btn.setEnabled(report is not None)
+        self._detail_heading.setVisible(report is not None)
+        self._details.setVisible(report is not None)
+        self._locations.hide()
+        self._locate_btn.hide()
+        self._locate_btn.setEnabled(False)
         if report is None:
-            self._details.setPlainText('选择一条测线查看问题详情。')
+            self._details.clear()
             return
         lines = [
             f"测线：{getattr(report, 'line_id', '')}",
@@ -137,6 +162,8 @@ class QualityCenterDialog(QDialog):
                 '',
             ])
         self._details.setPlainText('\n'.join(lines))
+        self._locations.setVisible(self._locations.count() > 0)
+        self._locate_btn.setVisible(self._locations.count() > 0)
 
     def _locate_selected(self):
         item = self._locations.currentItem()

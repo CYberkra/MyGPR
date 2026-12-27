@@ -17,8 +17,8 @@ from qfluentwidgets import (
 from ui import design_tokens
 from ui.file_tree import artifact_parameters, artifact_direct_parent, artifact_step
 from ui.file_tree import build_lineage_model as build_lineage_model  # explicit re-export
-from ui.motion import animate_progress, animations_enabled
-from ui.page_scaffold import refill_combo
+from ui.motion import animate_progress, effects_enabled, start_effect
+from ui.page_scaffold import refill_combo, style_control_tabs
 from ui.widgets import clear_invalid
 from ui.widgets.bscan_layout_snapshot import persistent_layout
 from ui.widgets.bscan_layout_merge import merge_line_layout
@@ -35,6 +35,7 @@ from ui.pages.processing_gain_preview import ProcessingGainPreview
 
 class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainView, ProcessingSteps,
                      ProcessingSidebar, ProcessingMenus, ProcessingSelection, QWidget):
+    _theme_refresh_children = True
     gain_preview_requested = pyqtSignal(str, str, str, str, list)
     gain_preview_cancelled = pyqtSignal(str)
     run_requested = pyqtSignal(dict)
@@ -100,20 +101,20 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
 
     def _apply_polish_theme(self, dark):
         t = design_tokens.tokens(dark)
-        self._tools_panel.setStyleSheet(
-            f'QTabWidget#processingTools::pane {{ border: 1px solid {t["border_default"]};'
-            f' background: {t["bg_surface"]}; border-radius: 6px; }}'
-            f'QTabBar::tab {{ background: transparent; color: {t["text_secondary"]};'
-            ' padding: 6px 12px; border: none; border-bottom: 2px solid transparent; }'
-            f'QTabBar::tab:selected {{ color: {t["text_primary"]};'
-            f' border-bottom: 2px solid {t["primary"]}; }}')
+        style_control_tabs(self._tools_panel, dark)
+        for tree in (self._lineage_tree, self._history_tree):
+            tree.setStyleSheet(
+                f'QTreeWidget {{ background: {t["surface_card"]}; border: 1px solid {t["border_default"]};'
+                f' border-radius: {design_tokens.radius("lg")}px; padding: 3px; }}'
+                'QTreeWidget::item { padding: 4px 2px; border-radius: 4px; }'
+                f'QTreeWidget::item:selected {{ background: {t["primary_subtle"]}; color: {t["text_primary"]}; }}'
+                f'QTreeWidget::item:hover:!selected {{ background: {t["bg_subtle"]}; }}')
         self._input_label.setStyleSheet(f'color: {t["text_secondary"]};')
         self._param_empty_hint.setStyleSheet(f'color: {t["text_muted"]};')
-        self._method_browser.apply_theme(dark)
         self._draft_revision_hint.setStyleSheet(f'color: {t["warning"]};')
         self._chain_panel.setStyleSheet(
             f'QWidget#processingChainPanel {{ background: {t["bg_subtle"]};'
-            f' border: 1px solid {t["border_default"]}; border-radius: 6px; }}')
+            f' border: 1px solid {t["border_default"]}; border-radius: {design_tokens.radius("lg")}px; }}')
 
     def _connect_internal(self):
         self._connect_chain_view()
@@ -838,7 +839,7 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
             target = 0
             self._tools_panel.setMinimumWidth(0)
             self._tools_panel.setMaximumWidth(16777215)
-        if not animations_enabled() or not self.isVisible() or current == target:
+        if not effects_enabled() or not self.isVisible() or current == target:
             self._set_tools_width(target, total)
             self._finish_tools_width(visible, total)
             return
@@ -850,7 +851,7 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         animation.valueChanged.connect(lambda value: self._set_tools_width(int(value), total))
         animation.finished.connect(lambda: self._finish_tools_width(visible, total))
         self._tools_width_animation = animation
-        animation.start()
+        start_effect(animation)
 
     def _set_tools_width(self, width, total):
         width = max(0, int(width))
@@ -885,9 +886,11 @@ class ProcessingPage(ProcessingPageUI, ProcessingGainPreview, ProcessingChainVie
         for view in self._workspace.all_views():
             view.set_colorbar_visible(bool(visible), notify=False)
 
-    def apply_theme(self, dark):
+    def apply_theme(self, dark, *, refresh_views=True):
         self._apply_polish_theme(dark)
-        self._workspace.apply_theme(dark)
+        if refresh_views:
+            self._method_browser.apply_theme(dark)
+            self._workspace.apply_theme(dark)
 
     def set_settings_manager(self, sm):
         self._sm = sm

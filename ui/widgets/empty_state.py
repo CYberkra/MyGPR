@@ -23,6 +23,7 @@ from qfluentwidgets import FluentIconBase
 from qfluentwidgets import isDarkTheme
 
 from ui.theme_helpers import control_palette, hint_qss, status_color
+from ui.widgets.survey_art import SurveyStack
 
 __all__ = ['EmptyStateOverlay']
 
@@ -41,7 +42,8 @@ class EmptyStateOverlay(QWidget):
     """
 
     def __init__(self, host: QWidget, *, icon: FluentIconBase | None,
-                 title: str, hint: str = '', action: QWidget | None = None):
+                 title: str, hint: str = '', action: QWidget | None = None,
+                 illustration: str = ''):
         super().__init__(host)
         self._icon_base = icon
 
@@ -50,6 +52,9 @@ class EmptyStateOverlay(QWidget):
         layout.setSpacing(8)
         layout.addStretch(1)
 
+        self._illustration = SurveyStack(self, kind=illustration) if illustration else None
+        if self._illustration is not None:
+            layout.addWidget(self._illustration, 0, Qt.AlignmentFlag.AlignHCenter)
         self._icon_label = QLabel(self)
         self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._icon_label)
@@ -76,6 +81,21 @@ class EmptyStateOverlay(QWidget):
         self.apply_theme(isDarkTheme())
 
     # ------------------------------------------------------------ 事件
+    def set_title(self, text: str) -> None:
+        self._title_label.setText(text)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Retain the title, warning and optional action when split views get small.
+        compact = self.height() < 160
+        large = self.height() >= 290 and self.width() >= 300
+        if self._illustration is not None:
+            self._illustration.setVisible(large)
+        self._icon_label.setVisible(self._icon_base is not None and not compact
+                                    and not (large and self._illustration is not None))
+        margin = 4 if compact else 16
+        self.layout().setContentsMargins(margin, margin, margin, margin)
+
     def eventFilter(self, obj, event) -> bool:
         """宿主 resize → 浮层同步铺满宿主客户区。"""
         if obj is self.parent() and event.type() == QEvent.Type.Resize:
@@ -91,7 +111,7 @@ class EmptyStateOverlay(QWidget):
     def apply_theme(self, dark: bool) -> None:
         """图标与文字随主题（主窗口全量遍历鸭子类型调用）。"""
         palette = control_palette(dark)
-        self._title_label.setStyleSheet(f'color: {palette["text"]};')
+        self._title_label.setStyleSheet(f'color: {palette["text"]}; font-weight: 600;')
         if self._hint_label is not None:
             self._hint_label.setStyleSheet(hint_qss('secondary'))
         if self._icon_base is not None:

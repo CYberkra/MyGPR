@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QWidget
 from qfluentwidgets import MessageBox
 
@@ -24,26 +25,34 @@ def ask_permanent_delete(parent, plan, *, names=None) -> bool:
     nouns = {'project': '项目', 'lines': '测线', 'artifacts': '处理成果', 'spatial': '空间成果'}
     noun = nouns[plan.kind]
     box = MessageBoxBase(parent.window())
-    box.widget.setMinimumWidth(460)
+    box.widget.setMinimumWidth(496)
     box.viewLayout.addWidget(SubtitleLabel(f'永久删除{noun}？', box))
     if plan.kind == 'project':
         path = BodyLabel(plan.root, box)
+        path.setTextFormat(Qt.TextFormat.PlainText)
+        path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         path.setWordWrap(True)
         box.viewLayout.addWidget(path)
     tree = QTreeWidget(box)
     tree.setHeaderHidden(True)
+    tree.setEditTriggers(QTreeWidget.EditTrigger.NoEditTriggers)
+    tree.setWordWrap(True)
+    tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
     tree.setAccessibleName('将永久删除的对象')
     names = tuple(plan.names if names is None else names)
-    tree.setFixedHeight(min(240, max(80, 28 * len(names))))
+    tree.setFixedHeight(min(240, max(96, 30 * len(names))))
     items = {key: QTreeWidgetItem([name]) for key, name in zip(plan.targets, names)}
     for index, (key, item) in enumerate(items.items()):
+        item.setToolTip(0, item.text(0))
         parent_id = plan.parents[index] if index < len(plan.parents) else ''
         if parent_id in items and parent_id != key:
             items[parent_id].addChild(item)
         else:
             tree.addTopLevelItem(item)
     for name in names[len(plan.targets):]:
-        tree.addTopLevelItem(QTreeWidgetItem([name]))
+        item = QTreeWidgetItem([name])
+        item.setToolTip(0, name)
+        tree.addTopLevelItem(item)
     tree.expandAll()
     box.viewLayout.addWidget(tree)
     subjects = {'project': '项目产物和导入副本', 'lines': '测线的项目内数据和成果',
@@ -66,18 +75,23 @@ def ask_permanent_delete(parent, plan, *, names=None) -> bool:
 def ask_display_name(parent, title, current, *, subject=""):
     from qfluentwidgets import MessageBoxBase, SubtitleLabel, BodyLabel, LineEdit
     from ui.desktop_backend_facade import validate_display_name
+    from ui.page_scaffold import make_hint
 
     box = MessageBoxBase(parent.window())
     box.widget.setMinimumWidth(380)
     box.viewLayout.addWidget(SubtitleLabel(title, box))
     if subject:
-        box.viewLayout.addWidget(BodyLabel(subject, box))
+        label = BodyLabel(subject, box)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        box.viewLayout.addWidget(label)
     edit = LineEdit(box)
     edit.setAccessibleName("名称")
     edit.setMaxLength(80)
     edit.setText(current)
     box.viewLayout.addWidget(edit)
-    hint = BodyLabel("仅修改显示名称，编号、文件和已有成果保持不变。", box)
+    default_hint = "仅修改显示名称，编号、文件和已有成果保持不变。"
+    hint = make_hint(default_hint, parent=box)
     hint.setWordWrap(True)
     box.viewLayout.addWidget(hint)
     box.yesButton.setText("保存")
@@ -86,8 +100,13 @@ def ask_display_name(parent, title, current, *, subject=""):
     def validate(text):
         try:
             valid = validate_display_name(text) != str(current).strip()
-        except ValueError:
+        except ValueError as exc:
             valid = False
+            hint.setText(str(exc))
+            hint.set_hint_key('error')
+        else:
+            hint.setText(default_hint)
+            hint.set_hint_key('secondary')
         box.yesButton.setEnabled(valid)
 
     edit.textChanged.connect(validate)
@@ -99,6 +118,7 @@ def ask_display_name(parent, title, current, *, subject=""):
 
 def ask_project_destination(parent, root):
     from qfluentwidgets import MessageBoxBase, SubtitleLabel, BodyLabel, LineEdit, PushButton
+    from PyQt6.QtGui import QTextOption
     from PyQt6.QtWidgets import QHBoxLayout
     from qfluentwidgets import TextEdit
     from ui import file_dialogs
@@ -109,14 +129,17 @@ def ask_project_destination(parent, root):
     box.viewLayout.addWidget(BodyLabel("当前位置", box))
     current = TextEdit(box)
     current.setReadOnly(True)
+    current.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
+    current.setTabChangesFocus(True)
     current.setAccessibleName("当前位置")
     current.setPlainText(str(root))
-    current.setFixedHeight(4 * current.fontMetrics().lineSpacing() + 20)
+    current.setFixedHeight(3 * current.fontMetrics().lineSpacing() + 20)
     box.viewLayout.addWidget(current)
     box.viewLayout.addWidget(BodyLabel("目标项目目录（新目录）", box))
     row = QHBoxLayout()
     edit = LineEdit(box)
     edit.setAccessibleName("目标项目目录")
+    edit.textChanged.connect(edit.setToolTip)
     edit.setText(str(Path(root).parent / (Path(root).name + "_迁移")))
     browse = PushButton("浏览…", box)
     row.addWidget(edit, 1)
@@ -235,15 +258,18 @@ def ask_line_properties(parent, line):
     from qfluentwidgets import MessageBoxBase, SubtitleLabel, BodyLabel, CheckBox, ComboBox, DoubleSpinBox
 
     box = MessageBoxBase(parent.window())
-    box.widget.setMinimumWidth(380)
+    box.widget.setMinimumWidth(430)
     box.viewLayout.addWidget(SubtitleLabel("测线属性", box))
     box.viewLayout.addWidget(BodyLabel(f"测线 {line.line_id} · {line.trace_count} 道", box))
     form = QFormLayout()
+    form.setSpacing(10)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     known = CheckBox("已实测", box)
     known.setChecked(line.distance_override != "unknown" and line.length_m > 0)
     mode = ComboBox(box)
     mode.addItems(["测线长度 (m)", "道间距 (m)"])
     value = DoubleSpinBox(box)
+    value.setMinimumWidth(222)
     value.setDecimals(6)
     value.setRange(0.000001, 10000000)
     value.setValue(line.length_m if line.length_m > 0 else 1.0)
@@ -251,6 +277,7 @@ def ask_line_properties(parent, line):
     direction.setChecked(line.view_reversed)
     time_known = CheckBox("补录时间窗", box)
     time_value = DoubleSpinBox(box)
+    time_value.setMinimumWidth(222)
     time_value.setDecimals(6)
     time_value.setRange(0.000001, 10000000)
     prior_window = float(getattr(line, 'time_window_override_ns', 0) or 0)
@@ -263,7 +290,7 @@ def ask_line_properties(parent, line):
     form.addRow("采集时窗（ns）", time_value)
     form.addRow("查看方向", direction)
     box.viewLayout.addLayout(form)
-    note = BodyLabel("补录参数用于原始输入和后续处理；已有成果保留原参数。", box)
+    note = BodyLabel("补录参数用于原始输入和后续处理，已有成果保留原参数。", box)
     note.setWordWrap(True)
     box.viewLayout.addWidget(note)
     box.yesButton.setText("保存")

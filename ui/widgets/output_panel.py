@@ -10,8 +10,7 @@
 交互（VS Code 面板语义，横向化）：
 - 点未激活页签 → 切换并展开内容区；
 - 点已激活页签 → 收起（只留头部栏），再点展开；
-- 面板高度由主窗口竖向 QSplitter 拖拽分配（收展瞬时切换，与切页
-  零动画一致）；
+- 大窗口拖动分隔条调高度，短窗口在常驻栏上方浮出内容；
 - 状态持久化：``output_panel_active_tab`` / ``output_panel_open``。
 
 页签用 SlimSegment（共享瘦版分段控件，见 segment_tabs.py）；文本 tab
@@ -29,7 +28,7 @@
 from collections import deque
 from datetime import datetime
 
-from PyQt6.QtCore import QSize, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QHBoxLayout, QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -42,6 +41,10 @@ from ui import constants, file_dialogs
 from ui.design_tokens import color
 from ui.theme_helpers import log_panel_qss, status_color
 
+from .action_feedback import bind_rebound, dissolve_log
+from .output_surface import OutputSurface
+from .activity_island import ActivityIsland
+from .elided_caption import ElidedCaptionLabel
 from .segment_tabs import SlimSegment
 from .separators import make_h_separator
 
@@ -82,6 +85,7 @@ class OutputPanel(QWidget):
         self._settings = None
         self._current_tab = 'log'
         self._open = True
+        self.surface = None
 
         self._entries = deque(maxlen=5000)   # (level, stamp, text)
         self._auto_scroll = True
@@ -127,16 +131,24 @@ class OutputPanel(QWidget):
         jobs_bar = QWidget(self)
         jobs_layout = QHBoxLayout(jobs_bar)
         jobs_layout.setContentsMargins(0, 0, 0, 0)
-        jobs_layout.addStretch(1)
 
         self._tool_stacked = QStackedWidget(self)
         self._tool_stacked.addWidget(log_bar)
         self._tool_stacked.addWidget(jobs_bar)
+        self._notice = ElidedCaptionLabel(self)
+        self._notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._notice_level = ''
+        self._notice_timer = QTimer(self)
+        self._notice_timer.setSingleShot(True)
+        self._notice_timer.timeout.connect(self.clear_notice)
 
         self._fold_btn = TransparentToolButton(FIF.DOWN, self)
         self._fold_btn.setIconSize(QSize(*constants.TOOL_BTN_ICON))
         self._fold_btn.setToolTip('收起面板')
-        self._fold_btn.clicked.connect(lambda: self._set_open(not self._open))
+        self._fold_btn.clicked.connect(lambda: self._set_open(not self._open, source=self._fold_btn))
+        self.activity = ActivityIsland(self)
+        self.activity.clicked.connect(self.show_jobs)
+        bind_rebound(self._auto_scroll_btn, self._fold_btn)
 
         for button in (self._auto_scroll_btn, clear_btn, export_btn, self._fold_btn):
             button.setFixedSize(*constants.OUTPUT_PANEL_BTN_SIZE)
@@ -150,9 +162,21 @@ class OutputPanel(QWidget):
         header_layout.setSpacing(6)
         header_layout.addWidget(self._tabs)
         header_layout.addSpacing(4)
-        header_layout.addWidget(self._tool_stacked, 1)
+        header_layout.addWidget(self._tool_stacked)
+        header_layout.addWidget(self._notice, 1)
+        header_layout.addWidget(self.activity)
         header_layout.addWidget(self._fold_btn)
 
+        self._build_content(jobs_layout)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(make_h_separator())
+        layout.addWidget(header)
+        layout.addWidget(self._content)
+
+    def _build_content(self, jobs_layout: QHBoxLayout) -> None:
         # ---------------- 内容区：日志 / 任务
         self._log_edit = QTextEdit(self)
         self._log_edit.setReadOnly(True)
@@ -162,8 +186,13 @@ class OutputPanel(QWidget):
 
         from ui.pages.jobs_page import JobsPage
         self.job_controls = JobsPage(self)
+        # Share the header row with the log tools so a short panel still
+        # has room for the first job, its progress and the cancel action.
+        jobs_layout.addWidget(self.job_controls.toolbar)
+        self.activity.clicked.connect(self.job_controls.reveal_active_job)
         self.job_controls.cancel_requested.connect(self.cancel_job_requested)
         self.job_table().rows_changed.connect(self._update_task_summary)
+        self.job_table().progress_reported.connect(self.activity.set_progress)
 
         self._content = QStackedWidget(self)
         self._content.addWidget(self._log_edit)
@@ -175,14 +204,11 @@ class OutputPanel(QWidget):
         # 重算的 clamp 无操作，分配得以保持。
         self._content.setMinimumHeight(0)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(make_h_separator())
-        layout.addWidget(header)
-        layout.addWidget(self._content)
-
     # ============================================================ 对外接口（与旧 LogPanel 对齐）
+    def attach_surface(self, host, splitter) -> OutputSurface:
+        self.surface = OutputSurface(host, splitter, self)
+        return self.surface
+
     def set_settings_manager(self, settings) -> None:
         """注入共享 SettingsManager 并恢复上次页签与开合态（无动画）。"""
         self._settings = settings
@@ -207,6 +233,8 @@ class OutputPanel(QWidget):
         滚动，整个「追加 + 复位/滚底」都包在程序化滚动护栏里——否则 append
         引发的 valueChanged 会被 _on_scroll 误判为用户滚回底部而恢复自动滚动。
         """
+        if not self._entries and (layer := getattr(self._log_edit.viewport(), '_dissolve', None)):
+            layer.hide()
         stamp = datetime.now().strftime('[%H:%M:%S]')
         entry = (_parse_level(msg), stamp, str(msg))
         self._entries.append(entry)
@@ -222,15 +250,43 @@ class OutputPanel(QWidget):
 
     def clear_log(self) -> None:
         """清空存储与视图（"清空"按钮）。"""
+        dissolve_log(self._log_edit)
         self._entries.clear()
         self._log_edit.clear()
 
     def job_table(self):
         return self.job_controls.job_table()
 
+    def show_notice(self, level: str, title: str, content: str, duration: int) -> bool:
+        """Use the permanent output header for short, non-blocking feedback."""
+        self.clear_notice()
+        if (level not in ('info', 'success') or not 0 < duration <= 4000
+                or not self.isVisible()):
+            return False
+        text = '   ·   '.join(part for part in (title, content) if part)
+        if (not text or '\n' in text or '\r' in text
+                or self._notice.fontMetrics().horizontalAdvance(text) + 12 > self._notice.width()):
+            return False
+        self._notice_level = level
+        self._notice.setText(text)
+        self._style_notice(isDarkTheme())
+        self._notice_timer.start(duration)
+        return True
+
+    def _style_notice(self, dark):
+        tone = 'success' if self._notice_level == 'success' else 'text_primary'
+        self._notice.setStyleSheet(f'color: {color(tone, dark)};')
+
+    def clear_notice(self):
+        if self._notice_level:
+            self._notice_timer.stop()
+            self._notice_level = ''
+            self._notice.setText('')
+
     def _update_task_summary(self):
         table = self.job_table()
         active = table.status_count('queued', 'running')
+        self.activity.set_activity(*table.active_job())
         failed = table.status_count('failed')
         parts = ['任务']
         if active:
@@ -242,7 +298,7 @@ class OutputPanel(QWidget):
 
     def show_jobs(self):
         self._activate('jobs')
-        self._set_open(True)
+        self._set_open(True, source=self.activity if self.activity.isVisible() else None)
 
     def toggle_panel(self) -> None:
         """Ctrl+J：收/展切换。"""
@@ -273,6 +329,7 @@ class OutputPanel(QWidget):
     def apply_theme(self, dark: bool) -> None:
         """主题换肤：日志底/字色与级别着色一起跟随（全宽面板下深底大色块过重）。"""
         self._style_log_toggle(dark)
+        self._style_notice(dark)
         self._log_edit.setStyleSheet(log_panel_qss('dark' if dark else 'light'))
         self._refilter()  # 级别文字色随主题重染
         self.job_table().apply_theme(dark)
@@ -336,6 +393,8 @@ class OutputPanel(QWidget):
         self._tabs.setCurrentItem(route_key)
         self._content.setCurrentIndex(index)
         self._tool_stacked.setCurrentIndex(index)
+        if self.surface is not None and self._open:
+            self.surface.sync()
         if remember and self._settings is not None:
             self._settings.set(_SETTINGS_KEY_TAB, route_key)
             self._settings.save()
@@ -343,25 +402,29 @@ class OutputPanel(QWidget):
     def is_open(self) -> bool:
         return self._open
 
-    def _set_open(self, open_: bool, animate: bool = True, *, remember: bool = True) -> None:
-        """展开/收起内容区；头部栏常驻。
-
-        面板高度由主窗口竖向 QSplitter 分配（用户可拖拽），收展本身瞬时
-        切换（与切页零动画一致）；开合态经 ``sig_open_toggled`` 通知主窗口
-        调整 splitter 尺寸。``animate`` 仅保留签名兼容（旧动画已退役）。
-        """
+    def _set_open(self, open_: bool, animate: bool = True, *, remember: bool = True,
+                  source=None) -> None:
+        """Settle geometry once. The visual transition never drives the splitter."""
         open_ = bool(open_)
         if self._open == open_:
             return
+        anchor = None
+        if open_ and animate and self.surface is not None and self.isVisible():
+            anchor = self.surface.anchor(source or self._tabs.currentItem())
         self._open = open_
         if remember and self._settings is not None:
             self._settings.set(_SETTINGS_KEY_OPEN, self._open)
             self._settings.save()
-        self._fold_btn.setIcon(FIF.DOWN.icon() if open_ else FIF.UP.icon())
+        self._fold_btn.setIcon(FIF.DOWN if open_ else FIF.UP)
         self._fold_btn.setToolTip('收起面板' if open_ else '展开面板')
         self._fold_btn.setAccessibleName(self._fold_btn.toolTip())
         self._content.setVisible(open_)
+        self.job_controls.toolbar.setVisible(open_)
         self.sig_open_toggled.emit(open_)
+        if self.surface is not None:
+            self.surface.sync()
+            if anchor is not None:
+                self.surface.expand(anchor)
 
     # ============================================================ 其他
     def _export_log(self) -> None:

@@ -26,7 +26,7 @@ from qfluentwidgets import FluentIcon as FIF
 
 from ui import constants, file_dialogs
 from ui.icons import RESULT_DELETE
-from ui.page_scaffold import make_card, make_form_row, make_hint
+from ui.page_scaffold import make_card, make_form_row, make_hint, style_transparent_scroll
 from ui.pages.project_visuals import (
     LineDetailsPanel, apply_project_theme, configure_ledger_table,
     make_detail_scroll, style_ledger_items,
@@ -36,11 +36,13 @@ from ui.pages.project_data_forms import ProjectDataForms
 from ui.pages.project_delivery import ProjectDeliveryMixin
 from ui.pages.project_line_context import ProjectLineContextMixin
 from ui.pages.project_quality import QualityCenterDialog
+from ui.pages.sensor_sync_form import SENSOR_LABELS
 from ui.theme_helpers import status_color
 from ui.sensor_summary import SensorCompletenessReport
+from ui.widgets.action_feedback import bind_rebound
 from ui.widgets.sensor_details_panel import SensorDetailsPanel
-from ui.widgets import (clear_invalid,
-                        make_separator, mark_invalid, validate_non_empty)
+from ui.widgets.survey_art import SurveyStack
+from ui.widgets import clear_invalid, mark_invalid, validate_non_empty
 from ui.widgets.context_menus import add_action, make_menu, show_menu
 from ui.pages.home_page import HomePage
 from ui.pages.project_identity_ui import ProjectIdentityUi
@@ -56,24 +58,16 @@ except Exception:  # noqa: BLE001 - 后端模块不可用时回退
 
 _SENSOR_FILE_FILTER = '数据文件 (*.csv *.txt *.dat *.json *.gpx);;所有文件 (*)'
 
-# 传感器同步四个文件行：键 → 行标签
-_SENSOR_ROWS = (
-    ('rtk', 'RTK 文件:'),
-    ('imu', 'IMU 文件:'),
-    ('altimeter', '高度计文件:'),
-    ('trace_timestamps', '道时间戳文件:'),
-)
-
 # 项目信息只读字段：标签 → summary 属性名（ProjectSummary 缺失字段显示 '--'）
 _INFO_FIELDS = (
-    ('名称:', 'name'),
-    ('编号:', 'project_no'),
-    ('位置:', 'location'),
-    ('操作员:', 'operator'),
-    ('设备型号:', 'device_model'),
-    ('坐标系:', 'coordinate_system'),
-    ('高程基准:', 'vertical_datum'),
-    ('项目时区:', 'timezone'),
+    ('名称', 'name'),
+    ('编号', 'project_no'),
+    ('位置', 'location'),
+    ('操作员', 'operator'),
+    ('设备型号', 'device_model'),
+    ('坐标系', 'coordinate_system'),
+    ('高程基准', 'vertical_datum'),
+    ('项目时区', 'timezone'),
 )
 
 
@@ -139,6 +133,8 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
         empty = QVBoxLayout(self._empty_project)
         empty.setSpacing(constants.SPACE_3)
         empty.addStretch(1)
+        empty.addWidget(SurveyStack(self._empty_project, kind='profile', large=True),
+                        0, Qt.AlignmentFlag.AlignHCenter)
         empty_label = BodyLabel('暂无测线', self._empty_project)
         empty_label.setObjectName('projectEmptyLabel')
         empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -150,15 +146,19 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
         self._work_stack.addWidget(self._empty_project)
         self._ledger_widget = QWidget(self._work_stack)
         self._ledger_widget.setLayout(self._build_right_column())
+        bind_rebound(self.header_import_btn, self.empty_import_btn, self.quality_btn,
+                     self.process_line_btn, self.sensor_tool_btn, self.preview_artifact_btn)
         self._work_stack.addWidget(self._ledger_widget)
         self._import_dialog = self._tool_dialog('导入测线', self._build_import_card)
-        self._import_dialog.resize(620, 415)
+        self._build_import_actions(self._import_dialog)
+        self._import_dialog.resize(620, 450)
         self._pending_import_dielectric = None
         self._import_dialog.finished.connect(self._apply_pending_import_dielectric)
         self._sync_dialog = self._tool_dialog('传感器同步', self._build_sync_card)
         self._sync_dialog.setMinimumWidth(560)
         self._sync_dialog.resize(640, 375)
         self._info_dialog = self._tool_dialog('项目设置', self._build_info_card)
+        self._info_dialog.resize(620, 390)
         self._quality_dialog = QualityCenterDialog(self)
         self._quality_dialog.check_project_requested.connect(
             lambda: self.quality_check_requested.emit(''))
@@ -208,9 +208,10 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
         dialog.setModal(False)
         layout = QVBoxLayout(dialog)
         scroll = QScrollArea(dialog)
-        scroll.setWidgetResizable(True)
+        style_transparent_scroll(scroll)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(builder(scroll))
+        scroll.widget().setAutoFillBackground(False)
         layout.addWidget(scroll)
         dialog.resize(700, 600)
         return dialog
@@ -264,12 +265,15 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
         self._info_values = {}
         for label_text, attr in _INFO_FIELDS:
             value = BodyLabel('--', card)
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
+            value.setMinimumHeight(26)
             value.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse)
             layout.addLayout(make_form_row(label_text, value, parent=card,
                                            trailing_stretch=False))
             self._info_values[attr] = value
-        layout.addWidget(make_separator())
+        layout.addStretch(1)
         btn_row = QHBoxLayout()
         self.close_btn = PushButton('关闭项目', card)
         self.close_btn.clicked.connect(self.close_project_requested)
@@ -590,6 +594,7 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
         self._preflight_label.setText(str(text or ''))
         self._preflight_label.setVisible(bool(text))
         self._preflight_label.set_hint_key('success' if ok else 'error')
+        self._reveal_preflight()
 
     def finish_import(self, submitted_source: str, failed_sources=()) -> None:
         if self.file_edit.text() != submitted_source:
@@ -772,7 +777,7 @@ class ProjectPage(ProjectLineContextMixin, ProjectDeliveryMixin, ProjectDataForm
 
     def _browse_sensor_file(self, key: str) -> None:
         path, _selected = file_dialogs.getOpenFileName(
-            self, '选择%s' % dict(_SENSOR_ROWS)[key].rstrip(':'), '',
+            self, '选择' + SENSOR_LABELS[key], '',
             _SENSOR_FILE_FILTER)
         if path:
             self._sensor_edits[key].setText(path)

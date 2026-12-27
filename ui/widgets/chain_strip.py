@@ -30,6 +30,7 @@ from qfluentwidgets import (CaptionLabel, FluentIcon as FIF,
                             PrimaryPushButton, PushButton, RoundMenu, ToolButton)
 
 from ui import constants, motion
+from ui.widgets.action_feedback import bind_rebound, flash_border
 from ui.widgets.context_menus import add_action, make_menu, show_menu
 from ui.widgets.object_context_menu import ObjectMenuBinding, object_action
 
@@ -356,11 +357,10 @@ class ChainStrip(QWidget):
         self._empty_add.clicked.connect(self.sig_add_requested)
         self._add_btn.hide()
         self._list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        # 溢出胶囊（2026-10-09 深查 P1）：浮在列表右缘，放不下的 chip 折叠
-        # 成 +N，点击弹全部步骤菜单。做成视口浮层而非行内控件——不挤占
-        # 本就紧张的 chip 空间（行内加控件会反过来缩小视口，测量振荡）
-        self._overflow_btn = QPushButton(self._list.viewport())
+        # Reserve the right margin only when the complete list would overflow.
+        self._overflow_btn = QPushButton(self._list)
         self._overflow_btn.setObjectName('overflow_chip')
+        self._overflow_btn.setAccessibleName('查看全部处理步骤')
         self._overflow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._overflow_btn.setVisible(False)
         self._overflow_btn.clicked.connect(self._on_overflow_menu)
@@ -373,6 +373,7 @@ class ChainStrip(QWidget):
         row.addWidget(self._list, 1)
         row.addWidget(self._dirty_label)
         row.addWidget(self._add_btn)
+        bind_rebound(self._add_btn, self._empty_add)
         row.addWidget(self._run_btn)
         self._init_pill()
 
@@ -467,29 +468,30 @@ class ChainStrip(QWidget):
         if rect is None or not rect.isValid():
             self._pill.hide()
             return
-        if self._pill.isHidden() or not motion.animations_enabled() or not self.isVisible():
+        if self._pill.isHidden() or not motion.selection_animations_enabled() or not self.isVisible():
             self._pill.setGeometry(rect)
             self._pill.show()
             self._pill.lower()
             return
+        self._pill_anim.setDuration(95 if motion.is_lightweight() else 180)
         self._pill_anim.setStartValue(self._pill.geometry())
         self._pill_anim.setEndValue(rect)
         self._pill_anim.start()
 
     # ------------------------------------------------ 运行钮：取消就近翻转
     def _style_overflow_btn(self) -> None:
-        """+N 胶囊样式：左缘渐隐过渡——底下被遮的 chip 文字渐隐入胶囊，
-        不再硬切（半遮字像故障）；色值走令牌，apply_theme 重刷。"""
-        from ui.design_tokens import color
-        bg = color('bg_subtle', self._dark)
+        """Keep the overflow count distinct from the step parameters."""
+        from ui.design_tokens import color, rgba
         self._overflow_btn.setStyleSheet(
             'QPushButton#overflow_chip{'
             'background:qlineargradient(x1:0,y1:0,x2:1,y2:0,'
-            f'stop:0 rgba(0,0,0,0), stop:0.35 {bg}, stop:1 {bg});'
-            f'color:{color("text_secondary", self._dark)};'
-            f'border:1px solid {color("border_default", self._dark)};'
-            'border-radius:13px;padding:3px 10px;}'
-            'QPushButton#overflow_chip:hover{'
+            f'stop:0 {rgba("primary", .02, self._dark)},'
+            f'stop:0.5 {rgba("primary", .10, self._dark)},'
+            f'stop:1 {rgba("primary", .13, self._dark)});'
+            f'color:{color("text_primary", self._dark)};'
+            f'border:1px solid {rgba("primary", .25, self._dark)};'
+            'border-radius:12px;padding:3px 8px;min-height:18px;}'
+            'QPushButton#overflow_chip:hover,QPushButton#overflow_chip:focus{'
             f'border:1px solid {color("border_focus", self._dark)};}}')
 
     def set_running(self, running: bool) -> None:
@@ -571,7 +573,10 @@ class ChainStrip(QWidget):
                 item.setSizeHint(chip.sizeHint())
             self._overlay_timer.start(0)
             return
+        grew = len(display) > self._list.count()
         self._rebuild()
+        if grew:
+            flash_border(self)
 
     def _rebuild(self) -> None:
         prev = self._list.currentRow()
@@ -684,27 +689,41 @@ class ChainStrip(QWidget):
         被裁即不可达）——半可见的 chip 也计入，其 ✕/圆点可能已在视口外。
         """
         lst = self._list
-        self._move_pill(lst.currentRow())
         vp = lst.viewport()
         n = lst.count()
         self._empty_add.setVisible(n == 0)
         self._add_btn.setVisible(n > 0)
         self._list.setFocusPolicy(Qt.FocusPolicy.StrongFocus if n else Qt.FocusPolicy.NoFocus)
+        # Compare against the full frame, independent of the previous margin.
+        # This also works when keyboard navigation has scrolled to a later step.
+        extent = 0
+        if n:
+            extent = (lst.visualItemRect(lst.item(n - 1)).right() + 1
+                      - lst.visualItemRect(lst.item(0)).left() + 2 * lst.spacing())
+        available = lst.width() - 2 * lst.frameWidth()
+        reserve = 0
+        if extent > available and n:
+            reserve = self._overflow_btn.fontMetrics().horizontalAdvance(f'+{n}') + 26
+        if lst.viewportMargins().right() != reserve:
+            lst.setViewportMargins(0, 0, reserve, 0)
+            if lst.currentItem() is not None:
+                lst.scrollToItem(lst.currentItem())
+        self._move_pill(lst.currentRow())
         hidden = 0
-        if n and vp.width() > 0:
+        if reserve:
             for i in range(n):
                 rect = lst.visualItemRect(lst.item(i))
-                if rect.right() > vp.width() - 1 or rect.left() < 0:
+                if rect.right() >= vp.width() or rect.left() < 0:
                     hidden += 1
         self._overflow_btn.setVisible(hidden > 0)
         if hidden:
             self._overflow_btn.setText(f'+{hidden}')
             self._overflow_btn.setToolTip(
                 f'共 {n} 个步骤，还有 {hidden} 个未显示')
-            self._overflow_btn.adjustSize()
+            self._overflow_btn.setFixedSize(reserve - 6, 26)
             self._overflow_btn.move(
-                max(0, vp.width() - self._overflow_btn.width() - 2),
-                max(0, (vp.height() - self._overflow_btn.height()) // 2))
+                max(0, lst.width() - self._overflow_btn.width() - 2),
+                max(0, (lst.height() - self._overflow_btn.height()) // 2))
             self._overflow_btn.raise_()
 
     def resizeEvent(self, event) -> None:

@@ -1,6 +1,6 @@
 """Recent project rows with real keyboard-accessible pin controls."""
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QStyledItemDelegate, QVBoxLayout, QWidget
 from qfluentwidgets import TransparentToolButton, isDarkTheme
 from qfluentwidgets import FluentIcon as FIF
 
@@ -9,16 +9,24 @@ from ui.design_tokens import color, radius
 from ui.widgets.elided_caption import ElidedCaptionLabel
 
 
+class RecentRowDelegate(QStyledItemDelegate):
+    """Keep DisplayRole for search/accessibility. The row widget paints the text."""
+
+    def paint(self, painter, option, index):
+        # A second native label would show through the translucent selection.
+        return
+
+
 class RecentProjectRow(QWidget):
     selected = pyqtSignal(str)
     activated = pyqtSignal(str)
     pin_requested = pyqtSignal(str)
 
-    def __init__(self, path: str, name: str, pinned: bool, parent=None):
+    def __init__(self, path: str, name: str, pinned: bool, parent=None, *, dark=None):
         super().__init__(parent)
         self.path = path
         self._selected = False
-        self._dark = isDarkTheme()
+        self._dark = isDarkTheme() if dark is None else dark
         self.setObjectName('recentProjectRow')
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumWidth(0)
@@ -27,7 +35,7 @@ class RecentProjectRow(QWidget):
         row.setSpacing(12)
         self.badge = QLabel((name[:1] or 'P').upper(), self)
         self.badge.setObjectName('recentBadge')
-        self.badge.setFixedSize(38, 38)
+        self.badge.setFixedSize(40, 40)
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self.badge)
         text = QVBoxLayout()
@@ -95,13 +103,15 @@ class RecentProjectRow(QWidget):
             font.setPixelSize(size)
             font.setBold(bold)
             label.setFont(font)
-        bg = rgba('primary', 0.14 if dark else 0.09, dark) if self._selected else color('surface_card', dark)
-        border = rgba('primary', 0.55 if dark else 0.45, dark) if self._selected else color('border_default', dark)
+        bg = rgba('primary', 0.12 if dark else 0.07, dark) if self._selected else color('surface_card', dark)
+        border = rgba('primary', 0.68 if dark else 0.54, dark) if self._selected else color('border_default', dark)
         badge_bg = rgba('primary', 0.22 if dark else 0.12, dark) if self._selected else color('bg_muted', dark)
-        badge_fg = color('primary', dark) if self._selected else color('text_secondary', dark)
+        badge_fg = color('text_accent' if self._selected else 'text_secondary', dark)
         self.setStyleSheet(
             f'QWidget#recentProjectRow {{ background: {bg}; border: 1px solid {border};'
-            f' border-radius: {radius("lg")}px; }}'
+            f' border-radius: {radius("xl")}px; }}'
+            f'QWidget#recentProjectRow:hover {{ border-color: {color("primary", dark)}; }}'
+            f'#recentProjectRow TransparentToolButton:checked {{ background: {rgba("primary", .16, dark)}; }}'
             f'QLabel {{ background: transparent; border: none; }}'
             f'#recentBadge {{ background: {badge_bg};'
             f' color: {badge_fg}; border-radius: {radius("lg")}px; font-size: {constants.FONT_SIZE_SECTION}pt; font-weight: 700; }}'

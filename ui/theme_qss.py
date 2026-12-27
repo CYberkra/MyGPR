@@ -42,7 +42,7 @@ QLabel[uiRole="mono-value"] {{
 QLabel[uiRole="mono-pill"] {{
     font-family: {mono};
     font-size: {constants.FONT_SIZE_SECONDARY}pt;
-    color: {t['primary']};
+    color: {t['text_accent']};
     background: {accent_soft};
     border-radius: {r_sm}px;
     padding: 3px 6px;

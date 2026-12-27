@@ -63,6 +63,84 @@ def test_native_view_created_after_switch_uses_the_current_palette(qapp):
     theme_helpers.apply_theme(constants.THEME_LIGHT)
 
 
+def test_hidden_table_refreshes_once_with_the_last_requested_palette(qapp, monkeypatch):
+    theme_helpers.apply_theme(constants.THEME_LIGHT)
+    table = QTableWidget(2, 2)
+    table.show()
+    qapp.processEvents()
+    table.hide()
+    seen = []
+    original = theme_helpers._refresh_native_view
+
+    def observe(widget, palette):
+        if widget is table:
+            seen.append(palette.color(QPalette.ColorRole.Base).name())
+        original(widget, palette)
+
+    monkeypatch.setattr(theme_helpers, '_refresh_native_view', observe)
+    try:
+        for theme in (constants.THEME_DARK, constants.THEME_LIGHT, constants.THEME_DARK):
+            theme_helpers.apply_theme(theme)
+        assert not seen
+        table.show()
+        qapp.processEvents()
+        assert seen == [theme_helpers.control_palette(True)['table_base']]
+        assert table.viewport().palette().color(QPalette.ColorRole.Base).name() == seen[0]
+    finally:
+        table.close()
+        table.deleteLater()
+        theme_helpers.apply_theme(constants.THEME_LIGHT)
+
+
+@pytest.mark.parametrize('enabled', (True, False))
+def test_fluent_iteration_restores_gc_policy_on_failure(qapp, monkeypatch, enabled):
+    import gc
+
+    def failed(*args, **kwargs):
+        assert not gc.isenabled()
+        raise RuntimeError('test style failure')
+
+    original = gc.isenabled()
+    theme_helpers.apply_theme(constants.THEME_LIGHT)
+    monkeypatch.setattr(theme_helpers, 'setTheme', failed)
+    try:
+        (gc.enable if enabled else gc.disable)()
+        with pytest.raises(RuntimeError, match='test style failure'):
+            theme_helpers.apply_theme(constants.THEME_DARK)
+        assert gc.isenabled() == enabled
+    finally:
+        (gc.enable if original else gc.disable)()
+
+
+def test_hidden_settings_form_and_common_paper_follow_current_theme(qapp):
+    from ui.pages.settings_page import SettingsPage
+
+    theme_helpers.apply_theme(constants.THEME_LIGHT)
+    page = SettingsPage()
+    page.resize(1040, 680)
+    page.show()
+    page.select_category('appearance')
+    qapp.processEvents()
+    previous = page._panels['bscan'].widget().styleSheet()
+    try:
+        theme_helpers.apply_theme(constants.THEME_DARK)
+        page.apply_theme(True)
+        page.report_save('effects', True)
+        qapp.processEvents()
+        frame = page.grab().toImage()
+        for part in (page._header, page._status):
+            sample = part.mapTo(page, part.rect().center())
+            assert (frame.pixelColor(sample * frame.devicePixelRatio()).name()
+                    == theme_helpers.control_palette(True)['surface'])
+        assert page._panels['bscan'].widget().styleSheet() == previous
+        page.select_category('bscan')
+        assert page._panels['bscan'].widget().styleSheet() == page._panels['appearance'].widget().styleSheet()
+    finally:
+        page.close()
+        page.deleteLater()
+        theme_helpers.apply_theme(constants.THEME_LIGHT)
+
+
 def test_table_corner_header_changes_theme_with_the_other_headers(qapp):
     from PyQt6.QtWidgets import QAbstractButton
 

@@ -27,18 +27,21 @@ class JobsPage(QWidget):
         root.setContentsMargins(8, 2, 8, 4)
         root.setSpacing(4)
 
-        button_row = QHBoxLayout()
+        self.toolbar = QWidget(self)
+        button_row = QHBoxLayout(self.toolbar)
+        button_row.setContentsMargins(0, 0, 0, 0)
         button_row.setSpacing(constants.CARD_SPACING)
-        self._filter = ComboBox(self)
+        self._filter = ComboBox(self.toolbar)
+        self._filter.setAccessibleName('按任务状态筛选')
         self._filter.addItem('进行中与失败', userData=('queued', 'running', 'failed'))
         self._filter.addItem('全部任务', userData=None)
         self._filter.addItem('已结束', userData=('completed', 'cancelled', 'failed'))
         button_row.addWidget(self._filter)
         button_row.addStretch(1)
-        self._prune_btn = PushButton('清理已结束记录', self)
+        self._prune_btn = PushButton('清理已结束记录', self.toolbar)
         self._prune_btn.setToolTip('从列表清除已结束任务记录')
         button_row.addWidget(self._prune_btn)
-        root.addLayout(button_row)
+        root.addWidget(self.toolbar)
         self._job_table = JobTable(self)
         root.addWidget(self._job_table, 1)
 
@@ -58,6 +61,12 @@ class JobsPage(QWidget):
     def job_table(self) -> JobTable:
         """JobTable 访问器：主窗口经其 upsert/update_progress/set_status。"""
         return self._job_table
+
+    def reveal_active_job(self):
+        statuses = self._filter.currentData()
+        if statuses is not None and 'running' not in statuses:
+            self._filter.setCurrentIndex(0)
+        self._job_table.reveal_active_job()
 
     def _update_filter(self):
         self._job_table.set_visible_statuses(self._filter.currentData())

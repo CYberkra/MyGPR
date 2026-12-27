@@ -10,14 +10,15 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
-    ComboBox,
     FluentIcon,
+    IconWidget,
     PlainTextEdit,
     PrimaryPushButton,
     PushButton,
@@ -29,6 +30,12 @@ from qfluentwidgets import (
 from ui import constants
 from ui.design_tokens import color, radius, rgba
 from ui.desktop_backend_facade import kimi_code_subscription_status
+from ui.page_scaffold import style_transparent_scroll
+from ui.qt_defer import defer_call
+from ui.widgets.action_feedback import bind_rebound, flash_border
+from ui.widgets.elided_caption import ElidedCaptionLabel
+from ui.widgets.elided_combo import ElidedComboBox
+from ui.widgets.survey_art import PlanTrace
 
 
 class _StepCard(QFrame):
@@ -46,20 +53,25 @@ class _StepCard(QFrame):
         self.reason = reason
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(6)
 
         head_row = QHBoxLayout()
         head_row.setContentsMargins(0, 0, 0, 0)
         head_row.setSpacing(6)
-        head = StrongBodyLabel(f"{index:02d} · {method_id}", self)
+        head = ElidedCaptionLabel(self)
         head.setObjectName("agentStepTitle")
-        head.setTextFormat(Qt.TextFormat.PlainText)
-        head.setToolTip(method_id)
+        head.setText(f"{index:02d} · {method_id}")
+        head.setAccessibleName(head.toolTip())
+        title_font = head.font()
+        title_font.setPointSize(constants.FONT_SIZE_BODY)
+        title_font.setBold(True)
+        head.setFont(title_font)
         head_row.addWidget(head, 1)
         self._apply_button = PushButton("加入", self)
         self._apply_button.setObjectName("agentStepApplyBtn")
-        self._apply_button.setFixedHeight(22)
+        self._apply_button.setMinimumHeight(30)
+        bind_rebound(self._apply_button)
         self._apply_button.setToolTip("将该步骤加入当前处理链")
         self._apply_reset_timer = QTimer(self)
         self._apply_reset_timer.setSingleShot(True)
@@ -72,6 +84,8 @@ class _StepCard(QFrame):
         params.setObjectName("agentStepParams")
         params.setTextFormat(Qt.TextFormat.PlainText)
         params.setWordWrap(True)
+        params.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        params.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         mono = QFont()
         mono.setFamilies(list(constants.FONT_MONO_STACK))
         mono.setPointSize(constants.FONT_SIZE_SECONDARY)
@@ -84,6 +98,7 @@ class _StepCard(QFrame):
             desc.setObjectName("agentStepReason")
             desc.setTextFormat(Qt.TextFormat.PlainText)
             desc.setWordWrap(True)
+            desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             layout.addWidget(desc)
 
         self.apply_theme(dark)
@@ -104,9 +119,9 @@ class _StepCard(QFrame):
         self.setStyleSheet(
             f"QFrame#agentStepCard {{ background: {color('surface_card', dark)};"
             f" border: 1px solid {color('border_default', dark)};"
-            f" border-radius: {radius('md')}px; }}"
+            f" border-radius: {radius('lg')}px; }}"
             f"QLabel#agentStepTitle {{ color: {color('text_primary', dark)}; background: transparent; }}"
-            f"QLabel#agentStepParams {{ color: {color('primary', dark)};"
+            f"QLabel#agentStepParams {{ color: {color('text_accent', dark)};"
             f" background: {rgba('primary', 0.10 if dark else 0.07, dark)};"
             f" border-radius: {radius('sm')}px; padding: 3px 6px; }}"
             f"QLabel#agentStepReason {{ color: {color('text_secondary', dark)}; background: transparent; }}"
@@ -116,6 +131,7 @@ class _StepCard(QFrame):
 class AgentPage(QWidget):
     """Copilot drawer widget: select context, enter goal, inspect validated Kimi plan."""
 
+    _theme_refresh_children = True
     open_settings_requested = pyqtSignal()
     analysis_requested = pyqtSignal(str, str, str, str)
     cancel_requested = pyqtSignal()
@@ -124,7 +140,7 @@ class AgentPage(QWidget):
     apply_step_requested = pyqtSignal(str, str, dict)
     apply_all_requested = pyqtSignal(str, list)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, defer_status=False):
         super().__init__(parent)
         self.setObjectName("agentCopilotDrawer")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -138,31 +154,43 @@ class AgentPage(QWidget):
         self._pending_apply: _StepCard | bool | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(14, 10, 14, 12)
+        root.setSpacing(10)
         root.addLayout(self._build_header())
-        root.addLayout(self._build_context_strip())
-        root.addLayout(self._build_composer())
+        self._query = QWidget(self)
+        query_layout = QVBoxLayout(self._query)
+        query_layout.setContentsMargins(0, 0, 0, 0)
+        query_layout.setSpacing(10)
+        query_layout.addLayout(self._build_context_strip())
+        query_layout.addLayout(self._build_composer())
+        root.addWidget(self._query)
 
         self._result_scroll = QScrollArea(self)
         self._result_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._result_scroll.setWidgetResizable(True)
-        self._result_scroll.viewport().setAutoFillBackground(False)
+        self._result_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        style_transparent_scroll(self._result_scroll)
         results = self._build_result_feed(self._result_scroll)
-        results.setAutoFillBackground(False)
         self._result_scroll.setWidget(results)
+        results.setAutoFillBackground(False)
+        self._result_scroll.viewport().setAutoFillBackground(False)
         root.addWidget(self._result_scroll, 1)
 
         self._connect_local_signals()
-        self.refresh_status()
-        self.apply_theme(self._dark)
-        self._sync_enabled()
+        if defer_status:
+            # showEvent refreshes the local subscription before any action.
+            self.apply_theme(self._dark)
+            self._sync_enabled()
+        else:
+            self.refresh_status()
 
     # ============================================================ UI Build
     def _build_header(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(6)
-        title = StrongBodyLabel("✦ Agent", self)
+        row.setSpacing(8)
+        icon = IconWidget(FluentIcon.ROBOT, self)
+        icon.setFixedSize(18, 18)
+        row.addWidget(icon)
+        title = StrongBodyLabel("Agent", self)
         title.setObjectName("agentWorkspaceTitle")
         row.addWidget(title)
 
@@ -189,25 +217,26 @@ class AgentPage(QWidget):
 
     def _build_context_strip(self) -> QVBoxLayout:
         box = QVBoxLayout()
-        box.setSpacing(4)
+        box.setSpacing(6)
 
         row_top = QHBoxLayout()
         row_top.setSpacing(6)
-        self._project_combo = ComboBox(self)
+        self._project_combo = ElidedComboBox(self)
         self._project_combo.setObjectName("agentProjectSelector")
         self._project_combo.setPlaceholderText("未打开项目")
         self._project_combo.setAccessibleName("项目")
         row_top.addWidget(self._project_combo, 1)
 
-        self._line_combo = ComboBox(self)
+        self._line_combo = ElidedComboBox(self)
         self._line_combo.setObjectName("agentLineSelector")
         self._line_combo.setPlaceholderText("暂无测线")
         self._line_combo.setAccessibleName("测线")
         row_top.addWidget(self._line_combo, 1)
         box.addLayout(row_top)
 
-        self._input_combo = ComboBox(self)
+        self._input_combo = ElidedComboBox(self)
         self._input_combo.setObjectName("agentInputSelector")
+        self._input_combo.setPlaceholderText("选择数据来源")
         self._input_combo.setAccessibleName("输入")
         box.addWidget(self._input_combo)
         return box
@@ -218,10 +247,11 @@ class AgentPage(QWidget):
 
         self._requirement = PlainTextEdit(self)
         self._requirement.setObjectName("agentRequirementEditor")
+        self._requirement.setAccessibleName("处理目标，Ctrl+Enter 分析")
         self._requirement.setPlaceholderText(
             "描述处理目标，例如：抑制背景和随机噪声，保留局部反射（Ctrl+Enter 分析）")
         self._requirement.setMinimumHeight(76)
-        self._requirement.setMaximumHeight(112)
+        self._requirement.setMaximumHeight(102)
         box.addWidget(self._requirement)
 
         actions = QHBoxLayout()
@@ -242,6 +272,7 @@ class AgentPage(QWidget):
 
         self._state = CaptionLabel("请先打开项目并选择测线。", self)
         self._state.setObjectName("agentWorkflowStatus")
+        self._state.setTextFormat(Qt.TextFormat.PlainText)
         self._state.setWordWrap(True)
         box.addWidget(self._state)
 
@@ -253,13 +284,17 @@ class AgentPage(QWidget):
         panel = QWidget(parent)
         panel.setObjectName("agentResultFeed")
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 4, 2, 4)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 4, 4, 4)
+        layout.setSpacing(10)
+
+        self._empty_trace = PlanTrace(panel)
+        layout.addWidget(self._empty_trace, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self._plan_summary = BodyLabel("尚未生成方案。", panel)
         self._plan_summary.setObjectName("agentPlanSummary")
         self._plan_summary.setTextFormat(Qt.TextFormat.PlainText)
         self._plan_summary.setWordWrap(True)
+        self._plan_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self._plan_summary)
 
         self._metrics_title = StrongBodyLabel("数据发现", panel)
@@ -279,7 +314,7 @@ class AgentPage(QWidget):
         steps_header.addWidget(self._steps_title, 1)
         self._apply_all_btn = PushButton("全部加入处理链", panel)
         self._apply_all_btn.setObjectName("agentApplyAllBtn")
-        self._apply_all_btn.setFixedHeight(24)
+        self._apply_all_btn.setMinimumHeight(30)
         self._apply_all_btn.setToolTip("将全部建议步骤按顺序加入当前处理链")
         self._apply_all_reset_timer = QTimer(self)
         self._apply_all_reset_timer.setSingleShot(True)
@@ -312,6 +347,10 @@ class AgentPage(QWidget):
 
     def _sync_result_visibility(self) -> None:
         has_plan = self._plan is not None
+        self._empty_trace.setVisible(not has_plan)
+        self._plan_summary.setAlignment(Qt.AlignmentFlag.AlignLeft if has_plan else Qt.AlignmentFlag.AlignCenter)
+        token = 'text_primary' if has_plan else 'text_muted'
+        self._plan_summary.setTextColor(color(token, False), color(token, True))
         for field in self._result_fields:
             field.setVisible(has_plan)
         self._apply_all_btn.setVisible(has_plan and bool(getattr(self._plan, "steps", ())))
@@ -324,6 +363,7 @@ class AgentPage(QWidget):
         self._input_combo.currentIndexChanged.connect(self._input_changed)
         self._requirement.textChanged.connect(self._requirement_changed)
         self._analyze_button.clicked.connect(self._request_analysis)
+        bind_rebound(self._analyze_button, self._settings_button, self._apply_all_btn)
         self._cancel_button.clicked.connect(self.cancel_requested)
         self._apply_all_btn.clicked.connect(self._emit_apply_all)
 
@@ -331,14 +371,16 @@ class AgentPage(QWidget):
     def set_close_button_visible(self, visible: bool) -> None:
         self._close_button.setVisible(bool(visible))
 
-    def apply_theme(self, dark: bool) -> None:
+    def apply_theme(self, dark: bool, *, refresh_views=True) -> None:
         self._dark = bool(dark)
+        tone = 'success' if self._connected else 'text_muted'
         self.setStyleSheet(
             f"QWidget#agentCopilotDrawer {{ background: {color('bg_surface', dark)};"
             f" border-left: 1px solid {color('border_default', dark)}; }}"
             f"QLabel#agentWorkspaceTitle {{ color: {color('text_primary', dark)};"
             f" font-size: {constants.FONT_SIZE_BODY}pt; font-weight: 700; }}"
-            f"QLabel#agentKimiConnectionStatus {{ color: {color('success' if self._connected else 'text_muted', dark)}; }}"
+            f"QLabel#agentKimiConnectionStatus {{ color: {color(tone, dark)};"
+            f" background: {rgba(tone, .10, dark)}; border-radius: 10px; padding: 2px 8px; }}"
             f"QLabel#agentPrivacyHint {{ color: {color('text_muted', dark)}; }}"
             f"QLabel#agentWorkflowStatus {{ color: {color('text_secondary', dark)}; }}"
             f"QFrame#agentMetricsBox {{ background: {color('bg_subtle', dark)};"
@@ -348,19 +390,20 @@ class AgentPage(QWidget):
             f" border: 1px solid {rgba('warning', 0.35, dark)};"
             f" border-radius: {radius('md')}px; color: {color('text_primary', dark)}; }}"
         )
-        for card in self._step_cards:
-            card.apply_theme(self._dark)
+        if refresh_views:
+            for card in self._step_cards:
+                card.apply_theme(self._dark)
 
     def refresh_status(self) -> None:
         status = kimi_code_subscription_status()
         if status.executable is None:
-            text = "● 未安装"
+            text = "未安装"
         elif status.configuration_error:
-            text = "● 配置异常"
+            text = "配置异常"
         elif status.oauth_configured:
-            text = "● 已登录"
+            text = "已登录"
         else:
-            text = "● 未连接"
+            text = "未连接"
         self._connection.setText(text)
         self._connection.setToolTip(
             "本地登录状态不代表凭据仍然有效；请求时会验证订阅与网络。"
@@ -482,10 +525,13 @@ class AgentPage(QWidget):
             self._reset_apply_all_feedback()
 
     def set_busy(self, busy: bool) -> None:
+        started = busy and not self._busy
         self._busy = bool(busy)
         if busy:
             self._plan_stale = True
         self._sync_enabled()
+        if started:
+            flash_border(self._requirement)
         if not busy:
             return
         self._state.setText(
@@ -518,9 +564,21 @@ class AgentPage(QWidget):
             [*plan.data_summary.values.get("local_warnings", ()), *plan.warnings])
         self._warnings.setPlainText("\n".join(f"• {item}" for item in warnings) or "无额外警告。")
         self._sync_enabled()
+        self._warnings_title.setVisible(bool(warnings))
+        self._warnings.setVisible(bool(warnings))
+        flash_border(self._metrics_box)
         self._state.setText(
             "方案已生成并通过本地校验；尚未执行。" if plan.steps else
             "未形成处理步骤；请查看警告后补充处理目标。")
+        if self._query.parentWidget() is not self:
+            defer_call(self, self._reveal_plan)
+
+    def _reveal_plan(self):
+        if self._plan and self._query.parentWidget() is not self:
+            # Show the completion status and the first result, even if only
+            # the first line of the summary happened to be in view.
+            top = self._query.geometry().bottom() - self._state.height() - 8
+            self._result_scroll.verticalScrollBar().setValue(max(0, top))
 
     def applicable_plan(self):
         """Only the current, validated proposal is allowed to edit a draft."""
@@ -627,17 +685,44 @@ class AgentPage(QWidget):
         mono = QFont()
         mono.setFamilies(list(constants.FONT_MONO_STACK))
         mono.setPointSize(constants.FONT_SIZE_SECONDARY)
+        fields = []
+        widths = [0, 0, 0, 0]
         for index, (label_text, val_text) in enumerate(metrics):
-            row, col_pair = divmod(index, 2)
-            base_col = col_pair * 2
             lbl = CaptionLabel(label_text, self._metrics_box)
             lbl.setToolTip(label_text)
             val = CaptionLabel(val_text, self._metrics_box)
             val.setFont(mono)
             val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             val.setToolTip(val_text)
+            fields.append((lbl, val))
+            for column, field in enumerate((lbl, val), start=2 * (index % 2)):
+                widths[column] = max(widths[column], field.sizeHint().width())
+        # Keep complete quantities, including units, when long dimensions
+        # or a wider system font won't fit side by side in the 360px drawer.
+        needed = (sum(widths) + 3 * self._metrics_grid.horizontalSpacing()
+                  + self._metrics_grid.contentsMargins().left()
+                  + self._metrics_grid.contentsMargins().right())
+        pairs = 2 if needed <= 310 else 1
+        for index, (lbl, val) in enumerate(fields):
+            row, col_pair = divmod(index, pairs)
+            base_col = col_pair * 2
             self._metrics_grid.addWidget(lbl, row, base_col)
             self._metrics_grid.addWidget(val, row, base_col + 1)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # On a short desktop share the scroll area between the query and
+        # results. Keep the connection and close buttons pinned in both modes.
+        compact = event.size().height() < 440
+        destination = self._result_scroll.widget() if compact else self
+        if self._query.parentWidget() is destination:
+            return
+        focus = self.focusWidget()
+        self._query.parentWidget().layout().removeWidget(self._query)
+        destination.layout().insertWidget(0 if compact else 1, self._query)
+        self._query.show()
+        if focus is not None and self._query.isAncestorOf(focus):
+            focus.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

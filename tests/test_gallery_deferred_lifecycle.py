@@ -21,7 +21,7 @@ def test_gallery_timers_remain_safe_during_gc_before_deferred_deletion(tmp_path)
         from PyQt6.QtCore import QCoreApplication, QEvent
         from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QApplication
-        from ui import constants
+        from ui import constants, motion
         from ui.theme_helpers import apply_theme
         from ui.widgets.bscan_gallery import BScanGallery
 
@@ -29,6 +29,8 @@ def test_gallery_timers_remain_safe_during_gc_before_deferred_deletion(tmp_path)
         sys.excepthook = lambda kind, error, tb: errors.append(str(error))
         app = QApplication([])
         app.setStyle('Fusion')
+        motion.set_effects_mode(constants.EFFECTS_FULL)
+        motion.animations_enabled = lambda: True
         apply_theme(constants.THEME_LIGHT)
         bundle = SimpleNamespace(
             matrix=np.ones((8, 6), np.float32), vmin=0., vmax=1., title='source',

@@ -45,3 +45,21 @@ def test_warmup_without_pending_backend_starts_immediately(monkeypatch, ready):
     state._schedule_warmup = lambda *args: module.MyGPRMainWindow._schedule_warmup(state)
     module.MyGPRMainWindow._start_warmup(state)
     assert len(queued) == 1
+
+
+def test_heavy_widget_construction_yields_to_visible_splash(qapp):
+    from ui.widgets.survey_art import SurveySplash
+    from PyQt6.QtGui import QIcon
+    from PyQt6.QtWidgets import QWidget
+    host = QWidget()
+    splash = SurveySplash(QIcon(), host)
+    host.show()
+    next_page = Mock()
+    state = SimpleNamespace(splashScreen=splash, _pages_warmed=False,
+                            _deferred_specs=[('page',)], _warmup_next_page=next_page)
+    module.MyGPRMainWindow._warmup_next_page(state)
+    assert state._deferred_specs == [('page',)]
+    splash.close()
+    qapp.processEvents()
+    next_page.assert_called_once_with()
+    host.deleteLater()
