@@ -34,9 +34,8 @@ def style_plot_item(plot_item: pg.PlotItem, dark: bool, *,
                     colorbar_axis=None, grid: bool = False) -> str:
     """统一轴主题循环：pen/textPen/轴标签/标题同步深浅色，返回前景色名。
 
-    前景色来自语义调色板，与画布背景统一。轴标题（如
-    道数/采样点）是独立 label，不随 textPen 变色，需显式同步；标题
-    （PlotItem titleLabel）同理。
+    前景色来自语义调色板，与画布背景统一。轴标题随 textPen 变色；
+    PlotItem 的图标题单独同步。
 
     pyqtgraph 默认 top/right 轴本就隐藏，这里不动；统一的是刻度字体
     （默认走 Qt 通用字体，中英文轴标签与界面字体不一致）、刻度朝内
@@ -55,11 +54,12 @@ def style_plot_item(plot_item: pg.PlotItem, dark: bool, *,
     for name in ('bottom', 'left'):
         axis = plot_item.getAxis(name)
         axis.setPen(pen)
+        # setTextPen also colors the label. Rebuilding the label from text
+        # alone would clear units and SI scaling when the theme changes.
         axis.setTextPen(pen)
         axis.setTickFont(tick_font)
         axis.setStyle(tickLength=constants.CHART_TICK_LENGTH,
                       stopAxisAtTick=(True, True))
-        axis.setLabel(text=axis.labelText, color=fg)
     if grid:
         plot_item.showGrid(
             x=True, y=True,
@@ -72,8 +72,6 @@ def style_plot_item(plot_item: pg.PlotItem, dark: bool, *,
         colorbar_axis.setPen(pen)
         colorbar_axis.setTextPen(pen)
         colorbar_axis.setTickFont(tick_font)
-        if getattr(colorbar_axis, 'labelText', ''):
-            colorbar_axis.setLabel(text=colorbar_axis.labelText, color=fg)
     return fg
 
 

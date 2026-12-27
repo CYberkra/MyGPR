@@ -17,8 +17,10 @@
 """
 from __future__ import annotations
 
+import logging
 import math
 from ui.pages.spatial_markers import SpatialMarkersMixin
+from ui.pages.spatial_cscan_ui import SpatialCScanMixin
 
 import numpy as np
 from PyQt6.QtCore import Qt, QThreadPool, pyqtSignal
@@ -26,7 +28,7 @@ from PyQt6.QtGui import QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QHBoxLayout, QListWidget, QStackedWidget, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import (CaptionLabel, ComboBox, DoubleSpinBox,
+from qfluentwidgets import (CaptionLabel, ComboBox, CompactDoubleSpinBox, DoubleSpinBox,
                             PrimaryPushButton, PushButton,
                             Slider, SwitchButton)
 from qfluentwidgets import FluentIcon as FIF
@@ -42,19 +44,24 @@ from ui.page_scaffold import (PanelStateMixin, make_card,
                               make_collapsible_column,
                               make_segment_card,
                               rebuild_check_list)
+from ui.widgets.action_feedback import bind_rebound
 from ui.widgets.elevation_profile_view import ElevationProfileView
 from ui.widgets.collapsible_card import make_collapsible_card
 from ui.widgets.map_tiles import BASEMAP_LAYERS, DEFAULT_TILE_SOURCE
 from ui.widgets.map_view import MapView
 from ui.widgets.depth_slice_view import DepthSliceView
+from ui.widgets.cscan_browser import CScanWorkspace
 from ui.widgets.segment_tabs import SlimSegment
 from ui.widgets.trajectory_3d_view import Trajectory3DView
+
+logger = logging.getLogger(__name__)
 
 # 中栏分段（SlimSegment routeKey）
 _SEG_MAP = 'planMap'
 _SEG_PROFILE = 'elevationProfile'
 _SEG_3D = 'trajectory3d'
 _SEG_DEPTH = 'depthSlice'
+_SEG_CSCAN = 'cscanSlice'
 
 # 测线颜色循环（matplotlib tab10）
 _TRACK_COLORS = constants.CHART_TRACK_COLORS
@@ -67,18 +74,24 @@ def _color_icon(hex_color: str) -> QIcon:
     return QIcon(pixmap)
 
 
-class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryMixin,
+class SpatialPage(SpatialCScanMixin, SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryMixin,
                   SpatialTerrain, ViewSyncMixin, PanelStateMixin, QWidget):
     """空间信息页面。"""
+
+    _theme_refresh_children = True
 
     current_line_requested = pyqtSignal(str)    # 设为当前测线（line_id）
     sensor_sync_requested = pyqtSignal(str)
     basemap_prefetch_requested = pyqtSignal()   # 预下载当前区域（页面内部已处理，供外部观测）
     depth_preview_requested = pyqtSignal(list, float)  # line_ids, cell_size_m
     save_depth_layer_requested = pyqtSignal(list, float)  # 存为图层（line_ids, cell_size_m）
+    cscan_preview_invalidated = pyqtSignal()
+    cscan_preview_requested = pyqtSignal(list, float, float, float, str, str)  # line_ids, slice_frac, window_frac, cell_size_m, mode, source_mode
 
     _PANEL_STATE_PREFIX = 'spatial'
     _AUTO_COLLAPSE_ORDER = ('right', 'left')
+    # Allow four fields, their units, and the action before opening side panels.
+    _MIDDLE_MIN_WIDTH = 608
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -96,6 +109,13 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._restoring_terrain = False       # 恢复/程序化设置地形来源下拉时屏蔽信号
         self._depth_payload_line_ids = []     # 深度切片预览请求的 line_ids（存图层回发用）
         self._depth_cell_size_m = 1.0         # 深度切片网格 cell_size_m（存图层回发用）
+        self._cscan_matrices = {}             # C 扫测线缓存 {line_id: 2D np.ndarray}
+        self._cscan_meta = {}                 # C 扫物理轴元数据 {line_id: dict}
+        self._cscan_env_cache = {}            # C 扫 Hilbert 包络缓存
+        self._cscan_pending_key = None
+        self._cscan_browse_lock_pending = False
+        self._cscan_locked_levels = None      # C 扫锁定色标 (vmin, vmax)
+        self._cscan_last_payload = None       # 最近有效 C 扫切片（GeoTIFF 导出用）
         # 延后重绘：_refresh_views 只同步重绘可见视图，其余记在这里，
         # 切段/切页可见时由 _flush_dirty_view 补齐（见 _refresh_views 注释）
         self._dirty_views: set[str] = set()
@@ -179,6 +199,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._build_left_column(columns)
         self._build_middle_column(columns)
         self._build_right_column(columns)
+        bind_rebound(self._prefetch_view_btn, self._depth_save_btn, self._cscan_refresh_btn,
+                     self._set_current_btn, self._3d_dem_btn)
 
     def _build_left_column(self, columns: QHBoxLayout) -> None:
         """左栏（展开 320px，可折叠）：测线列表 / 底图 / 投影信息 / 三维显示。"""
@@ -188,6 +210,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
 
         lines_card, lines_layout = make_card('测线')
         self._line_list = QListWidget(lines_card)
+        self._line_list.setProperty('checkList', True)
         self._line_list.setMinimumHeight(180)
         lines_layout.addWidget(self._line_list, 1)
         left_layout.addWidget(lines_card, 1)
@@ -319,6 +342,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
             _SEG_3D, '三维视图', onClick=lambda: self._switch_view(_SEG_3D))
         self._view_segment.addItem(
             _SEG_DEPTH, '界面深度网格', onClick=lambda: self._switch_view(_SEG_DEPTH))
+        self._view_segment.addItem(
+            _SEG_CSCAN, 'C扫切片', onClick=lambda: self._switch_view(_SEG_CSCAN))
         self._view_segment.setCurrentItem(_SEG_MAP)
         view_card, view_layout = make_segment_card(
             '', self._view_segment, parent=self)
@@ -335,12 +360,22 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._3d_view.setMinimumHeight(constants.PREVIEW_MIN_HEIGHT)
         self._depth_view = DepthSliceView(view_card)
         self._depth_view.setMinimumHeight(constants.PREVIEW_MIN_HEIGHT)
+        self._cscan_view = DepthSliceView(
+            view_card, empty_title='\u6682\u65e0 C \u626b\u5207\u7247',
+            empty_hint='\u52fe\u9009\u6d4b\u7ebf\u5e76\u751f\u6210\u5207\u7247\u540e\u663e\u793a\u6570\u636e', stop_axis_at_tick=False)
+        self._cscan_workspace = CScanWorkspace(self._cscan_view, view_card)
         self._view_stack.addWidget(self._map_view)
         self._view_stack.addWidget(self._profile_view)
         self._view_stack.addWidget(self._3d_view)
         self._view_stack.addWidget(self._depth_view)
+        self._view_stack.addWidget(self._cscan_workspace)
         view_layout.addWidget(self._view_stack, 1)
 
+        self._build_depth_controls(view_card, view_layout)
+        self._build_cscan_controls(view_card, view_layout)
+        middle_layout.addWidget(view_card, 1)
+
+    def _build_depth_controls(self, view_card, view_layout) -> None:
         # 深度切片控制行：深度滑条（0.01m 步进，整数 ×100 映射）+ 数值 + 存为图层
         # 整行装进一个 QWidget 外壳（``_depth_row_widget``）：裸 QHBoxLayout
         # 没有 setVisible，无法随视图切换显隐（见 _sync_view_affordances）。
@@ -359,7 +394,9 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._depth_value_label.setMinimumWidth(96)
         self._depth_save_btn = PushButton('存为图层', self._depth_row_widget)
         self._depth_save_btn.setEnabled(False)
-        self._depth_cell_spin = DoubleSpinBox(self._depth_row_widget)
+        self._depth_cell_spin = CompactDoubleSpinBox(self._depth_row_widget)
+        self._depth_cell_spin.setMinimumWidth(124)
+        self._depth_cell_spin.setAccessibleName('网格尺寸')
         self._depth_cell_spin.setRange(0.05, 1000.0)
         self._depth_cell_spin.setDecimals(2)
         self._depth_cell_spin.setSingleStep(0.25)
@@ -375,7 +412,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         view_layout.addWidget(self._depth_row_widget)
         # 初始态：只有深度切片视图用得到它（默认段是平面地图）
         self._depth_row_widget.setVisible(False)
-        middle_layout.addWidget(view_card, 1)
+
 
     def _build_right_column(self, columns: QHBoxLayout) -> None:
         """右栏（展开 340px，可折叠）：测线详情 + 项目覆盖统计。
@@ -463,10 +500,34 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._depth_slider.valueChanged.connect(self._on_depth_slider_changed)
         self._depth_cell_spin.valueChanged.connect(self._on_depth_cell_changed)
         self._depth_save_btn.clicked.connect(self._on_save_depth_layer_clicked)
+        self._cscan_source_combo.currentIndexChanged.connect(lambda _idx: self._request_cscan_preview())
+        self._cscan_slider.valueChanged.connect(self._on_cscan_slider_changed)
+        self._cscan_mode_combo.currentIndexChanged.connect(lambda _idx: self._recompute_cscan_slice())
+        self._cscan_window_spin.valueChanged.connect(lambda _val: self._recompute_cscan_slice())
+        self._cscan_cell_spin.valueChanged.connect(lambda _val: self._recompute_cscan_slice())
+        self._cscan_refresh_btn.clicked.connect(self._request_cscan_preview)
+        self._cscan_env_chk.stateChanged.connect(lambda _state: self._recompute_cscan_slice())
+        self._cscan_norm_chk.stateChanged.connect(lambda _state: self._recompute_cscan_slice())
+        self._cscan_smooth_chk.stateChanged.connect(lambda _state: self._recompute_cscan_slice())
+        self._cscan_lock_chk.stateChanged.connect(self._on_cscan_lock_toggled)
+        self._cscan_browse_controls.lock_requested.connect(self._lock_cscan_browse_levels)
+        self._cscan_browse_controls.references_toggled.connect(self._cscan_workspace.set_references_visible)
+        self._cscan_workspace.seek_requested.connect(self._cscan_browse_controls.seek)
         self._left_panel.sig_collapsed.connect(
             lambda collapsed: self._on_side_panel_collapsed('left', collapsed))
         self._right_panel.sig_collapsed.connect(
             lambda collapsed: self._on_side_panel_collapsed('right', collapsed))
+        self._left_panel.expanding.connect(lambda: self._make_canvas_room('right'))
+        self._right_panel.expanding.connect(lambda: self._make_canvas_room('left'))
+
+    def _make_canvas_room(self, other_side):
+        """On a narrow canvas, give priority to the panel just opened."""
+        if self._in_auto_panel_change or not self.isVisible():
+            return
+        other = getattr(self, f'_{other_side}_panel')
+        if not other.is_collapsed() and self._middle_available_px() < self._MIDDLE_MIN_WIDTH:
+            self._auto_panel(other, True)
+            self._auto_collapsed_sides.add(other_side)
 
     # ============================================================ 公共接口（供主窗口接线）
     def toggle_side_panels(self) -> None:
@@ -478,6 +539,7 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
 
     def set_tracks(self, tracks: list) -> None:
         """空间轨迹列表（SpatialTrack，鸭子类型取属性）。"""
+        previous_tracks = tuple(id(t) for t in self._checked_tracks())
         self._line_context.close()
         self._tracks = list(tracks or [])
         self._refresh_coverage_statistics()
@@ -505,6 +567,10 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
 
         self._refresh_views()
         self._refresh_detail()
+        if previous_tracks != tuple(id(t) for t in self._checked_tracks()):
+            self.clear_cscan_grid()
+            if self._active_view_key() == _SEG_CSCAN:
+                self._request_cscan_preview()
         # 轨迹就绪后自动预下载测线所在地理区域（延迟执行，等视图 fit 完成）
         self._defer(self._auto_prefetch_tracks, 800)
 
@@ -609,12 +675,15 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         self._depth_value_label.setText('深度: --')
         self._depth_save_btn.setEnabled(False)
 
-    def apply_theme(self, dark: bool) -> None:
-        """主题切换转发：地图 / 剖面 / 三维视图 / 深度切片 + 空态提示色。"""
-        self._map_view.apply_theme(dark)
-        self._profile_view.apply_theme(dark)
-        self._3d_view.apply_theme(dark)
-        self._depth_view.apply_theme(dark)
+    def apply_theme(self, dark: bool, *, refresh_views=True) -> None:
+        """主题切换转发：地图 / 剖面 / 三维视图 / 深度切片 / C 扫切片 + 空态提示色。"""
+        if refresh_views:
+            self._map_view.apply_theme(dark)
+            self._profile_view.apply_theme(dark)
+            self._3d_view.apply_theme(dark)
+            self._depth_view.apply_theme(dark)
+            self._cscan_workspace.apply_theme(dark)
+        # The map overlay is a QObject, outside the window's widget traversal.
         if hasattr(self, '_marker_overlay'):
             self._marker_overlay.apply_theme(dark)
         # 主题切换会重建视图内部条目，指纹作废：下次刷新必须重新灌数据
@@ -637,8 +706,11 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
                 if str(getattr(track, 'line_id', '') or '') in checked]
 
     def _switch_view(self, route_key: str) -> None:
+        if route_key != _SEG_CSCAN:
+            self._cscan_browse_controls.stop()
         widget = {_SEG_MAP: self._map_view, _SEG_PROFILE: self._profile_view,
-                  _SEG_3D: self._3d_view, _SEG_DEPTH: self._depth_view}.get(
+                  _SEG_3D: self._3d_view, _SEG_DEPTH: self._depth_view,
+                  _SEG_CSCAN: self._cscan_workspace}.get(
             route_key, self._map_view)
         self._view_stack.setCurrentWidget(widget)
         self._sync_view_affordances(route_key)
@@ -653,6 +725,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
             checked = [str(t.line_id) for t in self._checked_tracks()]
             if checked:
                 self.depth_preview_requested.emit(checked, float(self._depth_cell_spin.value()))
+        elif route_key == _SEG_CSCAN and not self._cscan_matrices:
+            self._request_cscan_preview()
 
     def _sync_view_affordances(self, route_key: str) -> None:
         """切段时同步「只属于某段」的界面附属件（2026-10-06）。
@@ -661,14 +735,15 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
 
         - **深度切片控制行**（滑条 + 深度 + 存为图层）只操作 ``_depth_view``
           的等值线。在平面地图下拖它，屏幕不会有任何变化。改为仅
-          ``_SEG_DEPTH`` 时可见，其余三段隐藏。
+          ``_SEG_DEPTH`` 时可见，其余段隐藏。
+        - **C 扫切片控制行**仅 ``_SEG_CSCAN`` 时可见。
         - **左栏三维显示卡**（折叠态）只操作 ``_3d_view``。切到三维视图时
           自动展开——否则用户看到的是一张收起的卡，得先意识到「要展开才能
           调设置」。切走时**不自动收起**：手动展开查看是主动行为，替他收掉
           会打断正在做的调参。
         """
-        is_depth = route_key == _SEG_DEPTH
-        self._depth_row_widget.setVisible(is_depth)
+        self._depth_row_widget.setVisible(route_key == _SEG_DEPTH)
+        self._cscan_row_widget.setVisible(route_key == _SEG_CSCAN)
         if route_key == _SEG_3D and self._view3d_card.is_collapsed():
             self._view3d_card.set_collapsed(False, animate=True)
 
@@ -715,7 +790,8 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
     def _views(self) -> dict:
         """分段键 → 视图实例。"""
         return {_SEG_MAP: self._map_view, _SEG_PROFILE: self._profile_view,
-                _SEG_3D: self._3d_view, _SEG_DEPTH: self._depth_view}
+                _SEG_3D: self._3d_view, _SEG_DEPTH: self._depth_view,
+                _SEG_CSCAN: self._cscan_workspace}
 
     def _active_view_key(self) -> str:
         """当前可见视图的分段键；整页不可见时返回空串（全部延后）。"""
@@ -755,6 +831,15 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         key = self._active_view_key()
         if key:
             self._defer(lambda k=str(key): self._flush_if_current(k))
+
+    def hideEvent(self, event) -> None:
+        self._cscan_browse_controls.stop()
+        super().hideEvent(event)
+
+    def shutdown(self) -> None:
+        self._cscan_browse_controls.stop()
+        self.clear_cscan_grid()
+        super().shutdown()
 
     def _refresh_crs_card(self) -> None:
         """投影信息卡：坐标系 / EPSG / 数据来源（按轨迹摘要汇总）。"""
@@ -847,10 +932,13 @@ class SpatialPage(SpatialMarkersMixin, SpatialContextMenuMixin, SpatialDeliveryM
         """
         self._refresh_views()
         self.clear_depth_grid()
+        self.clear_cscan_grid()
         checked = [str(t.line_id) for t in self._checked_tracks() if
                    str(getattr(t, 'line_id', '') or '')]
         if checked:
             self.depth_preview_requested.emit(checked, float(self._depth_cell_spin.value()))
+            if self._active_view_key() == _SEG_CSCAN:
+                self._request_cscan_preview()
 
     def _on_line_selected(self, _current, _previous=None) -> None:
         self._refresh_detail()

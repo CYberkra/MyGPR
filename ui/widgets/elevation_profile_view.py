@@ -13,6 +13,7 @@ from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import isDarkTheme
 
 from ui import constants
+from ui.design_tokens import color
 from ui.widgets.empty_state import EmptyStateOverlay
 from ui.widgets.pg_view_base import style_plot_item
 
@@ -27,28 +28,31 @@ class ElevationProfileView(pg.PlotWidget):
         self._plot_item = self.getPlotItem()
         self._plot_item.setLabel('bottom', '里程', units='m')
         self._plot_item.setLabel('left', '高程', units='m')
+        for edge in ('left', 'bottom'):
+            self._plot_item.getAxis(edge).enableAutoSIPrefix(False)
         # 网格透明度在 apply_theme 里按主题取 token（浅 0.28 / 深 0.18）：
         # 构造期写死 0.3 会让深色主题的网格明显抢过数据。
         # 空态引导浮层：零曲线时替代"只剩坐标轴"的空画布
         self._empty_overlay = EmptyStateOverlay(
             self, icon=FIF.UP,
-            title='暂无高程剖面',
+            title='暂无高程剖面', illustration='profile',
             hint='勾选含高程数据的测线后，此处显示里程-高程曲线')
         self.apply_theme(isDarkTheme())
 
     def set_tracks(self, tracks, colors: dict) -> None:
         """重绘选中测线的里程-高程曲线。"""
+        tracks = list(tracks or ())
         self._plot_item.clear()
         legend = self._plot_item.legend
         if legend is not None:
             legend.clear()
         else:
-            legend = self._plot_item.addLegend(
-                offset=(8, 8),
-                labelTextColor='w' if self._dark else 'k')
+            legend = self._plot_item.addLegend(offset=(-8, 8), verSpacing=-3)
+        legend.setColumnCount(2 if len(tracks) > 4 else 1)
+        self._style_legend(legend)
         colors = dict(colors or {})
         plotted = False
-        for track in tracks or []:
+        for track in tracks:
             points = list(getattr(track, 'points', ()) or ())
             if len(points) < 2:
                 continue
@@ -67,15 +71,20 @@ class ElevationProfileView(pg.PlotWidget):
             plotted = True
         self._empty_overlay.setVisible(not plotted)
 
+    def _style_legend(self, legend):
+        background = QColor(color('surface_card', self._dark))
+        background.setAlpha(226)
+        legend.setBrush(pg.mkBrush(background))
+        legend.setPen(pg.mkPen(color('border_default', self._dark)))
+        legend.setLabelTextColor(color('text_primary', self._dark))
+
     def apply_theme(self, dark: bool) -> None:
-        """深色 bg 'k'/文字 'w'；浅色 bg 'w'/文字 'k'；轴 pen/textPen/标签/图例同步。"""
+        """画布、轴标题与图例一起切换。"""
         self._dark = bool(dark)
-        self.setBackground('k' if dark else 'w')
+        self.setBackground(color('plot_background', dark))
         # 高程剖面是折线曲线，淡网格有助于读数（图像类视图不适用）；
         # alpha 随主题取 token（深底更淡），由 style_plot_item(grid=True) 统一。
-        fg = style_plot_item(self._plot_item, dark, grid=True)
-        # 已有图例的条目文字颜色不随主题更新，逐条同步
+        style_plot_item(self._plot_item, dark, grid=True)
         legend = self._plot_item.legend
         if legend is not None:
-            for _sample, label in legend.items:
-                label.setText(label.text, color=fg)
+            self._style_legend(legend)
