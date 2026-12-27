@@ -34,10 +34,12 @@ import urllib.request
 import numpy as np
 from PIL import Image
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import isDarkTheme
 
+from ui.design_tokens import tokens
 from ui.desktop_backend_facade import tile_cache_dir
 from ui.widgets.context_menus import add_action, bind_menu_keys, make_menu, show_menu
 from ui.widgets.empty_state import EmptyStateOverlay
@@ -392,7 +394,7 @@ class Trajectory3DView(QWidget):
         # 空态引导浮层：无测线时覆盖容器，set_tracks 有数据即隐藏。
         # 先于 GL 视图创建（惰性），故 host = self；位于降级 QLabel 之上。
         self._empty_overlay = EmptyStateOverlay(
-            self, icon=FIF.GLOBE, title='暂无三维轨迹',
+            self, icon=FIF.GLOBE, title='暂无三维轨迹', illustration='map',
             hint='勾选带定位信息的测线后，此处显示三维航迹与地形')
         # 注意：此处**不再**探测 pyqtgraph.opengl。降级提示改为惰性创建
         # （见 _ensure_fallback_label），否则惰性导入白做——__init__ 就会立刻付费。
@@ -424,10 +426,16 @@ class Trajectory3DView(QWidget):
         if gl is None:
             self._ensure_fallback_label()
             return False
+        # A reference grid is a background aid, not an occluding surface.
+        from OpenGL.GL import GL_DEPTH_TEST
+        from pyqtgraph.opengl.GLGraphicsItem import GLOptions
+
         layout = self.layout()
         self._gl_view = gl.GLViewWidget(self)
-        self._gl_view.setBackgroundColor('k' if self._theme_dark else 'w')
-        self._grid = gl.GLGridItem()
+        options = {**GLOptions['translucent'], GL_DEPTH_TEST: False}
+        self._grid = gl.GLGridItem(glOptions=options)
+        self._grid.setDepthValue(-1)
+        self.apply_theme(self._theme_dark)
         self._grid.setSize(500.0, 500.0)
         self._grid.setSpacing(20.0, 20.0)
         self._gl_view.addItem(self._grid)
@@ -966,10 +974,15 @@ class Trajectory3DView(QWidget):
 
     # ------------------------------------------------------------ 主题
     def apply_theme(self, dark: bool) -> None:
-        """深色黑底 / 浅色白底；GL 未建时缓存语义值，惰性创建时应用。"""
+        """Use semantic plot colours; remember the theme before lazy GL creation."""
         self._theme_dark = bool(dark)
         if self._gl_view is not None:
-            self._gl_view.setBackgroundColor('k' if dark else 'w')
+            palette = tokens(dark)
+            self._gl_view.setBackgroundColor(palette['plot_background'])
+            if self._grid is not None:
+                ink = QColor(palette['plot_foreground'])
+                ink.setAlphaF(.22 if dark else .16)
+                self._grid.setColor(ink)
 
 
 __all__ = ['Trajectory3DView']
