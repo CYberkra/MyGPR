@@ -48,6 +48,7 @@ from ui.widgets.map_tiles import (TILE_SOURCE_MAX_ZOOM, WORLD_SIZE_M,
                                   extract_epsg, lonlat_to_tile, tile_url,
                                   unique_tmp_path, wgs84_to_gcj02,
                                   zoom_for_resolution)
+from ui.textured_surface import add_image_atlas, create_surface, release_surface_texture
 from ui.widgets.terrain_tiles import (decode_terrarium, interpolate_scatter,
                                       mosaic_from_tiles,
                                       sample_bilinear, sample_imagery_pixels,
@@ -341,6 +342,8 @@ class _TerrainWorker(QRunnable):
                     if rgb is not None and np.isfinite(rgb).any():
                         payload['imagery'] = rgb.reshape(
                             prep['shape'] + (3,)).astype(np.float32)
+                        add_image_atlas(payload, itiles, (ix0, ix1, iy0, iy1),
+                                        img_plan['qpx'], img_plan['qpy'], prep['shape'])
         except Exception as exc:  # noqa: BLE001 - 降级平面网格并提示
             _LOGGER.debug('地形构建失败: %s', exc)
             payload = None
@@ -472,6 +475,7 @@ class Trajectory3DView(QWidget):
             # Drain through the Qt binding while it releases the GIL. Leaving
             # Python QRunnables active for C++ parent destruction can deadlock.
             pool.waitForDone()
+        self._clear_terrain()
 
     def __del__(self) -> None:
         # 与 TileLayer.__del__ 同理：析构阶段不可抛，但不留静默 pass（门禁
@@ -823,6 +827,7 @@ class Trajectory3DView(QWidget):
             return None
     def _clear_terrain(self) -> None:
         if self._terrain_item is not None and self._gl_view is not None:
+            release_surface_texture(self._gl_view, self._terrain_item)
             self._gl_view.removeItem(self._terrain_item)
         self._terrain_item = None
 
@@ -960,12 +965,9 @@ class Trajectory3DView(QWidget):
             self._clear_terrain()
             _register_terrain_shader()
             # z/colors 转置为 (len(x), len(y))：pyqtgraph 期望 x 为第一维
-            item = gl.GLSurfacePlotItem(
-                x=x, y=y,
-                z=np.ascontiguousarray(z_disp.T),
-                colors=np.ascontiguousarray(
-                    colors.transpose(1, 0, 2), np.uint8),
-                shader=_TERRAIN_SHADER, smooth=True)
+            item = create_surface(gl, x, y, np.ascontiguousarray(z_disp.T),
+                                  np.ascontiguousarray(colors.transpose(1, 0, 2), np.uint8),
+                                  payload, self._imagery_on, _TERRAIN_SHADER)
             self._gl_view.addItem(item)
             self._terrain_item = item
             self._grid.setVisible(False)   # 地形就位后隐藏平面网格
