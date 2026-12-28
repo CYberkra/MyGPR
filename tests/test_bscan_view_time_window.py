@@ -96,13 +96,36 @@ def test_view_time_dialog_validates_and_resets(qapp):
 
     d = TimeWindowDialog(None, (0, 900), (20, 100))
     try:
+        default_hint = d._hint.text()
         d.start_spin.setValue(120)
         assert not d.buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
+        assert d._hint.text() != default_hint
         d.reset_button.click()
         assert d.start_spin.value() == 0 and d.end_spin.value() == 900
         assert d.buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
+        assert d._hint.text() == default_hint
     finally:
         d.close()
+
+
+def test_levels_dialog_recovers_from_equal_percentiles(qapp):
+    from PyQt6.QtWidgets import QDialogButtonBox
+    from ui.widgets.bscan_levels_dialog import LevelsDialog
+
+    dialog = LevelsDialog(p_low=5, p_high=95)
+    try:
+        hint = dialog._hint.text()
+        accept = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+        dialog._low_spin.setValue(95)
+        accept.click()
+        assert dialog.percentiles() is None
+        assert '必须小于' in dialog._hint.text()
+        dialog._low_spin.setValue(2.5)
+        assert dialog._hint.text() == hint
+        accept.click()
+        assert dialog.percentiles() == (2.5, 95)
+    finally:
+        dialog.close()
 
 
 def test_time_ticks_are_physical_ns_not_sample_indices(qapp):

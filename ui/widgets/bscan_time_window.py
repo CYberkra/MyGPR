@@ -3,7 +3,9 @@
 import math
 import numpy as np
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QVBoxLayout
+from qfluentwidgets import DoubleSpinBox
+from ui.page_scaffold import make_hint, style_dialog_actions
 from ui.widgets.context_menus import RoundMenu, add_action
 
 
@@ -13,28 +15,33 @@ class TimeWindowDialog(QDialog):
         self.setWindowTitle("查看时窗")
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.bounds = bounds
+        self.setMinimumWidth(390)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(14)
         form = QFormLayout()
-        self.start_spin = QDoubleSpinBox(self)
-        self.end_spin = QDoubleSpinBox(self)
+        form.setSpacing(10)
+        self.start_spin = DoubleSpinBox(self)
+        self.end_spin = DoubleSpinBox(self)
         for spin, value in zip((self.start_spin, self.end_spin), current):
             spin.setDecimals(6)
             spin.setRange(*bounds)
             spin.setSuffix(" ns")
             spin.setValue(value)
-            spin.setMinimumWidth(170)
-        form.addRow("起始时间:", self.start_spin)
-        form.addRow("结束时间:", self.end_spin)
+            spin.setMinimumWidth(216)
+        form.addRow("起始时间", self.start_spin)
+        form.addRow("结束时间", self.end_spin)
         layout.addLayout(form)
-        label = QLabel("仅缩放当前 B 扫；保留横向视野，不裁剪或处理数据。", self)
-        label.setWordWrap(True)
-        layout.addWidget(label)
+        self._hint = make_hint('', parent=self)
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
         )
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("应用")
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         self.reset_button = self.buttons.addButton("完整时窗", QDialogButtonBox.ButtonRole.ResetRole)
+        style_dialog_actions(self.buttons)
         self.reset_button.clicked.connect(self._reset)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -48,9 +55,11 @@ class TimeWindowDialog(QDialog):
         self.end_spin.setValue(self.bounds[1])
 
     def _validate(self):
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(
-            self.start_spin.value() < self.end_spin.value()
-        )
+        valid = self.start_spin.value() < self.end_spin.value()
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
+        self._hint.setText("只缩放当前 B 扫的时间轴，保留横向视野和原始数据。"
+                           if valid else "起始时间必须早于结束时间。")
+        self._hint.set_hint_key('secondary' if valid else 'error')
 
 
 class BScanTimeWindowMixin:
