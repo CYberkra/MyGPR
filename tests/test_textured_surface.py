@@ -84,4 +84,4 @@ def test_texture_construction_failure_falls_back_to_same_geometry(monkeypatch):
     payload = {"image_atlas": np.zeros((2, 2, 3)), "image_uv": np.zeros((2, 2, 2))}
     assert module.create_surface(gl, x, y, z, colors, payload, True, "plain") is terrain.return_value
     assert terrain.call_args.kwargs["z"] is z
-    assert terrain.call_args.kwargs["colors"] is colors
+    np.testing.assert_array_equal(terrain.call_args.kwargs["colors"], colors.reshape(-1, 4))

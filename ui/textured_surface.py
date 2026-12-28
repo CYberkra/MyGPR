@@ -119,7 +119,9 @@ def make_textured_surface(*, gl, x, y, z, uv, image, fallback_colors, fallback_s
 
     channels = np.ones(z.shape + (4,), dtype=np.float32)
     channels[..., :2] = uv
-    channels = np.ascontiguousarray(channels)
+    # MeshData expects (number of vertices, 4), including after indexed repaint.
+    channels = np.ascontiguousarray(channels.reshape(-1, 4))
+    fallback_colors = np.ascontiguousarray(fallback_colors.reshape(-1, 4))
     image = np.ascontiguousarray(image, dtype=np.uint8)
 
     class TexturedSurface(gl.GLSurfacePlotItem):
@@ -200,7 +202,8 @@ def create_surface(gl, x, y, z, colors, payload, imagery_on, shader):
                 image=atlas, fallback_colors=colors, fallback_shader=shader)
         except (RuntimeError, ValueError, TypeError, ImportError, GLError):
             _LOGGER.warning('Image texture initialization failed; retaining vertex colours', exc_info=True)
-    return gl.GLSurfacePlotItem(x=x, y=y, z=z, colors=colors, shader=shader, smooth=True)
+    return gl.GLSurfacePlotItem(x=x, y=y, z=z, colors=np.ascontiguousarray(colors.reshape(-1, 4)),
+                                shader=shader, smooth=True)
 
 
 def release_surface_texture(view, surface):
