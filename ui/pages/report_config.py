@@ -4,17 +4,18 @@ from collections import Counter
 
 from PyQt6.QtCore import QSize, QSignalBlocker, Qt
 from PyQt6.QtWidgets import (
-    QDialog, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea, QSpinBox,
+    QDialog, QGridLayout, QHBoxLayout, QHeaderView, QScrollArea,
     QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    CheckBox, ComboBox, DoubleSpinBox, LineEdit, PlainTextEdit, PrimaryPushButton, PushButton,
-    setCustomStyleSheet, TreeWidget,
+    CheckBox, DoubleSpinBox, LineEdit, PlainTextEdit, PrimaryPushButton, PushButton,
+    isDarkTheme, setCustomStyleSheet, SpinBox, TreeWidget,
 )
 
 from mygpr.interfaces.reporting import ANALYSIS_FIELDS, MANUAL_ACQUISITION_FIELDS
-from ui.page_scaffold import card_title, make_form_row, make_hint
+from ui.page_scaffold import card_title, make_form_row, make_hint, style_control_tabs
 from ui.widgets.collapsible_card import make_collapsible_card
+from ui.widgets.elided_combo import ElidedComboBox
 
 
 _SECTIONS = (
@@ -43,6 +44,8 @@ class ReportConfigDialog(QDialog):
         self.setWindowTitle('生成报告包')
         layout = QVBoxLayout(self)
         tabs = QTabWidget(self)
+        tabs.setObjectName('reportScopeTabs')
+        style_control_tabs(tabs, isDarkTheme())
         layout.addWidget(tabs, 1)
         self._scope_tab, form, layout = _scroll_form(tabs)
         tabs.addTab(self._scope_tab, '交付范围')
@@ -56,7 +59,7 @@ class ReportConfigDialog(QDialog):
         self._scope_error.hide()
         layout.addWidget(self._scope_error)
         self._spatial_results = list(spatial_results or [])
-        self._spatial_combo = ComboBox(self)
+        self._spatial_combo = ElidedComboBox(self)
         self._spatial_row = QWidget(self)
         self._spatial_row.setLayout(make_form_row('空间成果版本', self._spatial_combo, parent=self._spatial_row))
         layout.addWidget(self._spatial_row)
@@ -108,7 +111,7 @@ class ReportConfigDialog(QDialog):
         self._scope_tree.itemChanged.connect(self._scope_item_changed)
         self._sync_scope()
         available = self.screen().availableGeometry()
-        self.resize(min(665, available.width() - 24), min(530, available.height() - 48))
+        self.resize(min(730, available.width() - 24), min(610, available.height() - 48))
 
     def _build_scope_tree(self, parent, layout):
         tree = self._scope_tree = TreeWidget(parent)
@@ -127,7 +130,7 @@ class ReportConfigDialog(QDialog):
             item.setData(0, Qt.ItemDataRole.UserRole, key)
             item.setCheckState(0, Qt.CheckState.Checked)
             self._line_items[key] = item
-            selector = ComboBox(tree)
+            selector = ElidedComboBox(tree)
             selector.setMinimumWidth(0)
             selector.setFixedHeight(32)
             selector.setAccessibleName(f'{key} 报告采用的处理成果')
@@ -185,11 +188,13 @@ class ReportConfigDialog(QDialog):
         line_page = QWidget(tabs)
         tabs.addTab(line_page, '逐线内容')
         layout = QVBoxLayout(line_page)
-        self._content_line = ComboBox(line_page)
+        self._content_line = ElidedComboBox(line_page)
         layout.addLayout(make_form_row('测线', self._content_line, parent=line_page))
         self._featured = CheckBox('列入重点测线', line_page)
         layout.addWidget(self._featured)
         details = QTabWidget(line_page)
+        details.setObjectName('reportContentTabs')
+        style_control_tabs(details, isDarkTheme())
         layout.addWidget(details, 1)
         acquisition_tab, acquisition, fields = _scroll_form(details)
         details.addTab(acquisition_tab, '采集补录')
@@ -204,8 +209,8 @@ class ReportConfigDialog(QDialog):
 
         analysis_tab, analysis, fields = _scroll_form(details)
         details.addTab(analysis_tab, '分析')
-        self._first_trace = QSpinBox(analysis)
-        self._last_trace = QSpinBox(analysis)
+        self._first_trace = SpinBox(analysis)
+        self._last_trace = SpinBox(analysis)
         for editor, label in ((self._first_trace, '起始道'), (self._last_trace, '结束道')):
             editor.setSpecialValueText('整条测线')
             editor.setAccessibleName(label)

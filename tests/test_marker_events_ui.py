@@ -21,6 +21,38 @@ def marker_view(count=10000):
     return replace(view, rows=project_rows(view))
 
 
+def test_marker_panel_empty_search_and_read_only_actions(qapp):
+    panel = MarkerPanel(allow_processing=True)
+    panel.resize(320, 410)
+    panel.show()
+    try:
+        assert not panel.new_point.isEnabled()
+        assert not panel.export_btn.isEnabled()
+        assert not panel.scope.isEnabled()
+        panel.set_view(marker_view(0))
+        assert panel.new_interval.isEnabled()
+        assert panel.empty.isVisible()
+        assert panel.empty._title_label.text() == '暂无标记'
+        panel.set_view(replace(marker_view(2), read_only=True))
+        assert panel.export_btn.isEnabled()
+        assert not panel.new_point.isEnabled()
+        assert not panel.empty.isVisible()
+        panel.search.setText('不匹配')
+        assert panel.empty.isVisible()
+        assert panel.empty._title_label.text() == '无匹配标记'
+        # Full-scope export stays available even when the current filter matches nothing.
+        assert panel.export_btn.isEnabled()
+        panel.search.clear()
+        qapp.processEvents()
+        assert not panel.empty.isVisible()
+        assert panel.width() == 320
+        assert panel.table.horizontalScrollBar().maximum() == 0
+        panel.set_view(None)
+        assert not panel.export_btn.isEnabled()
+    finally:
+        panel.close()
+
+
 def test_editing_time_only_or_open_end_keeps_source_version(qapp):
     view = marker_view(0)
     event = EventInterval(time_start='2026-01-01T00:00:00Z', time_end='2026-01-01T00:00:01Z',

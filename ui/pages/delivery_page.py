@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    CaptionLabel, CheckBox, ComboBox, InfoBar, InfoBarPosition, LineEdit,
+    CaptionLabel, CheckBox, InfoBar, InfoBarPosition, LineEdit,
     MessageBox, PrimaryPushButton, PushButton, ScrollArea, SpinBox,
 )
 from qfluentwidgets import FluentIcon as FIF
@@ -22,16 +22,18 @@ from ui.page_scaffold import (make_card, make_form_row, make_hint,
                               rebuild_check_list, style_transparent_scroll,
                               wrap_centered)
 from ui.widgets import EmptyStateOverlay
+from ui.widgets.action_feedback import bind_rebound
+from ui.widgets.elided_combo import ElidedComboBox
 from ui.widgets import (clear_invalid, make_separator, mark_invalid,
                         validate_non_empty)
 from ui.widgets.object_context_menu import ObjectMenuBinding, object_action, object_menu, show_details
 
 # 报告结果字段（鸭子类型：dict 键或对象属性）
 _REPORT_FIELDS = (
-    ('pdf_path', 'PDF:'),
-    ('html_path', 'HTML:'),
-    ('xlsx_path', 'Excel:'),
-    ('delivery_zip_path', 'ZIP:'),
+    ('pdf_path', 'PDF'),
+    ('html_path', 'HTML'),
+    ('xlsx_path', 'Excel'),
+    ('delivery_zip_path', 'ZIP'),
 )
 _REPORT_DIR_KEYS = ('package_dir', 'output_dir', 'root_dir', 'dir')
 
@@ -110,6 +112,8 @@ class DeliveryPage(QWidget):
         self._build_spatial_card(root)
         self._report_dialog = self._tool_dialog('项目报告', self._build_report_card)
         self._backup_dialog = self._tool_dialog('备份与恢复', self._build_backup_card)
+        bind_rebound(self._spatial_btn, self._locate_btn, self._export_btn, self._report_btn,
+                     self._open_dir_btn, self._backup_btn, self._restore_btn)
         root.addStretch(1)
 
     def _tool_dialog(self, title, build):
@@ -164,10 +168,11 @@ class DeliveryPage(QWidget):
         self._spatial_name_edit = LineEdit(spatial_card)
         self._spatial_name_edit.setPlaceholderText('例如：全场剖面拼接成果')
         spatial_layout.addLayout(make_form_row(
-            '成果名称:', self._spatial_name_edit, parent=spatial_card,
+            '成果名称', self._spatial_name_edit, parent=spatial_card,
             trailing_stretch=False))
 
         self._lines_list = QListWidget(spatial_card)
+        self._lines_list.setProperty('checkList', True)
         self._lines_list.setAccessibleName('选择测线，可多选')
         self._lines_list.setStyleSheet(
             'QListWidget::indicator { width: 14px; height: 14px; border-radius: 3px; '
@@ -237,17 +242,22 @@ class DeliveryPage(QWidget):
         self._report_name_edit = LineEdit(report_card)
         self._report_name_edit.setPlaceholderText('留空自动命名')
         report_layout.addLayout(make_form_row(
-            '报告包名:', self._report_name_edit, parent=report_card,
+            '报告包名', self._report_name_edit, parent=report_card,
             trailing_stretch=False))
-        self._report_history_combo = ComboBox(report_card)
+        self._report_history_combo = ElidedComboBox(report_card)
+        self._report_history_combo.setPlaceholderText('暂无历史报告')
         self._report_history_combo.setMinimumWidth(240)
         self._report_history_combo.currentIndexChanged.connect(self._on_report_history_selected)
-        report_layout.addLayout(make_form_row('历史报告:', self._report_history_combo, parent=report_card))
+        report_layout.addLayout(make_form_row('历史报告', self._report_history_combo, parent=report_card,
+                                              trailing_stretch=False))
         report_layout.addWidget(make_separator())
 
         self._report_path_labels = {}
         for key, caption in _REPORT_FIELDS:
-            value = make_hint('--', parent=report_card)
+            value = LineEdit(report_card)
+            value.setReadOnly(True)
+            value.setAccessibleName(caption + ' 文件路径')
+            value.setText('--')
             report_layout.addLayout(make_form_row(
                 caption, value, parent=report_card, trailing_stretch=False))
             self._report_path_labels[key] = value
@@ -267,17 +277,17 @@ class DeliveryPage(QWidget):
         self._restore_name_edit = LineEdit(backup_card)
         self._restore_name_edit.setPlaceholderText('留空自动命名')
         self._restore_name_edit.setToolTip('恢复为新项目目录，不覆盖当前项目')
-        backup_layout.addLayout(make_form_row('恢复目录名', self._restore_name_edit, parent=backup_card))
+        backup_layout.addLayout(make_form_row('恢复目录名', self._restore_name_edit, parent=backup_card,
+                                              trailing_stretch=False))
         backup_row = QHBoxLayout()
         backup_row.setSpacing(constants.CARD_SPACING)
         self._backup_btn = PushButton('备份当前项目', backup_card)
         self._backup_btn.setToolTip(
             '创建备份时会完整恢复并校验项目，需要足够容纳完整项目的临时磁盘空间。')
         self._restore_btn = PushButton('从备份恢复', backup_card)
+        backup_row.addStretch(1)
         backup_row.addWidget(self._backup_btn)
         backup_row.addWidget(self._restore_btn)
-        backup_row.addStretch(1)
-        backup_layout.addLayout(backup_row)
         options_row = QHBoxLayout()
         options_row.setSpacing(constants.CARD_SPACING)
         self._incremental_check = CheckBox('增量备份', backup_card)
@@ -294,6 +304,8 @@ class DeliveryPage(QWidget):
         options_row.addWidget(CaptionLabel('个恢复点'))
         options_row.addStretch(1)
         backup_layout.addLayout(options_row)
+        backup_layout.addStretch(1)
+        backup_layout.addLayout(backup_row)
         root.addWidget(backup_card)
 
     # ============================================================ 内部接线
@@ -509,6 +521,7 @@ class DeliveryPage(QWidget):
             path = _report_output_path(result, key)
             label = self._report_path_labels[key]
             label.setText(path if path else '--')
+            label.setToolTip(path or '')
             has_path = has_path or bool(path)
         report_dir = ''
         for key in _REPORT_DIR_KEYS:

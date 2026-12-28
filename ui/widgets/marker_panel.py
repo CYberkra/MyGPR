@@ -4,17 +4,21 @@ from __future__ import annotations
 from dataclasses import replace
 from uuid import uuid4
 
-from PyQt6.QtCore import QAbstractTableModel, QItemSelectionModel, QModelIndex, QSignalBlocker, QSortFilterProxyModel, Qt, pyqtSignal
+from PyQt6.QtCore import (
+    QAbstractTableModel, QItemSelectionModel, QModelIndex, QSignalBlocker,
+    QSize, QSortFilterProxyModel, Qt, pyqtSignal,
+)
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMessageBox, QPushButton, QTableView, QToolButton, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import isDarkTheme
+from qfluentwidgets import FluentIcon as FIF, isDarkTheme
 
 from ui import file_dialogs
 from ui.desktop_backend_facade import EventInterval, MarkerRecord, marker_rows_for_view
 from ui.widgets.context_menus import RoundMenu, add_action, make_menu, show_menu
+from ui.widgets.empty_state import EmptyStateOverlay
 from ui.widgets.object_context_menu import ObjectMenuBinding, object_action
 from ui.widgets.marker_editor import MarkerEditor
 from ui.widgets.marker_style import marker_style
@@ -128,7 +132,9 @@ class MarkerPanel(QWidget):
         header.addWidget(self.count_label)
         if embedded:
             close = QToolButton(self)
-            close.setText('×')
+            close.setIcon(FIF.CLOSE.qicon())
+            close.setIconSize(QSize(12, 12))
+            close.setAutoRaise(True)
             close.setAccessibleName('关闭标记列表')
             close.setToolTip('关闭列表')
             close.setFixedSize(28, 28)
@@ -138,9 +144,11 @@ class MarkerPanel(QWidget):
         filters = QHBoxLayout()
         self.search = QLineEdit(self)
         self.search.setPlaceholderText('搜索名称或备注')
+        self.search.setAccessibleName('搜索标记名称或备注')
         self.search.setClearButtonEnabled(True)
         filters.addWidget(self.search, 1)
-        self.filter_btn = QPushButton('筛选 ▾', self)
+        self.filter_btn = QPushButton(FIF.FILTER.qicon(), '筛选', self)
+        self.filter_btn.setIconSize(QSize(13, 13))
         self.filter_btn.clicked.connect(self._show_filters)
         filters.addWidget(self.filter_btn)
         layout.addLayout(filters)
@@ -149,26 +157,36 @@ class MarkerPanel(QWidget):
         self.proxy.setSourceModel(self.model)
         self.table = MarkerTableView(self)
         self.table.setModel(self.proxy)
+        self.table.setAccessibleName('标记与区间')
+        self.empty = EmptyStateOverlay(self.table.viewport(), icon=FIF.FLAG, title='暂无标记')
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._row_menu = ObjectMenuBinding(self, self.table, self._menu)
         self.table.doubleClicked.connect(lambda _: self.edit_selected())
         self.table.selectionModel().currentRowChanged.connect(self._selection)
         layout.addWidget(self.table, 1)
-        buttons = QHBoxLayout()
+        buttons = QGridLayout()
         self.new_point = QPushButton('新增点', self)
         self.new_interval = QPushButton('新区间', self)
         self.new_point.clicked.connect(lambda: self.edit(MarkerRecord()) if self.view else None)
         self.new_interval.clicked.connect(self.make_interval)
         self.table.selectionModel().selectionChanged.connect(self._sync_interval_label)
+        buttons.addWidget(self.new_point, 0, 0)
+        buttons.addWidget(self.new_interval, 0, 1)
+        self.selection_btn = None
         if allow_processing:
-            selection = QPushButton('所选区间 ▾', self)
-            selection.clicked.connect(lambda: self._show_selection_menu(selection))
-            buttons.addWidget(selection)
-        export = QPushButton('导出 ▾', self)
-        export.clicked.connect(lambda: self._show_export_menu(export))
-        for button in (self.new_point, self.new_interval, export):
-            buttons.addWidget(button)
+            # The processing drawer is 320 px wide. Keep both rows usable at high DPI.
+            self.selection_btn = QPushButton(FIF.CUT.qicon(), '所选区间', self)
+            self.selection_btn.setIconSize(QSize(14, 14))
+            self.selection_btn.clicked.connect(lambda: self._show_selection_menu(self.selection_btn))
+            buttons.addWidget(self.selection_btn, 1, 0)
+        self.export_btn = QPushButton(FIF.DOWNLOAD.qicon(), '导出', self)
+        self.export_btn.setIconSize(QSize(14, 14))
+        self.export_btn.clicked.connect(lambda: self._show_export_menu(self.export_btn))
+        export_cell = (1, 1) if allow_processing else (0, 2)
+        buttons.addWidget(self.export_btn, *export_cell)
+        for column in range(2 if allow_processing else 3):
+            buttons.setColumnStretch(column, 1)
         layout.addLayout(buttons)
         self.message = QLabel(self)
         self.message.setWordWrap(True)
@@ -184,6 +202,7 @@ class MarkerPanel(QWidget):
             shortcut.activated.connect(callback)
             self._shortcuts.append(shortcut)
         self.apply_theme(isDarkTheme())
+        self._populate(())
 
     def apply_theme(self, dark):
         self.setStyleSheet(marker_style(dark))
@@ -198,8 +217,6 @@ class MarkerPanel(QWidget):
         self.scope.setCurrentIndex(0)
         self.scope.blockSignals(False)
         self._populate(view.rows if view else ())
-        for button in (self.new_point, self.new_interval):
-            button.setEnabled(bool(view and not view.read_only))
 
     def _populate(self, rows):
         selected = {row['uid'] for row in self._selected_rows()}
@@ -207,6 +224,13 @@ class MarkerPanel(QWidget):
         selection = self.table.selectionModel()
         blocker = QSignalBlocker(selection)
         self.model.set_rows(rows)
+        self.scope.setEnabled(self.view is not None)
+        self.export_btn.setEnabled(bool(self._views))
+        editable = bool(self.view and not self.view.read_only)
+        self.new_point.setEnabled(editable)
+        self.new_interval.setEnabled(editable)
+        if self.selection_btn is not None:
+            self.selection_btn.setEnabled(editable and bool(rows))
         if self.proxy.purpose not in {row['purpose'] for row in rows}:
             self.proxy.purpose = ''
         self._filter()
@@ -223,10 +247,12 @@ class MarkerPanel(QWidget):
     def _filter(self, *_):
         self.proxy.query = self.search.text().strip().casefold()
         active = sum(bool(value) for value in (self.proxy.kind, self.proxy.purpose, self.proxy.status))
-        self.filter_btn.setText(f'筛选 {active} ▾' if active else '筛选 ▾')
+        self.filter_btn.setText(f'筛选 {active}' if active else '筛选')
         self.proxy.invalidateFilter()
         visible, total = self.proxy.rowCount(), self.model.rowCount()
         self.count_label.setText(f'{total} 条记录' if visible == total else f'{visible} / {total} 条记录')
+        self.empty.set_title('无匹配标记' if total else '暂无标记')
+        self.empty.setVisible(not visible)
 
     def _show_filters(self):
         menu = make_menu(self)
@@ -449,6 +475,8 @@ class MarkerPanel(QWidget):
     def request(self, action, payload):
         token = uuid4().hex
         self._requests[token] = (action, payload)
+        if action == 'project' and not self.model.rowCount():
+            self.empty.set_title('正在读取标记…')
         self.operation.emit(action, {'token': token, **payload})
 
     def _confirm_trace_selection(self, result, view):
@@ -483,6 +511,8 @@ class MarkerPanel(QWidget):
         if action == 'preview' and payload['view'] is not self.view:
             return
         if error:
+            if action == 'project' and not self.model.rowCount():
+                self.empty.set_title('标记读取失败')
             self._set_message(error)
             if action == 'save' and self.editor:
                 self.editor.failed(error)

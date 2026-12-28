@@ -1,6 +1,7 @@
 """Small, theme-aware form primitives shared by marker tools."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QFormLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+from qfluentwidgets import FluentIcon as FIF, Theme
 
 from ui import constants
 from ui.design_tokens import color, radius, rgba
@@ -50,6 +51,7 @@ def marker_style(dark):
     """Scoped by the receiving marker widget; use the application's existing tokens."""
     surface, text = color('bg_surface', dark), color('text_primary', dark)
     border, accent = color('border_default', dark), color('primary', dark)
+    chevron = FIF.ARROW_DOWN.path(Theme.DARK if dark else Theme.LIGHT)
     return (
         f'QWidget#markerListPanel, QDialog#markerEditor {{background:{surface}; color:{text};}}'
         'QScrollArea#markerEditorScroll {border:0; background:transparent;}'
@@ -59,15 +61,19 @@ def marker_style(dark):
         f'QLabel#markerRangePreview {{background:{rgba("primary", .12, dark)};'
         f' color:{text}; padding:8px; border-radius:{radius()}px;}}'
         f'QLabel#markerSaveError {{color:{color("error", dark)};}}'
-        'QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {'
+        'QLineEdit, QComboBox, QPlainTextEdit {'
         f' background:{surface}; color:{text}; border:1px solid {border};'
         f' border-radius:{radius("sm")}px; padding:5px 7px;}}'
-        f'QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {{border-color:{accent};}}'
-        f'QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{color:{color("text_muted", dark)};'
+        f'QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{border-color:{accent};}}'
+        'QComboBox::drop-down {border:0; width:24px;}'
+        f'QComboBox::down-arrow {{image:url({chevron}); width:11px; height:11px;}}'
+        'QSpinBox QLineEdit {background: transparent; border:0; padding:0;}'
+        f'QLineEdit:disabled, QComboBox:disabled {{color:{color("text_muted", dark)};'
         f' background:{color("bg_subtle", dark)};}}'
         f'QPushButton {{min-height:20px; padding:5px 10px; border:1px solid {border};'
         f' border-radius:{radius()}px; background:{surface}; color:{text};}}'
         f'QPushButton:hover {{background:{color("bg_muted", dark)};}}'
+        f'QPushButton:pressed {{background:{rgba("primary", .12, dark)};}}'
         f'QPushButton:focus {{border:1px solid {accent};}}'
         f'QPushButton:disabled {{color:{color("text_muted", dark)};}}'
         f'QPushButton#markerSave {{background:{accent}; color:{color("text_inverse", dark)}; border-color:{accent};}}'
