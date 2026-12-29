@@ -43,7 +43,7 @@ def style_plot_item(plot_item: pg.PlotItem, dark: bool, *,
 
     :param colorbar_axis: BScanView 色标轴（ColorBarItem.axis）一并同步。
     :param grid: 是否叠加淡网格。仅曲线类视图（AScan / 高程剖面）适用；
-        图像类（B-Scan / 深度切片）套网格会盖住数据，保持默认 False。
+        图像类（B-Scan / C 扫切片）套网格会盖住数据，保持默认 False。
     :return: 前景色值，供调用方同步曲线/图例等颜色。
 
     使用完整颜色值，Qt 和 pyqtgraph 均可解析；不依赖库特有的颜色名简写。

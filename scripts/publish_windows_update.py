@@ -11,11 +11,15 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+from urllib.parse import urljoin
 import xml.etree.ElementTree as ET
 
 from core.storage_primitives import atomic_write_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
+from mygpr.infrastructure.updates import delta
+from mygpr.infrastructure.updates.delivery import ELEMENT, Offer, authenticate
 from mygpr.infrastructure.updates.configuration import https_url, windows_build_version
 
 NAMESPACE = 'http://www.andymatuschak.org/xml-namespaces/sparkle'
@@ -42,7 +46,41 @@ def public_key(tool: Path, private_key: Path) -> str:
     return keys[0]
 
 
-def make_appcast(*, version, url, notes_url, signature, length):
+def prepare_patch(args, base, manifest, tool, key, pub, signature):
+    """Sign only exact frozen trees. The full installer's provenance binds the target inventory."""
+    target = args.build_manifest.parent / 'dist/MyGPR'
+    before = delta.digest(base / delta.INVENTORY)
+    after = delta.digest(target / delta.INVENTORY)
+    if manifest.get('inventory_sha256') != after or delta.version(target) != args.version:
+        raise ValueError('Frozen tree does not match the full build')
+    previous = json.loads((base / '_internal/windows-build.json').read_text(encoding='utf-8'))
+    if (previous['update_public_key'] != pub or previous['architecture'] != manifest['architecture']
+            or manifest['architecture'].lower() not in ('amd64', 'x86_64')
+            or previous['python'].split('.')[:2] != manifest['python'].split('.')[:2]):
+        raise ValueError('Incompatible signing key, architecture or Python ABI')
+    source_version = delta.version(base)
+    name = f'MyGPR-{source_version}-to-{args.version}-Windows-x64.zip'
+    with tempfile.TemporaryDirectory(dir=args.output) as folder:
+        archive = Path(folder) / name
+        delta.build(base, target, archive)
+        offer = Offer(args.channel, source_version, args.version, before, after, urljoin(args.url, name),
+                      archive.stat().st_size, delta.digest(archive), args.url, args.installer.stat().st_size,
+                      manifest['installer_sha256'], signature)
+        print(f'{name}: {offer.size} / {offer.full_size} bytes (saved {1-offer.size/offer.full_size:.2%})')
+        if offer.size * 5 > offer.full_size * 3:
+            return None
+        offer.validate()
+        descriptor = Path(folder) / 'offer'
+        descriptor.write_bytes(offer.payload())
+        signed = subprocess.check_output([str(tool), 'sign', '--private-key-file', str(key), str(descriptor)],
+                                         text=True).strip()
+        token = offer.token(signed)
+        authenticate(token, tool, pub)
+        archive.replace(args.output / name)
+        return token
+
+
+def make_appcast(*, version, url, notes_url, signature, length, patches=()):
     https_url(url)
     https_url(notes_url)
     if not url.endswith('.exe') or len(base64.b64decode(signature, validate=True)) != 64:
@@ -62,6 +100,9 @@ def make_appcast(*, version, url, notes_url, signature, length):
         f'{{{NAMESPACE}}}edSignature': signature,
         f'{{{NAMESPACE}}}installerArguments': '/SILENT /SP- /NOICONS /NORESTART /MYGPRUPDATE=1',
     })
+    for token in patches:
+        if token:
+            ET.SubElement(item, ELEMENT).text = token
     return ET.tostring(rss, encoding='utf-8', xml_declaration=True)
 
 
@@ -72,6 +113,8 @@ def main():
     parser.add_argument('--generate-key', action='store_true')
     parser.add_argument('--installer', type=Path)
     parser.add_argument('--build-manifest', type=Path)
+    parser.add_argument('--delta-from', type=Path, action='append', default=[],
+                        help='Previous immutable dist/MyGPR directory (up to four)')
     parser.add_argument('--version')
     parser.add_argument('--url')
     parser.add_argument('--notes-url')
@@ -112,7 +155,10 @@ def main():
     subprocess.run([str(tool), 'verify', '--public-key', pub, '--signature', signature,
                     str(args.installer)], check=True, capture_output=True)
     args.output.mkdir(parents=True, exist_ok=True)
-    payload = make_appcast(version=args.version, url=args.url, notes_url=args.notes_url,
+    if len(args.delta_from) > 4:
+        parser.error('At most four base builds')
+    patches = [prepare_patch(args, base, manifest, tool, key, pub, signature) for base in args.delta_from]
+    payload = make_appcast(patches=patches, version=args.version, url=args.url, notes_url=args.notes_url,
                            signature=signature, length=args.installer.stat().st_size)
     atomic_write_bytes(args.output / 'appcast.xml', payload)
     atomic_write_bytes(args.output / 'WINDOWS-SHA256SUMS.txt', f'{digest}  {args.installer.name}\n'.encode('utf-8'))

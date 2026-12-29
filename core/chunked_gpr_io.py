@@ -307,6 +307,43 @@ def _validated_npz_members(archive: zipfile.ZipFile) -> list[str]:
     return names
 
 
+def npz_matrix_key(keys: list[str]) -> str:
+    """Use the same member for preflight, direct reading and staged imports."""
+    if not keys:
+        raise ValueError("NPZ 内未找到 NPY 数组。")
+    for preferred in ("matrix", "data", "bscan", "radargram", "arr_0"):
+        for key in keys:
+            if key.lower() == preferred:
+                return key
+    return keys[0]
+
+
+def read_npz_axes(npz: Any, shape: tuple[int, ...]) -> dict[str, np.ndarray]:
+    """Validate declared dimensions and bytes before allocating an axis."""
+    axes = {}
+    for key in ("distance_axis_m", "time_axis_ns", "depth_axis_m"):
+        if key not in npz.files:
+            continue
+        expected = shape[1] if key == "distance_axis_m" else shape[0]
+        with npz.zip.open(key + ".npy") as stream:
+            version = np.lib.format.read_magic(stream)
+            reader = (np.lib.format.read_array_header_1_0 if version == (1, 0)
+                      else np.lib.format.read_array_header_2_0)
+            dimensions, _, dtype = reader(stream, max_header_size=MAX_NPY_HEADER_BYTES)
+            size = expected * dtype.itemsize
+            if (dimensions != (expected,) or dtype.kind not in "fiu"
+                    or expected <= 0 or max(size, expected * 4) > MAX_AXIS_BYTES):
+                raise ValueError(f"NPZ axis is invalid or too large: {key}, shape={dimensions}")
+            payload = stream.read(size + 1)
+            if len(payload) != size:
+                raise ValueError(f"NPZ axis payload size mismatch: {key}")
+        axis = np.frombuffer(payload, dtype=dtype).astype(np.float32)
+        if not np.all(np.isfinite(axis)):
+            raise ValueError(f"NPZ axis is nonfinite: {key}")
+        axes[key] = axis
+    return axes
+
+
 def read_npz_metadata(npz: Any) -> dict[str, Any]:
     """Read one bounded JSON scalar without allowing NPY array allocation."""
     if 'metadata' not in npz:
@@ -354,7 +391,7 @@ def load_npz_for_import(
             names = _validated_npz_members(archive)
             if not names:
                 raise ValueError(f"NPZ does not contain NPY arrays: {src}")
-            matrix_member = "matrix.npy" if "matrix.npy" in names else names[0]
+            matrix_member = npz_matrix_key([name[:-4] for name in names]) + ".npy"
             matrix_info = archive.getinfo(matrix_member)
             _require_output_space(out_path, int(matrix_info.file_size))
             _extract_zip_member_chunked(
@@ -367,15 +404,9 @@ def load_npz_for_import(
         matrix = np.load(out_path, mmap_mode="r+", allow_pickle=False)
         if matrix.ndim != 2 or matrix.dtype.kind not in "biufc":
             raise ValueError(f"GPR matrix must be a numeric 2D array, got shape={matrix.shape!r}, dtype={matrix.dtype}")
-        axes: dict[str, np.ndarray] = {}
         with np.load(src, allow_pickle=False) as npz:
             metadata = read_npz_metadata(npz)
-            for key in ("distance_axis_m", "time_axis_ns", "depth_axis_m"):
-                if key in npz:
-                    axis = np.asarray(npz[key], dtype=np.float32)
-                    if axis.ndim != 1 or axis.nbytes > MAX_AXIS_BYTES:
-                        raise ValueError(f"NPZ axis is invalid or too large: {key}, shape={axis.shape}")
-                    axes[key] = axis
+            axes = read_npz_axes(npz, matrix.shape)
         completed = True
         return matrix, axes, metadata
     finally:

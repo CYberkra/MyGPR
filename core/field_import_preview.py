@@ -161,12 +161,11 @@ def _sample_numeric_csv(
 
 def _npz_matrix_shape(path: Path) -> tuple[tuple[int, ...], str]:
     """Read an embedded NPY header without decompressing the matrix payload."""
+    from core.chunked_gpr_io import npz_matrix_key
+
     with zipfile.ZipFile(path, "r") as archive:
-        names = [name for name in archive.namelist() if name.lower().endswith(".npy")]
-        if not names:
-            raise ValueError("NPZ 内未找到 NPY 数组。")
-        preferred = ["matrix.npy", "data.npy", "bscan.npy", "radargram.npy", "arr_0.npy"]
-        member = next((name for wanted in preferred for name in names if Path(name).name.lower() == wanted), names[0])
+        keys = [name[:-4] for name in archive.namelist() if name.endswith(".npy")]
+        member = npz_matrix_key(keys) + ".npy"
         with archive.open(member, "r") as fh:
             version = np.lib.format.read_magic(fh)
             if version == (1, 0):

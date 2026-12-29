@@ -70,7 +70,9 @@ def test_dzt_header_fields_match_manifest() -> None:
     assert info["a_scan_length"] == header_spec["rh_nsamp"]
     assert info["bits_per_sample"] == header_spec["rh_bits"]
     assert info["total_time_ns"] == pytest.approx(header_spec["rhf_range_ns"])
-    assert info["trace_interval_m"] == pytest.approx(header_spec["rhf_spm"])
+    assert info["scans_per_meter"] == pytest.approx(header_spec["rhf_spm"])
+    assert info["trace_interval_m"] == pytest.approx(0.02)
+    assert info["distance_axis_m"][-1] == pytest.approx(0.62)
     assert info["channels"] == header_spec["rh_nchan"]
 
 
@@ -230,3 +232,37 @@ def test_full_dt1_matrix_statistics_match_manifest() -> None:
     assert float(x.min()) == pytest.approx(stats["min"], abs=1e-3)
     assert float(x.max()) == pytest.approx(stats["max"], abs=1e-3)
     assert float(np.sqrt((x**2).mean())) == pytest.approx(stats["rms"], rel=1e-6)
+
+
+@pytest.mark.parametrize('density,step', [(50., .02), (.5, 2.), (0., 0.), (-2., 0.),
+                                         (float('nan'), 0.), (float('inf'), 0.)])
+def test_dzt_density_and_invalid_values(tmp_path, density, step):
+    head = bytearray(1024)
+    struct.pack_into('<5h5f', head, 0, 255, 1, 4, 16, 0, 100., density, 0., 7., 48.)
+    struct.pack_into('<h', head, 52, 1)
+    path = tmp_path / 'density.dzt'
+    path.write_bytes(head + (np.arange(12, dtype='<u2') + 32768).tobytes())
+    result = auto_load_data(path)
+    np.testing.assert_array_equal(result['data'], np.arange(12).reshape(3, 4).T)
+    info = result['header_info']
+    assert info['trace_interval_m'] == pytest.approx(step)
+    assert info['scans_per_second'] == 100.
+    assert info['position_ns'] == 7.
+    if step:
+        assert info['scans_per_meter'] == density
+        np.testing.assert_allclose(info['distance_axis_m'], [0, step, 2 * step])
+    else:
+        assert info['scans_per_meter'] == 0.
+        assert info['distance_axis_status'] == 'unknown'
+        assert info['distance_axis_m'] is None
+
+
+@pytest.mark.parametrize('channels,extra', [(2, 0), (1, 1)])
+def test_dzt_rejects_multichannel_or_partial_trace(tmp_path, channels, extra):
+    head = bytearray(1024)
+    struct.pack_into('<3h', head, 2, 1, 4, 16)
+    struct.pack_into('<h', head, 52, channels)
+    path = tmp_path / 'invalid.dzt'
+    path.write_bytes(head + bytes(16 + extra))
+    with pytest.raises(GPRFormatReadError, match='DZT'):
+        auto_load_data(path)

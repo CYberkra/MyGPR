@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""ProcessingChain — 处理/解释/深度切片 的子接线器。
+"""ProcessingChain — 处理/解释/C 扫切片 的子接线器。
 
 域归属（PageCoordinator 拆分的三段之一）：
 - 处理执行（run_requested/cancel/run_finished）与运行态快照语义；
 - AutoTune 调参；方法库装载；处理页 B-scan 成果预览选择；
 - 速度分析（velocity token 门卫：代次 + 项目 + 测线三重校验）；
 - 界面解释标注会话（打开/点位/保存/自动追踪）；
-- 深度切片（空间页预览请求 → 代数交付门卫 → 存为图层）。
+- C 扫切片（空间页请求、后台读取和回包校验）。
 
 运行态（处理任务 id、提交代、取消标记、完成提示旗标、预览旗标、
 velocity token）的本类是唯一所有者；当前测线经
@@ -49,7 +49,7 @@ class ProcessingChain:
 
     # ============================================================ 信号注册
     def connect_all(self) -> None:
-        """处理域接线：处理页/解释页/空间页(深度切片) + 处理/解释/项目控制器。"""
+        """处理域接线：处理页/解释页/空间页(C 扫切片) + 处理/解释/项目控制器。"""
         co = self._co
         processing = co.page('processingInterface')
         interpretation = co.page('interpretationInterface')
@@ -108,11 +108,7 @@ class ProcessingChain:
             interpretation.borehole_compare_requested.connect(ic0.compare_boreholes)
             interpretation.borehole_refresh_requested.connect(ic0.load_boreholes)
 
-        # ---------------- 空间信息页：深度切片域
-        spatial.depth_preview_requested.connect(self.on_depth_preview_requested)
-        spatial.save_depth_layer_requested.connect(
-            self.on_save_depth_layer_requested)
-
+        # ---------------- 空间信息页：C 扫切片域
         if hasattr(spatial, 'cscan_preview_requested'):
             spatial.cscan_preview_requested.connect(self.on_cscan_preview_requested)
         if hasattr(spatial, 'cscan_preview_invalidated'):
@@ -157,7 +153,7 @@ class ProcessingChain:
                 lambda message: self._co.infobar('error', '钻孔验证', message))
             ic.busy_changed.connect(interpretation.set_busy)
 
-        # ---------------- 项目控制器：深度切片回包（代数门卫在本链）
+        # ---------------- 项目控制器：成果和测线预览
         pc = co.project_controller
         if pc is not None:
             if (hasattr(pc, 'artifact_catalog_failed') and hasattr(pc, 'refresh_artifacts')
@@ -188,9 +184,6 @@ class ProcessingChain:
             interpretation.dielectric_apply_requested.connect(
                 lambda value: pc.apply_dielectric(str(self._co.project.current_line_id), float(value)))
             pc.artifacts_updated.connect(self._on_reconfigure_artifacts)
-            pc.depth_preview_ready.connect(self.on_depth_preview_ready)
-            pc.depth_layer_saved.connect(self.on_depth_layer_saved)
-            pc.depth_save_failed.connect(self.on_depth_save_failed)
 
     # ============================================================ 处理域
     def on_methods_loaded(self, methods: list) -> None:
@@ -638,47 +631,7 @@ class ProcessingChain:
         self._co.page('interpretationInterface').set_session_info('已保存')
         self._co.infobar('success', '界面解释标注', message or '标注已保存')
 
-    # ============================================================ 深度切片域
-    def on_depth_preview_requested(self, line_ids: list, cell_size_m: float = 1.0) -> None:
-        """空间页切到深度切片段 / 勾选变化 → 请求界面深度预览。"""
-        pc = self._co.project_controller
-        if pc is None or not self._co.require_project():
-            return
-        pc.request_depth_preview(list(line_ids or []), float(cell_size_m or 1.0))
-
-    def on_depth_preview_ready(self, payload: dict, line_ids: list,
-                               cell_size_m: float, generation: int) -> None:
-        """深度预览回包交付门卫：代数过期即丢弃，再交给空间页渲染。
-
-        双层防护 ②：worker 发射时的代数经信号快照传递；本 slot 在主线程
-        执行，若期间项目关闭/新请求已推进代数，则此回包已失效。
-        """
-        pc = self._co.project_controller
-        if pc is None:
-            return
-        if generation != pc.depth_preview_generation:
-            return
-        self._co.page('spatialInterface').set_depth_grid(
-            payload, line_ids, cell_size_m)
-
-    def on_save_depth_layer_requested(self, line_ids: list, cell_size_m: float) -> None:
-        """空间页「存为图层」→ 提交网格化界面深度图层 job。"""
-        pc = self._co.project_controller
-        if pc is None or not self._co.require_project():
-            return
-        pc.submit_depth_layer(list(line_ids or []), float(cell_size_m or 1.0))
-
-    def on_depth_layer_saved(self, job_id: str, line_ids: list, cell_size_m: float) -> None:
-        """深度图层 job 完成 → 日志 + InfoBar（无图层列表页，无需刷新）。"""
-        self._co.infobar('success', '深度图层',
-                         f'已保存 {len(line_ids)} 条测线的界面深度图层'
-                         f'（格网 {cell_size_m:.2f} m）')
-        self._co.log_message(
-            f'SUCCESS 深度图层已保存：{len(line_ids)} 条测线，任务 {job_id[:8]}…')
-
-    def on_depth_save_failed(self, message: str) -> None:
-        self._co.infobar('error', '深度图层', message or '深度图层任务失败', duration=8000)
-
+    # ============================================================ C 扫切片域
     def invalidate_cscan_preview(self) -> None:
         self._cscan_generation = getattr(self, '_cscan_generation', 0) + 1
 

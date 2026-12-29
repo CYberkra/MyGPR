@@ -91,6 +91,36 @@ def test_compute_levels_respects_percentile_args() -> None:
     assert vmax == pytest.approx(89.1, rel=1e-6)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int16])
+@pytest.mark.parametrize("percentiles", [(2., 98.), (3.75, 91.25), (0., 100.)])
+def test_display_levels_match_separate_float64_selections_without_mutation(dtype, percentiles):
+    data = (np.random.default_rng(37).normal(size=(43, 65)) * 100).astype(dtype)
+    if dtype == np.float32:
+        data[0, :3] = np.nan, np.inf, -np.inf
+    original = data.copy()
+    for pixels in (data, data[:, ::-2].T):
+        values = pixels[np.isfinite(pixels)].astype(np.float64)
+        expected = tuple(float(np.percentile(values, p)) for p in percentiles)
+        assert compute_levels(pixels, *percentiles) == expected
+        np.testing.assert_array_equal(data, original)
+
+
+def test_display_levels_select_both_percentiles_on_one_private_copy(monkeypatch):
+    pixels = np.arange(1000, dtype=np.float64).reshape(20, 50)
+    original = np.percentile
+    calls = []
+
+    def select(values, q, **kwargs):
+        assert not np.shares_memory(values, pixels)
+        assert kwargs.get("overwrite_input")
+        calls.append(tuple(q))
+        return original(values, q, **kwargs)
+
+    monkeypatch.setattr(np, "percentile", select)
+    compute_levels(pixels)
+    assert calls == [(2., 98.)]
+
+
 @pytest.mark.unit
 def test_make_preview_bundle_counts_and_axes() -> None:
     rng = np.random.default_rng(1)

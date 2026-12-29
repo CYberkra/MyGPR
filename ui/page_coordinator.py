@@ -9,7 +9,7 @@
     - ``project``   :class:`ui.coordinator_project.ProjectChain`
       项目生命周期、测线/成果/预览扇出、导入/预检/传感器同步、成果删除链；
     - ``processing`` :class:`ui.coordinator_processing.ProcessingChain`
-      处理执行、AutoTune、速度分析、深度切片、B-scan 预览、解释会话；
+      处理执行、AutoTune、速度分析、C 扫切片、B-scan 预览、解释会话；
     - ``jobs``      :class:`ui.coordinator_jobs.JobHub`
       任务事件对 JobTable/MiniJobList×2 三视图的同构扇出、取消与清理。
 

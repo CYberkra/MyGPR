@@ -34,7 +34,7 @@ ui/                            # PyQt6 前端
   main_window.py               # FluentWindow 纯组装器（六页/顶部 SlimSegment 页签/主题/竖向 QSplitter 面板/快捷键/后端门控）
   page_coordinator.py          # 跨页信号链薄门面（窗口服务接口 + 三段委派）
   coordinator_project.py       #   └ ProjectChain：项目/测线/成果/导入/删除链
-  coordinator_processing.py    #   └ ProcessingChain：处理/AutoTune/速度/深度切片/解释
+  coordinator_processing.py    #   └ ProcessingChain：处理/AutoTune/速度/C 扫切片/解释
   coordinator_jobs.py          #   └ JobHub：任务事件三视图同构扇出、取消/清理
   dialogs.py                   # 接线器/controllers 许可的唯一对话框模块（函数式 API）
   geo_utils.py                 # 覆盖统计纯函数（haversine，无 Qt 依赖）

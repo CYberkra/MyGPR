@@ -20,6 +20,13 @@
       "references": ["mygpr/domain/markers/models.py", "mygpr/infrastructure/persistence/marker_adapter.py"]
     },
     {
+      "schema": "mygpr.windows_delta.v1",
+      "owner": "application-distribution",
+      "mutable": false,
+      "migration_policy": "new-schema-on-breaking-change; unsupported deltas use the full installer",
+      "references": ["mygpr/infrastructure/updates/delivery.py", "scripts/publish_windows_update.py"]
+    },
+    {
       "schema": "mygpr.windows_updates.v1",
       "owner": "application-distribution",
       "mutable": false,

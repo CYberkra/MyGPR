@@ -134,6 +134,7 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
         # 显示动态范围（百分位裁切）：全局显示设置调整，不改数据
         self._p_low, self._p_high = _restored_levels(default_levels)
         self._matrix = None               # 当前显示矩阵（供重算色阶/刷新用）
+        self._level_cache = None
         # 图内标题开关：结果网格卡关闭（卡头已是唯一信息源，图内标题
         # 重复且占绘图面积，2026-09-27 美术打磨 B）；放大/全屏保持显示
         self._title_visible = True
@@ -642,9 +643,16 @@ class BScanView(BScanMarkerEventsMixin, BScanSelectionMixin, BScanTimeWindowMixi
         self.set_qc_local_mask(None)
         self._clear_view_selection()
         self._image_item.clear()
+        # pyqtgraph 0.14 clears the input, but keeps the last QImage, its
+        # optional ARGB buffers and the full index arrays for transparent pixels.
+        # Drop these on explicit clear only. setImage/render rebuild them lazily.
+        for name in ('qimage', '_displayBuffer', '_processingBuffer', '_imageNanLocations'):
+            if getattr(self._image_item, name, None) is not None:
+                setattr(self._image_item, name, None)
         self._scatter.setData([])
         self._image_shape = None
         self._matrix = None
+        self._level_cache = None
         self._gain_cache = None
         self._envelope_cache = None
         if self._wiggle_item is not None:

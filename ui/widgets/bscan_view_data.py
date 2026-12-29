@@ -89,6 +89,7 @@ class BScanViewDataMixin:
                    if self._title_visible else ''),
             x_label=getattr(bundle, 'x_label', '道数'),
             y_label=getattr(bundle, 'y_label', '采样点'),
+            level_cache=getattr(bundle, 'level_cache', None),
         )
         # 十字光标读数用物理轴元数据（可选；与显示矩阵同降采样）
         self._trace_axis_m = getattr(bundle, 'trace_axis_m', None)
@@ -119,7 +120,7 @@ class BScanViewDataMixin:
             self._refresh_gain_render()
 
     def set_matrix(self, matrix, vmin, vmax, *,
-                   title="", x_label="道数", y_label="采样点") -> None:
+                   title="", x_label="道数", y_label="采样点", level_cache=None) -> None:
         """matrix 为 (samples, traces)，零拷贝视图直接显示。
 
         row-major 语义下 array[r, c] → (x=c, y=r)，故 (samples, traces)
@@ -155,6 +156,7 @@ class BScanViewDataMixin:
         self._hide_crosshair()
         self._clear_view_selection()
         self._matrix = view
+        self._level_cache = level_cache
         # 直接 set_matrix 的调用方没有物理轴元数据，读数退回索引显示
         self._trace_axis_m = None
         self._sample_axis = None
@@ -435,9 +437,13 @@ class BScanViewDataMixin:
         else:
             # 色阶在**增益后**矩阵上取百分位：增益与百分位正交（增益纵向拉平、
             # 百分位横向裁剪），顺序为先增益、再取百分位
-            vmin, vmax = compute_display_levels(
-                self._levels_source_for_view(self._gain_applied(self._matrix)),
-                p_low=self._p_low, p_high=self._p_high)
+            pixels = self._levels_source_for_view(self._gain_applied(self._matrix))
+            levels = None
+            if self._level_cache is not None:
+                levels = self._level_cache.lookup(pixels, self._p_low, self._p_high)
+            if levels is None:
+                levels = compute_display_levels(pixels, p_low=self._p_low, p_high=self._p_high)
+            vmin, vmax = levels
             if self.display_mode is BScanDisplayMode.ENVELOPE:
                 vmin, vmax = 0.0, max(float(vmax), 1e-12) / self._contrast
             else:

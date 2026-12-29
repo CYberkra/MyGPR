@@ -21,6 +21,8 @@ from typing import Any, Callable
 
 import numpy as np
 
+from core.gpr_axis_metadata import axis_metadata, uniform_axis_step
+
 try:  # optional, only needed for .h5/.hdf5
     import h5py  # type: ignore
 except (ImportError, OSError):  # pragma: no cover - optional runtime dependency
@@ -146,9 +148,7 @@ class GPRDataSet:
         payload = {item.name: deepcopy(getattr(self, item.name)) for item in fields(self) if item.name not in buffers}
         payload["schema"] = GPR_DATA_SCHEMA
         payload["length_m"] = self.length_m
-        for key in ("distance_axis_status", "time_axis_endpoint", "time_cut_offset_ns", "time_step_s", "source_trace_offset", "is_depth", "is_elevation", "depth_max_m", "depth_step_m", "time_axis_status", "elevation_axis_m", "marker_maps", "marker_source_id", "marker_mapping_kind"):
-            if key in self.metadata:
-                payload[key] = self.metadata[key]
+        payload.update(axis_metadata(self.metadata))
         return payload
 
     def save_npz(
@@ -208,9 +208,15 @@ class GPRDataSet:
         if arr.ndim != 2:
             raise ValueError(f"GPR matrix must be 2D, got shape={arr.shape!r}")
         rows, cols = arr.shape
+        metadata = dict(metadata or {})
+        if length_m is None:
+            metadata.setdefault("distance_axis_status", "unknown")
+        if time_window_ns == 0:
+            metadata.setdefault("time_axis_status", "unknown")
         length = float(length_m if length_m is not None else max(cols - 1, 1))
         distance_axis_m = np.linspace(0.0, length, cols, dtype=np.float32)
-        time_axis_ns = np.linspace(0.0, float(time_window_ns), rows, dtype=np.float32)
+        time_axis_ns = np.linspace(0.0, float(time_window_ns), rows, dtype=np.float32,
+                                   endpoint=bool(metadata.get("time_axis_endpoint", True)))
         depth_axis_m = time_to_depth_axis(time_axis_ns, dielectric_constant)
         return cls(
             line_id=line_id,
@@ -222,7 +228,7 @@ class GPRDataSet:
             time_window_ns=float(time_window_ns),
             dielectric_constant=float(dielectric_constant),
             format_name=format_name,
-            metadata=metadata or {},
+            metadata=metadata,
         )
 
     @classmethod
@@ -639,30 +645,94 @@ def _load_numeric_csv(path: Path) -> np.ndarray:
     return np.asarray([row[:min_len] for row in rows], dtype=np.float32)
 
 
+def _npz_time_window(time, rows, stored_window, metadata):
+    """Restore sampling provenance without turning an unscaled matrix into a 250 ns survey."""
+    dt = uniform_axis_step(time) if time is not None else 0.0
+    span = float(time[-1]) - float(time[0]) if time is not None else 0.0
+    endpoint = metadata.get('time_axis_endpoint')
+    if endpoint is not None and not isinstance(endpoint, bool):
+        raise ValueError("Invalid NPZ time_axis_endpoint")
+    step_s = float(metadata.get('time_step_s') or 0.0)
+    # With no window declaration an explicit axis describes the first-to-last
+    # span. Only add a final bin when the producer declared a half-open window.
+    fallback = span + dt if endpoint is False else span
+    if time is None and step_s > 0:
+        if endpoint is None:
+            endpoint = metadata['time_axis_endpoint'] = False
+        fallback = step_s * 1e9 * (rows - int(endpoint))
+    window = float(stored_window if stored_window is not None else fallback)
+    if not np.isfinite(window) or window < 0 or not np.isfinite(step_s) or step_s < 0:
+        raise ValueError("Invalid NPZ time window or sample interval")
+    if step_s:
+        metadata['time_step_s'] = step_s
+    if endpoint is None and window > 0:
+        endpoint = time is None or np.isclose(span, window, rtol=1e-6, atol=0)
+        metadata['time_axis_endpoint'] = bool(endpoint)
+    if window == 0 and not (step_s and rows == 1):
+        metadata['time_axis_status'] = 'unknown'
+    else:
+        metadata.setdefault('time_axis_status', 'known')
+    if metadata['time_axis_status'] != 'unknown' and not step_s and rows > 1:
+        declared = window / (rows - int(bool(endpoint)))
+        if time is None or np.isclose(dt, declared, rtol=1e-6, atol=0):
+            dt = declared
+        if dt > 0:
+            metadata['time_step_s'] = dt * 1e-9
+    return window
+
+
 def _dataset_from_npz(src, line_id, matrix, axes, stored_meta, length_m, dielectric_constant):
     """Apply the same persisted header and explicit axes to both NPZ readers."""
     metadata = dict(stored_meta.get('metadata') or {})
-    for key in ('distance_axis_status', 'time_axis_endpoint', 'time_cut_offset_ns', 'time_step_s'):
-        if key in stored_meta:
-            metadata[key] = stored_meta[key]
+    metadata.update(axis_metadata(stored_meta))
     metadata.setdefault('source_name', src.name)
     staged = isinstance(matrix, np.memmap)
     if staged:
         metadata['staging_matrix_path'] = str(matrix.filename)
+
+    rows = matrix.shape[0]
     time = axes.get('time_axis_ns')
-    fallback_window = float(time[-1] - time[0]) if time is not None and len(time) else 250.0
+    window = _npz_time_window(time, rows, stored_meta.get('time_window_ns'), metadata)
+    dielectric = float(stored_meta.get('dielectric_constant', dielectric_constant))
+    if not np.isfinite(dielectric) or dielectric <= 0:
+        raise ValueError("Invalid NPZ dielectric constant")
+    if 'distance_axis_m' not in axes:
+        length_m = stored_meta.get('length_m', length_m)
+        if length_m is None:
+            step = float(stored_meta.get('trace_interval_m', metadata.get('trace_interval_m')) or 0.0)
+            length_m = step * (matrix.shape[1] - 1)
+        length_m = float(length_m)
+        if not np.isfinite(length_m):
+            raise ValueError("Invalid NPZ length_m")
+        if length_m <= 0:
+            metadata['distance_axis_status'] = 'unknown'
+            length_m = 0.0
+        else:
+            metadata.setdefault('distance_axis_status', 'provided_length')
+    else:
+        metadata.setdefault('distance_axis_status', 'known')
     dataset = GPRDataSet.from_matrix(
-        line_id, matrix, length_m=length_m,
-        time_window_ns=float(stored_meta.get('time_window_ns', fallback_window)),
-        dielectric_constant=float(stored_meta.get('dielectric_constant', dielectric_constant)),
+        line_id, matrix, length_m=length_m, time_window_ns=window,
+        dielectric_constant=dielectric,
         source_path=str(src), format_name='npz-dataset-chunked' if staged else 'npz-dataset',
         metadata=metadata,
     )
+    if time is None and metadata.get('time_cut_offset_ns') is not None:
+        offset = float(metadata['time_cut_offset_ns'])
+        if not np.isfinite(offset):
+            raise ValueError("Invalid NPZ time_cut_offset_ns")
+        dataset.time_axis_ns = np.linspace(offset, offset + window, rows, dtype=np.float32,
+                                           endpoint=bool(metadata.get('time_axis_endpoint')))
     for key, values in axes.items():
         setattr(dataset, key, values)
     if 'depth_axis_m' not in axes:
         dataset.depth_axis_m = time_to_depth_axis(dataset.time_axis_ns, dataset.dielectric_constant)
     return dataset
+
+
+def _matrix_metadata(src: Path, length_m: float | None) -> dict[str, Any]:
+    return {"source_name": src.name, "time_axis_status": "unknown",
+            "distance_axis_status": "provided_length" if length_m and length_m > 0 else "unknown"}
 
 
 def load_gpr_dataset(
@@ -710,12 +780,13 @@ def load_gpr_dataset(
         matrix = np.load(src, mmap_mode=mmap_mode, allow_pickle=False)
         fmt = "npy-matrix"
     elif suffix == ".npz":
-        from core.chunked_gpr_io import read_npz_metadata
+        from core.chunked_gpr_io import npz_matrix_key, read_npz_axes, read_npz_metadata
 
         with np.load(src, allow_pickle=False) as npz:
-            matrix = np.asarray(npz["matrix"] if "matrix" in npz else npz[npz.files[0]], dtype=np.float32)
-            axes = {key: np.asarray(npz[key], dtype=np.float32)
-                    for key in ('distance_axis_m', 'time_axis_ns', 'depth_axis_m') if key in npz}
+            matrix = np.asarray(npz[npz_matrix_key(npz.files)], dtype=np.float32)
+            if matrix.ndim != 2:
+                raise ValueError(f"GPR matrix must be 2D, got shape={matrix.shape!r}")
+            axes = read_npz_axes(npz, matrix.shape)
             stored_meta = read_npz_metadata(npz)
         return _dataset_from_npz(src, line_id, matrix, axes, stored_meta, length_m, dielectric_constant)
     elif suffix in {".h5", ".hdf5"}:
@@ -760,7 +831,7 @@ def load_gpr_dataset(
         raise ValueError(f"Unsupported GPR data format: {src.suffix}")
     return GPRDataSet.from_matrix(
         line_id, matrix, length_m=length_m, dielectric_constant=dielectric_constant,
-        source_path=str(src), format_name=fmt, metadata={"source_name": src.name},
+        source_path=str(src), format_name=fmt, metadata=_matrix_metadata(src, length_m),
     )
 
 
@@ -871,8 +942,7 @@ def load_gpr_dataset_for_import(
         raise ValueError(f"Unsupported GPR data format: {src.suffix}")
     # Matrix-only formats carry no physical calibration.  The numerical
     # fallback axes are useful internally but must not be presented as data.
-    metadata.update(time_axis_status="unknown",
-                    distance_axis_status="provided_length" if length_m and length_m > 0 else "unknown")
+    metadata.update(_matrix_metadata(src, length_m))
     ds = GPRDataSet.from_matrix(
         line_id, matrix, length_m=length_m, dielectric_constant=dielectric_constant,
         source_path=str(src), format_name=fmt, metadata=metadata,

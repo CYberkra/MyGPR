@@ -294,10 +294,9 @@ class ProjectChain:
         if co.project_controller is not None:
             co.project_controller.refresh_all_artifacts()  # 文件树「成果」视图
             co.project_controller.refresh_project_metadata()
-        # A→B 直切：清空空间页残留的 A 项目深度切片与勾选态，
-        # 否则非空 payload 守卫会压制 B 项目首次进入深度段的预览请求。
+        # 项目切换时清除旧 C 扫数据，并使在途读取失效。
         spatial = co.page('spatialInterface')
-        getattr(spatial, 'clear_all_spatial_grids', spatial.clear_depth_grid)()
+        spatial.clear_cscan_grid()
         # A→B 直切：B 项目首条预览回包到达前，清掉 A 项目残留画面，
         # 与 on_project_closed 的三页清空对称（P0-1）。新建/打开无测线
         # 项目时 lines_updated([]) 不触发新预览，不清则旧 B-Scan 永久残留。
@@ -350,10 +349,7 @@ class ProjectChain:
         spatial = co.page('spatialInterface')
         spatial.set_tracks([])
         spatial.set_lines([])
-        pc = co.project_controller
-        if pc is not None:
-            pc.invalidate_depth_previews()
-        getattr(spatial, 'clear_all_spatial_grids', spatial.clear_depth_grid)()
+        spatial.clear_cscan_grid()
         co.goto_page('projectInterface')
         co.log_message('INFO 项目已关闭，相关页面恢复未打开项目状态')
 

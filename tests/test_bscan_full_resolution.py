@@ -162,3 +162,86 @@ def test_clearing_view_releases_file_cache_even_with_gain_and_envelope(qapp):
         assert not path.exists()
     finally:
         view.close()
+
+
+def test_full_view_reuses_worker_levels_only_for_matching_pixels(qapp, monkeypatch):
+    from dataclasses import replace
+    from ui.widgets import bscan_view_data
+
+    raw = np.random.default_rng(23).standard_normal((60, 80), dtype=np.float32)
+    matrix, _, _ = facade.read_full_resolution_bscan(
+        raw.shape, lambda **kw: (raw, np.arange(60), np.arange(80)))
+    bundle = facade.build_preview_bundle('L01', matrix)
+    calls = []
+
+    def measure(pixels, **kw):
+        calls.append(pixels.shape)
+        return facade.compute_display_levels(pixels, **kw)
+
+    monkeypatch.setattr(bscan_view_data, 'compute_display_levels', measure)
+    view = BScanView()
+    try:
+        view.set_bundle(bundle)
+        view._refresh_selection_levels()
+        assert not calls
+        np.testing.assert_allclose(view._image_item.levels, [bundle.vmin, bundle.vmax])
+        view._plot.vb.setRange(xRange=(10, 40), yRange=(5, 20), padding=0)
+        view._refresh_selection_levels()
+        assert calls[-1] == (15, 30)
+        np.testing.assert_allclose(view._image_item.levels,
+                                   facade.compute_display_levels(raw[5:20, 10:40]))
+        view.fit_to_data()
+        view.set_display_levels(5, 95)
+        np.testing.assert_allclose(view._image_item.levels,
+                                   facade.compute_display_levels(raw, p_low=5, p_high=95))
+        view.set_display_levels(2, 98)
+        view.set_gain('tvg', db=12)
+        np.testing.assert_allclose(view._image_item.levels,
+                                   facade.compute_display_levels(view._image_item.image))
+        view.set_gain('off')
+        # Some preview tools replace only the matrix while retaining metadata.
+        other = raw + 100
+        other.setflags(write=False)
+        view.set_bundle(replace(bundle, matrix=other))
+        np.testing.assert_allclose(view._image_item.levels, facade.compute_display_levels(other))
+        view.set_matrix(raw, -1, 1)
+        np.testing.assert_allclose(view._image_item.levels, facade.compute_display_levels(raw))
+    finally:
+        view.close()
+
+
+def test_mutable_input_does_not_reuse_obsolete_bundle_levels(qapp):
+    data = np.arange(48, dtype='float32').reshape(6, 8)
+    bundle = facade.build_preview_bundle('L01', data)
+    data += 100
+    view = BScanView()
+    try:
+        view.set_bundle(bundle)
+        np.testing.assert_allclose(view._image_item.levels, facade.compute_display_levels(data))
+    finally:
+        view.close()
+
+
+def test_clear_releases_rendered_image_and_nan_indices_then_can_repaint(qapp):
+    import gc
+    import weakref
+
+    data = np.arange(80, dtype='float32').reshape(8, 10)
+    data[:, ::2] = np.nan
+    view = BScanView()
+    try:
+        view.set_matrix(data, 0, 80)
+        item = view._image_item
+        item.render()
+        refs = [weakref.ref(item.qimage), *(weakref.ref(a) for a in item._imageNanLocations)]
+        assert all(ref() is not None for ref in refs)
+        view.clear()
+        gc.collect()
+        assert all(ref() is None for ref in refs)
+        view.set_matrix(data, 0, 80)
+        item.render()
+        assert not item.qimage.isNull()
+        assert item.qimage.pixelColor(0, 0).alpha() == 0
+        assert item.qimage.pixelColor(1, 0).alpha() == 255
+    finally:
+        view.close()

@@ -73,21 +73,3 @@ class SpatialContextMenuMixin:
         count = self._map_view.prefetch_current_view()
         self._prefetch_label.setText(f'正在下载 {count} 张瓦片…' if count else '当前视野没有待下载瓦片')
         self.basemap_prefetch_requested.emit()
-
-    def _on_depth_slider_changed(self, value: int) -> None:
-        depth_m = value / 100.0
-        self._depth_value_label.setText(f'深度: {depth_m:.2f} m')
-        self._depth_view.set_isoline(depth_m)
-
-    def _on_depth_cell_changed(self, _value):
-        self.clear_depth_grid()
-        checked = [str(t.line_id) for t in self._checked_tracks()]
-        if checked:
-            self.depth_preview_requested.emit(checked, float(self._depth_cell_spin.value()))
-
-    def _on_save_depth_layer_clicked(self) -> None:
-        line_ids = list(self._depth_payload_line_ids)
-        if not line_ids or self._depth_view.value_range() is None:
-            return
-        self.save_depth_layer_requested.emit(
-            line_ids, float(self._depth_cell_spin.value()))

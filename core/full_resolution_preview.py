@@ -15,6 +15,7 @@ def _dispose(mapping, path):
 
 def read_full_resolution_window(shape, reader, *, cancel_requested=None,
                                 max_block_bytes=8 * 1024 * 1024):
+    """Return a read-only display snapshot and its complete row/column indices."""
     rows, columns = map(int, shape)
     if min(rows, columns) <= 0 or max_block_bytes < 4:
         raise ValueError('无有效 B-scan 数据或读取块大小')
@@ -31,8 +32,12 @@ def read_full_resolution_window(shape, reader, *, cancel_requested=None,
                                           shape=(rows, columns))
         # ndarray views retain this memmap. Close its OS handle before unlinking on Windows.
         finalizer = weakref.finalize(matrix, _dispose, matrix._mmap, path)
-        block_columns = min(columns, 2048, max_block_bytes // 4)
-        block_rows = max(1, min(rows, max_block_bytes // (4 * block_columns)))
+        capacity = max_block_bytes // 4
+        # Short, wide lines otherwise reopen the project for many tiny reads.
+        # Grow in 256-trace HDF5 chunks, bounding each int64 index at 256 KiB.
+        wide_columns = min(32768, capacity // rows) // 256 * 256
+        block_columns = min(columns, max(2048, wide_columns), capacity)
+        block_rows = min(rows, capacity // block_columns)
         for row in range(0, rows, block_rows):
             end_row = min(rows, row + block_rows)
             for column in range(0, columns, block_columns):
@@ -48,7 +53,12 @@ def read_full_resolution_window(shape, reader, *, cancel_requested=None,
                         or not np.array_equal(trace_index, np.arange(column, end_column))):
                     raise ValueError('B-scan 读取未返回完整分辨率数据；拒绝显示抽样结果')
                 matrix[row:end_row, column:end_column] = data
+                del data  # Release the previous tile before requesting the next.
+        if cancel_requested is not None and cancel_requested():
+            raise RuntimeError('全分辨率 B-scan 读取已取消')
         matrix.flush()
+        # Publish a completed display snapshot. No consumer writes to this cache.
+        matrix.setflags(write=False)
         completed = True
         return matrix, np.arange(rows, dtype=np.int64), np.arange(columns, dtype=np.int64)
     finally:

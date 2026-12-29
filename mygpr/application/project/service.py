@@ -440,7 +440,7 @@ class ProjectService(ProjectMarkerAccessMixin, ProjectAcquisitionServiceMixin, P
         artifact_id: str,
         destination: str | Path,
     ) -> Path:
-        """处理成果导出为 SEG-Y（需求 C1；行业交付格式，含轨迹坐标）。"""
+        """处理成果导出为 SEG-Y，沿线坐标已知时保留各道位置。"""
         line_data = self.read_artifact_dataset(project_id, line_id, artifact_id)
         from mygpr.application.project.segy_export import write_segy
 
@@ -448,13 +448,19 @@ class ProjectService(ProjectMarkerAccessMixin, ProjectAcquisitionServiceMixin, P
         time_axis = header.get("time_axis_ns")
         if time_axis is None or header.get("time_axis_status") == "unknown":
             raise ValueError("成果缺少有效时间轴，无法导出 SEG-Y")
-        positions = None
-        if (header.get("distance_axis_status") != "unknown"
-                and float(header.get("length_m") or 0) > 0):
-            positions = header.get("distance_axis_m")
+        # Signed span can be negative (reverse line) or zero (single trace).
+        # Only legacy headers without provenance need the span fallback.
+        status = header.get("distance_axis_status")
+        known = status != "unknown" if status else bool(header.get("length_m"))
+        positions = header.get("distance_axis_m") if known else None
+        endpoint = bool(header.get("time_axis_endpoint", False))
+        step_s = header.get("time_step_s")
+        if not step_s and "time_axis_endpoint" in header and header.get("time_window_ns"):
+            step_s = float(header["time_window_ns"]) * 1e-9 / max(1, len(time_axis) - int(endpoint))
         return write_segy(
             destination, line_data.data, time_axis_ns=time_axis,
             line_id=line_id, result_name=artifact_id, trace_positions=positions,
+            time_axis_endpoint=endpoint, time_step_s=step_s,
         )
 
     def clear_intermediate_artifacts(

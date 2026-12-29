@@ -61,3 +61,47 @@ gh workflow run focused-regressions.yml --repo CYberkra/MyGPR --ref <feature-bra
 测试创建小型合成 HDF5、真实 MyGPR 项目和处理成果，检查更新后矩阵值及文件哈希不变，设置仍保留。HTTPS 测试证书只进入一次性 runner 的证书存储并在收尾清理；不会修改发布者电脑的证书设置。它证明隔离环境的完整流程，不证明断电恢复、所有 Windows 版本或正式公网订阅已经发布。
 
 参考：[WinSparkle 接入](https://winsparkle.org/guides/getting-started/)、[更新发布](https://winsparkle.org/guides/publishing-updates/)、[回调顺序](https://winsparkle.org/c-api/callbacks/)、[Inno 签名](https://jrsoftware.org/ishelp/topic_setup_signtool.htm)、[GitHub 不可变 Releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。
+
+## 文件级增量更新（仅限具备此功能的新构建）
+
+“设置 → 关于与更新 → 检查更新”在后台先读取同一渠道的 appcast。
+只有签名、平台、基线版本、已安装文件的逐项 SHA-256 和完整安装包条目均匹配，且差量大小不超过完整包的 60% 时，才提供增量选项。
+可直接选择完整安装包或稍后处理。原自动检查仍由 WinSparkle 管理，已发布的 v0.15.1 不具备差量客户端，需先经完整安装取得新版客户端。
+没有新增生产订阅地址、信任根或自动发布操作。
+
+### 生成资产
+
+保留同一构建输出中的 `build-provenance.json`、`assets` 和完整的 `dist/MyGPR`。
+向上面的签名命令追加 `--delta-from <基线输出>/dist/MyGPR`，可指定最多四个不同基线。
+使用历史构建的只读冻结树，不能使用装过或运行过的用户目录。基线和目标须具有相同公钥、x64 架构与 Python 主次版本。
+每个 ZIP 文件与完整包同目录托管，URL 按完整安装包 URL 的最后一个路径段替换生成。请使用单独空输出目录，并在发布 appcast 前备齐所引用的 ZIP 和完整包。
+命令只写本地文件。构建清单中的 `inventory_sha256` 绑定目标文件清单，签名器会重验完整安装包及两端文件树。
+
+WinSparkle 原始 enclosure 的 Ed25519 签名覆盖完整 EXE。命名空间 `urn:mygpr:windows:delta:1` 中的 `patch` 元素包含独立签名，其内容绑定渠道、版本、平台、两端清单 SHA-256、ZIP 与完整包的 URL、大小、摘要及完整包签名。
+ZIP 仅含旧清单、新清单和新增或变动文件。删除项从两个经过认证的清单推导，路径只允许 MyGPR.exe 和 _internal 内的受管文件。
+差量按 SHA-256 缓存，暂存下载支持 HTTP Range，服务端返回 200 时从头开始。下载不完整时再次手动检查可重试续传。
+验签、下载或匹配失败会交回 WinSparkle 重新检查完整包，完整安装仍需用户确认。
+
+### 中断与修复
+
+下载成功后再次检查活动任务、未保存标注及设置保存结果。正常退出后，独立的 MyGPR-Repair.exe 等待应用互斥锁，
+在安装目录同一卷暂存变更文件并备份旧内容，写入 .mygpr-pending，再替换受管文件。全部校验完成后才清除事务标记。
+事务中的异常会尝试恢复原文件并回到完整更新。若进程终止，请先关闭所有 MyGPR，保留安装目录的隐藏文件，在安装根目录双击 MyGPR-Repair.exe。
+它会重新验证签名、缓存 ZIP 与备份。若文件已被另行修改、ZIP 或备份损坏，程序会停止，请保留原目录并向新目录安装完整版本。
+可在离线验收中用 `MyGPR-Repair.exe recover --no-restart` 仅执行恢复。
+
+差量只更新应用受管树，不修改 Inno 的卸载记录、系统软件列表版本或快捷方式。包装结构、安装器任务或注册项改变时应只发布完整包。
+在下一次完整安装前，卸载器可能保留差量新增的文件。需要额外空间存放 ZIP、变更文件、备份与修复程序。
+文件刷新和原子替换用于处理进程中断，不能保证断电、介质损坏或本地恶意并发写入时的恢复。
+
+### 可重复验收
+
+常规回归在 `updates` 定向工作流内，包含合成文件树、签名篡改、断点、路径与 Qt 按钮测试。
+对真实冻结产物，可在临时目录生成一次性密钥，使用同一测试公钥及 `-PreviewFeed https://localhost:18453/appcast.xml`，
+按 Windows 构建流程分别生成两个版本，输出为 `output/seed` 与 `output/target`，且为各版本安装对应的 wheel。
+使用预览渠道签名命令，将地址设为 `https://localhost:18453/<完整安装包名>`，增加
+`--delta-from output/seed/dist/MyGPR --output output/feed`。仅对一次性测试构建操作，不使用生产密钥。
+在已安装 Qt、pytest 和 cryptography 的验证环境中设置 `MYGPR_DELTA_QA` 为 output 的绝对路径，
+执行 `python -m pytest -s tests/test_windows_delta_frozen.py`。用例只为进程配置临时本机 TLS 信任，在独立副本中运行，
+通过真实按钮触发检查和后台进程，自动选择增量，拦截完整安装调用以免写注册表。验收包括损坏包回调、下载、验签、正常替换、主程序替换后中断、重复恢复、目标文件一致性和冻结版 `--package-check`。
+完整安装器的真实安装、注册表与 GUI 自动重启仍需前述一次性 Windows runner 验收。

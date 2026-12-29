@@ -135,21 +135,27 @@ def _ensure_2d_matrix(data: np.ndarray, *, source: str) -> np.ndarray:
 
 def read_numpy_profile(path: str | os.PathLike[str]) -> dict[str, Any]:
     p = Path(path)
+    header = {"total_time_ns": 0.0, "trace_interval_m": 0.0,
+              "time_axis_status": "unknown", "distance_axis_status": "unknown"}
     if p.suffix.lower() == ".npz":
+        from core.chunked_gpr_io import npz_matrix_key, read_npz_axes, read_npz_metadata
+        from core.gpr_axis_metadata import profile_header
+        from core.gpr_data_model import _dataset_from_npz
+
         with np.load(p, allow_pickle=False) as z:
-            key = "data" if "data" in z.files else z.files[0]
-            data = z[key]
-            header = {"npz_key": key, "npz_keys": list(z.files)}
+            key = npz_matrix_key(z.files)
+            arr = _ensure_2d_matrix(z[key], source=str(p))
+            axes = read_npz_axes(z, arr.shape)
+            meta = read_npz_metadata(z)
+            dataset = _dataset_from_npz(p, meta.get("line_id", p.stem), arr, axes, meta, None, 9.0)
+            header = profile_header(dataset)
+            header.update(npz_key=key, npz_keys=list(z.files))
     else:
-        data = np.load(p, mmap_mode="r", allow_pickle=False)
-        header = {}
-    arr = _ensure_2d_matrix(data, source=str(p))
+        arr = _ensure_2d_matrix(np.load(p, mmap_mode="r", allow_pickle=False), source=str(p))
     header.update(
         {
             "a_scan_length": int(arr.shape[0]),
             "num_traces": int(arr.shape[1]),
-            "total_time_ns": 0.0,
-            "trace_interval_m": 0.0,
             "source": GprReaderFormat.NUMPY_ARRAY,
             "path": str(p),
         }
@@ -256,61 +262,134 @@ def _segy_format_dtype(format_code: int) -> np.dtype | None:
     return None
 
 
-def read_segy_fixed(path: str | os.PathLike[str]) -> dict[str, Any]:
-    p = Path(path)
-    blob = p.read_bytes()
-    if len(blob) < 3600 + 240:
-        raise GPRFormatReadError("SEG-Y 文件过短")
-    bin_header = blob[3200:3600]
-    sample_interval_us = struct.unpack(">H", bin_header[16:18])[0]
-    if bin_header[300] >= 2:
-        extended = struct.unpack(">d", bin_header[72:80])[0]
-        if extended > 0 and np.isfinite(extended):
-            sample_interval_us = extended
-    samples = struct.unpack(">H", bin_header[20:22])[0]
-    fmt = struct.unpack(">H", bin_header[24:26])[0]
-    if samples <= 0:
-        # Try trace header fallback bytes 115-116 inside first 240-byte trace header.
-        samples = struct.unpack(">H", blob[3600 + 114 : 3600 + 116])[0]
+def _segy_scaled(value: int, scalar: int) -> float:
+    return value / abs(scalar) if scalar < 0 else float(value * (scalar or 1))
+
+
+def _segy_text_fields(text: bytes) -> dict[str, Any]:
+    """Only our own ASCII cards declare the window convention and identifiers."""
+    prefix = b"C 1 MYGPR EXPORTED PROFILE "
+    if not text.startswith(prefix):
+        return {}
+    fields = {"result_name": text[len(prefix):80].rstrip().decode("ascii", "replace")}
+    if text[80:160].startswith(b"C 2 LINE "):
+        fields["line_id"] = text[89:160].rstrip().decode("ascii", "replace")
+    return fields
+
+
+def _segy_layout(blob, binary, size):
+    """Resolve the fixed layout before interpreting any coordinates or samples."""
+    revision = int(binary[300])
+    fixed = struct.unpack_from(">H", binary, 302)[0] == 1
+    if revision >= 1 and struct.unpack_from(">h", binary, 304)[0]:
+        raise GPRFormatReadError("SEG-Y 当前不支持扩展文本头")
+    interval_us = float(struct.unpack_from(">H", binary, 16)[0])
+    samples = struct.unpack_from(">H", binary, 20)[0]
+    if revision >= 2:
+        if struct.unpack_from(">I", binary, 96)[0] not in (0, 0x01020304):
+            raise GPRFormatReadError("SEG-Y 当前仅支持大端字节序")
+        if (struct.unpack_from(">H", binary, 306)[0]
+                or struct.unpack_from(">Q", binary, 320)[0] not in (0, 3600)
+                or struct.unpack_from(">i", binary, 328)[0]):
+            raise GPRFormatReadError("SEG-Y 当前不支持扩展道头、非标准首道位置或尾部记录")
+        # SEG-Y rev 2.1 bytes 3269-3280 supersede the 16-bit fields.
+        samples = struct.unpack_from(">I", binary, 68)[0] or samples
+        interval_us = struct.unpack_from(">d", binary, 72)[0] or interval_us
+        if not np.isfinite(interval_us) or interval_us < 0:
+            raise GPRFormatReadError("SEG-Y 扩展采样间隔无效")
+    fmt = struct.unpack_from(">H", binary, 24)[0]
+    samples = samples or struct.unpack_from(">H", blob, 3600 + 114)[0]
     dtype = _segy_format_dtype(fmt)
     if dtype is None or samples <= 0:
         raise GPRFormatReadError(f"暂不支持该 SEG-Y 样本格式或采样数: format={fmt}, samples={samples}")
-    bytes_per_trace = 240 + samples * dtype.itemsize
-    ntr = (len(blob) - 3600) // bytes_per_trace
-    if ntr <= 0:
-        raise GPRFormatReadError("SEG-Y 未检测到完整 trace")
-    data = np.empty((samples, ntr), dtype=np.float32)
-    offset = 3600
-    positions = []
-    delays = []
+    stride = 240 + samples * dtype.itemsize
+    ntr, remainder = divmod(size - 3600, stride)
+    if not ntr or remainder:
+        raise GPRFormatReadError("SEG-Y 文件长度与固定道长不符")
+    if revision >= 2 and struct.unpack_from(">Q", binary, 312)[0] not in (0, ntr):
+        raise GPRFormatReadError("SEG-Y 声明道数与文件长度不符")
+    return fixed, interval_us, samples, dtype, fmt, stride, ntr
+
+
+def read_segy_fixed(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Big-endian, one 240-byte header per trace, no extended text or trailers."""
+    from core.gpr_axis_metadata import uniform_axis_step
+
+    p = Path(path)
+    size = p.stat().st_size
+    if size < 3600 + 240:
+        raise GPRFormatReadError("SEG-Y 文件过短")
+    blob = _map_raw(p, np.dtype("u1"))
+    text = blob[:3200].tobytes()
+    binary = blob[3200:3600]
+    fixed, interval_us, samples, dtype, fmt, stride, ntr = _segy_layout(blob, binary, size)
+    system = struct.unpack_from(">H", binary, 54)[0]
+    metres = {1: 1.0, 2: 0.3048}.get(system)
+    # Keep the original X/Y, scalar and units even when metres are unknown.
+    coords = {key: np.empty(ntr, dtype=np.int32) for key in (
+        "segy_group_x_raw", "segy_group_y_raw", "segy_coordinate_scalar", "segy_coordinate_units")}
+    positions = np.empty(ntr, dtype=np.float64)
+    delay_ns = 0.0
+    trace_dt = None
     for idx in range(ntr):
-        trace = blob[offset:offset + 240]
-        scalar = struct.unpack(">h", trace[70:72])[0]
-        factor = scalar if scalar > 0 else 1 / abs(scalar) if scalar < 0 else 1
-        units = struct.unpack(">h", trace[88:90])[0]
-        positions.append(struct.unpack(">i", trace[80:84])[0] * factor if units == 1 else np.nan)
-        time_scalar = struct.unpack(">h", trace[214:216])[0]
-        time_factor = time_scalar if time_scalar > 0 else 1 / abs(time_scalar) if time_scalar < 0 else 1
-        delays.append(struct.unpack(">h", trace[108:110])[0] * time_factor * 1e6)
-        start = offset + 240
-        end = start + samples * dtype.itemsize
-        data[:, idx] = np.frombuffer(blob[start:end], dtype=dtype, count=samples).astype(np.float32, copy=False)
-        offset += bytes_per_trace
-    if not np.allclose(delays, delays[0], rtol=0, atol=1e-9):
-        raise GPRFormatReadError("SEG-Y 各道时间起点不一致")
+        offset = 3600 + idx * stride
+        if not fixed:
+            count, dt = struct.unpack_from(">HH", blob, offset + 114)
+            if count and count != samples:
+                raise GPRFormatReadError("SEG-Y 各道采样数不一致")
+            current_dt = dt or interval_us
+            if trace_dt is not None and current_dt != trace_dt:
+                raise GPRFormatReadError("SEG-Y 各道采样间隔不一致")
+            trace_dt = current_dt
+        delay = struct.unpack_from(">h", blob, offset + 108)[0]
+        scale = struct.unpack_from(">h", blob, offset + 214)[0]
+        start_ns = _segy_scaled(delay * 1_000_000, scale)
+        if idx and start_ns != delay_ns:
+            raise GPRFormatReadError("SEG-Y 各道时间起点不一致")
+        delay_ns = start_ns
+        scalar = struct.unpack_from(">h", blob, offset + 70)[0]
+        x, y, units = struct.unpack_from(">iih", blob, offset + 80)
+        coords["segy_group_x_raw"][idx] = x
+        coords["segy_group_y_raw"][idx] = y
+        coords["segy_coordinate_scalar"][idx] = scalar
+        coords["segy_coordinate_units"][idx] = units
+        positions[idx] = _segy_scaled(x, scalar) * metres if units == 1 and metres else np.nan
+
+    if trace_dt is not None:
+        interval_us = trace_dt
+    interval_ns = interval_us * 1000.0
+    if not np.isfinite(interval_ns * samples):
+        raise GPRFormatReadError("SEG-Y 采样间隔超出范围")
+    fields = _segy_text_fields(text)
+    endpoint = bool(fields) and text[400:480].rstrip() == b"C 6 MYGPR TIME_AXIS_ENDPOINT TRUE"
+    # A projected XY pair is not necessarily a station along the survey line.
+    # Retain raw coordinates without manufacturing an along-line projection.
+    known = bool(np.all(np.isfinite(positions)) and not np.any(coords["segy_group_y_raw"]))
+    window_ns = interval_ns * (samples - int(endpoint))
     header = {
-        "a_scan_length": int(samples),
-        "num_traces": int(ntr),
-        "sample_interval_us": float(sample_interval_us),
-        "time_axis_ns": np.asarray(delays[0] + np.arange(samples) * sample_interval_us * 1000, dtype=np.float64),
-        "distance_axis_m": np.asarray(positions, dtype=np.float64) if np.all(np.isfinite(positions)) else None,
-        "total_time_ns": float(sample_interval_us) * float(samples) * 1000.0,
-        "trace_interval_m": 0.0,
+        **fields,
+        "a_scan_length": samples,
+        "num_traces": ntr,
+        "sample_interval_us": interval_us,
+        "time_axis_ns": delay_ns + np.arange(samples, dtype=np.float64) * interval_ns,
+        "time_cut_offset_ns": delay_ns,
+        "time_step_s": interval_us * 1e-6,
+        "time_axis_endpoint": endpoint,
+        "time_axis_status": "known" if interval_us else "unknown",
+        "total_time_ns": window_ns,
+        "time_window_ns": window_ns,
+        "measurement_system": system,
+        "distance_axis_m": positions if known else None,
+        "distance_axis_status": "known" if known else "unknown",
+        "trace_interval_m": abs(uniform_axis_step(positions)) if known else 0.0,
         "source": GprReaderFormat.SEGY_FIXED,
         "path": str(p),
-        "sample_format_code": int(fmt),
+        "sample_format_code": fmt,
     }
-    return {"data": data, "header_info": header, "path": str(p), "format": GprReaderFormat.SEGY_FIXED}
+    traces = np.ndarray((ntr, samples), dtype=dtype, buffer=blob, offset=3840,
+                        strides=(stride, dtype.itemsize))
+    return {"data": traces.T.astype(np.float32), "header_info": header, "trace_metadata": coords,
+            "path": str(p), "format": GprReaderFormat.SEGY_FIXED}
 
 
 def read_envi_bsq(path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -438,38 +517,44 @@ def read_gssi_dzt(path: str | os.PathLike[str]) -> dict[str, Any]:
     with p.open("rb") as stream:
         head = stream.read(1024)
     _rh_tag, rh_data, samples, rh_bits, _rh_zero = struct.unpack("<5h", head[:10])
-    sps, spm, _mpm, _position, time_range_ns = struct.unpack("<5f", head[10:30])
+    sps, spm, _mpm, position_ns, time_range_ns = struct.unpack("<5f", head[10:30])
     rh_npass, = struct.unpack("<h", head[30:32])
     rh_nchan, = struct.unpack("<h", head[52:54])
     # rh_data<1024 时为 1024B 头块数；≥1024 时为直接字节数（1024 处两种解读一致）
     header_bytes = rh_data if rh_data >= 1024 else 1024 * rh_data
-    if samples <= 0 or rh_bits not in (8, 16, 32):
+    if rh_nchan not in (0, 1):
+        raise GPRFormatReadError(f"DZT 仅支持单通道: channels={rh_nchan}")
+    if header_bytes < 1024 or samples <= 0 or rh_bits not in (8, 16, 32):
         raise GPRFormatReadError(f"DZT 头字段无效: samples={samples}, bits={rh_bits}")
     if file_size <= header_bytes:
         raise GPRFormatReadError(f"DZT 无数据体: size={file_size}, header={header_bytes}")
-    dtype = {8: np.dtype("u1"), 16: np.dtype("<u2"), 32: np.dtype("<i4")}[rh_bits]
+    dtype = np.dtype({8: "u1", 16: "<u2", 32: "<i4"}[rh_bits])
     element_size = dtype.itemsize
     available = file_size - header_bytes
     bytes_per_trace = samples * element_size
-    traces = available // bytes_per_trace
-    if traces <= 0:
-        raise GPRFormatReadError("DZT 数据体不足一个完整 trace")
-    with p.open("rb") as stream:
-        stream.seek(header_bytes)
-        raw = np.frombuffer(
-            stream.read(traces * bytes_per_trace), dtype=dtype, count=traces * samples
-        )
+    traces, remainder = divmod(available, bytes_per_trace)
+    if not traces or remainder:
+        raise GPRFormatReadError("DZT 数据体与每道采样数不符")
+    raw = np.memmap(p, dtype=dtype, mode="r", offset=header_bytes, shape=(traces, samples))
+    data = np.asarray(raw.T, dtype=np.float32)
     if rh_bits in (8, 16):
-        data = (raw.astype(np.float64) - float(2 ** (rh_bits - 1))).astype(np.float32)
-    else:
-        data = raw.astype(np.float32)
-    data = data.reshape((traces, samples)).T
+        data -= 2 ** (rh_bits - 1)
+    # GSSI SIR-20 manual, DZT file header, offset 14: scans per metre.
+    density = spm if np.isfinite(spm) and spm > 0 else 0.0
+    step = 1.0 / density if density else 0.0
+    window = time_range_ns if np.isfinite(time_range_ns) and time_range_ns > 0 else 0.0
     header = {
         "a_scan_length": int(samples),
         "num_traces": int(traces),
-        "total_time_ns": float(time_range_ns),
-        "trace_interval_m": float(spm) if spm and spm > 0 else 0.0,
-        "scans_per_second": float(sps) if sps and sps > 0 else 0.0,
+        "total_time_ns": window,
+        "time_window_ns": window,
+        "time_axis_status": "known" if window else "unknown",
+        "position_ns": position_ns if np.isfinite(position_ns) else None,
+        "scans_per_meter": density,
+        "trace_interval_m": step,
+        "distance_axis_m": np.arange(traces, dtype=np.float64) * step if step else None,
+        "distance_axis_status": "known" if step else "unknown",
+        "scans_per_second": sps if np.isfinite(sps) and sps > 0 else 0.0,
         "bits_per_sample": int(rh_bits),
         "channels": int(rh_nchan),
         "passes": int(rh_npass),

@@ -16,10 +16,10 @@ logger = logging.getLogger(__name__)
 
 
 class SpatialCScanMixin:
-    """Own C-scan UI state and never replace the depth-grid workflow."""
+    """Own the C-scan controls, source cache and preview state."""
 
     def _build_cscan_controls(self, view_card, view_layout) -> None:
-        # C 扫（水平时间/深度切片）控制行：网格尺寸 + 聚合 + 层位滑条 + 窗厚 + 刷新
+        # C 扫切片控制行：网格尺寸 + 聚合 + 层位滑条 + 窗厚 + 刷新
         self._cscan_row_widget = QWidget(view_card)
         self._cscan_row_widget.setObjectName('cscanRow')
         self._cscan_row_widget.setStyleSheet(
@@ -96,7 +96,11 @@ class SpatialCScanMixin:
         """缓存当前勾选测线的 2D 矩阵与物理轴元数据，并立即重算 C 扫切片。"""
         self._cscan_pending_key = None
         self._cscan_refresh_btn.setEnabled(True)
-        self._cscan_matrices = dict(matrices_by_line or {})
+        if not matrices_by_line:
+            self.clear_cscan_grid()
+            return
+        self._3d_view.clear_scan_layers()
+        self._cscan_matrices = dict(matrices_by_line)
         self._cscan_meta = dict(meta_by_line or {})
         self._cscan_env_cache = {}
         names = {str(t.line_id): str(getattr(t, 'name', '') or t.line_id)
@@ -139,6 +143,7 @@ class SpatialCScanMixin:
         if getattr(self, '_cscan_browse_lock_pending', False):
             self._lock_cscan_browse_levels()
         self._cscan_last_payload = dict(payload)
+        self._sync_scan_layers()
 
     def _clear_cscan_display(self, message: str) -> None:
         # Empty/invalid slice is not a change of source; keep matrices and
@@ -147,11 +152,8 @@ class SpatialCScanMixin:
         self._cscan_value_label.setText(message)
         self._cscan_value_label.setToolTip('')
         self._cscan_view.clear_grid()
-
-    def clear_all_spatial_grids(self) -> None:
-        """Invalidate both previews when the entire project changes."""
-        self.clear_depth_grid()
-        self.clear_cscan_grid()
+        self._3d_view.scan_layers.clear_slice()
+        self._sync_scan_layers()
 
     def clear_cscan_grid(self) -> None:
         """清空 C 扫视图（测线勾选变化或无数据时）。"""
@@ -160,6 +162,8 @@ class SpatialCScanMixin:
         self._cscan_browse_controls.set_available(False)
         self._cscan_workspace.set_sources({}, {})
         self._cscan_refresh_btn.setEnabled(True)
+        self._mirror_scan_position(self._cscan_slider.value())
+        self._3d_view.clear_scan_layers()
         self.cscan_preview_invalidated.emit()
         self._cscan_matrices = {}
         self._cscan_meta = {}
