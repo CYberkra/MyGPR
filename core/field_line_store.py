@@ -204,6 +204,10 @@ class FieldLineStoreMixin:
         size_mb = dest.stat().st_size / (1024 * 1024)
         line.name = name or line.name
         line.time_window_override_ns = 0.0
+        if line.gpr_dataset_path:
+            # A new acquisition must not inherit a previous length or calibration.
+            line.length_m = 0.0
+            line.distance_override = ""
         line.raw_path = dest.relative_to(self.root).as_posix() if dest.is_relative_to(self.root) else str(dest)
         # Avoid scanning a multi-gigabyte CSV a second time only to populate a
         # decorative row count.  The normalized dataset supplies sample_count.
@@ -498,6 +502,7 @@ class FieldLineStoreMixin:
             line = FieldLineRecord(line_id=line_id, name=line_id)
         line.length_m = round(float(dataset.length_m), 2) if dataset.length_m else line.length_m
         if dataset.metadata.get('distance_axis_status') == 'unknown':
+            line.length_m = 0.0
             line.distance_override = 'unknown'
         elif dataset.metadata.get('distance_axis_status') and line.distance_override == 'unknown':
             line.distance_override = ''

@@ -103,7 +103,7 @@ def test_stale_artifact_preview_still_discarded(qapp):
 
 
 def test_project_switch_invalidates_artifact_preview(qapp):
-    """项目上下文切换入口推进成果预览代数（与测线/深度预览同语义）。"""
+    """项目上下文切换入口推进成果预览代数（与测线预览同语义）。"""
     pc = ProjectController()  # 无后端：open_project 推进代数后即返回
     before = pc._artifact_preview_generation
     pc.open_project(r"C:\nonexistent")

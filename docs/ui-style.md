@@ -76,12 +76,12 @@ B-Scan 工具条的「+/-」已由文字钮改图标钮（`FIF.ZOOM_IN/OUT`）�
 - **空态**：`ui/widgets/empty_state.py` 的 `EmptyStateOverlay(host, icon=,
   title=, hint=)` 盖在画布/表格上，数据到达即隐藏。文案模式
   「〔什么数据〕+〔会出现在这里〕」，不写「暂无数据」死胡同文案。
-  已接入：B-Scan、平面地图、成果表、A-Scan、高程剖面、深度切片、
+  已接入：B-Scan、平面地图、成果表、A-Scan、高程剖面、C 扫切片、
   三维轨迹（共 7 处）。**新增数据视图必须接入**；浮层 host 取被覆盖的
   画布控件（`.isVisible()` 会带祖先链，探针断言请用
   `isVisibleTo(overlay.parentWidget())`）。
 - **pyqtgraph 网格**：仅曲线类视图（A-Scan / 高程剖面）`grid=True`，
-  图像类（B-Scan / 深度切片）保持 False。透明度由 `style_plot_item`
+  图像类（B-Scan / C 扫切片）保持 False。透明度由 `style_plot_item`
   统一按主题取 `CHART_GRID_ALPHA_LIGHT/DARK`，**视图内不得写死 alpha**。
   轴 pen/textPen/标签/标题/色标轴亦由它统一，视图只负责背景与曲线色。
 - **B-Scan 显示比例**（2026-09-22 定案，`BScanView`）：默认 **`free` 拉伸铺满**。

@@ -42,7 +42,6 @@ class PermanentDeleteController(QObject):
             self._complete(plan, False, '项目上下文已变化，请重新选择')
             return
         self.pending['stage'] = 'execute'
-        pc._depth_preview_generation += 1
         pc.invalidate_deleted_previews(plan)
         self.started.emit(plan)
         run_command(_DeleteCommand(self, pc._backend().maintenance.deletion, 'execute', (plan,), {}),
@@ -70,7 +69,6 @@ class PermanentDeleteController(QObject):
                 self.confirmation_requested.emit(result)
             return
         plan = request['plan']
-        pc._depth_preview_generation += 1
         pc.invalidate_deleted_previews(plan)
         if closed and plan.project_id == pc.current_project_id:
             pc._project_context_generation += 1

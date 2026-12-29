@@ -1,0 +1,2 @@
+# Keep the frozen update recipe byte-identical to its build provenance.
+packaging/windows/update_worker.py text eol=lf

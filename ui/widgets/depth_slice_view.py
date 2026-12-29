@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DepthSliceView — 深度切片视图（通用标量场：ImageItem + 等深线 + 轨迹）。
+"""DepthSliceView — C 扫使用的通用标量场视图（ImageItem + 等值线 + 轨迹）。
 
-数据契约（与 application 层 `interface_depth_preview` payload 对齐）：
+数据契约：
 - matrix 形状 (nrows, ncols)，行序 = y 降序、列序 = x 升序（GIS 惯例）；
 - x/y_origin 是首 cell 中心坐标（y_origin 为最高行的 y）；
 - cell_size_m 为格网步长。
 
-视图按通用标量场设计（Phase 3.1 数据源 = 界面深度场；Phase 4 换能量场
-只需换 payload，不改本组件）。等值线由 pyqtgraph IsocurveItem 在视图层
-直接吃矩阵，切片 level 经 :meth:`set_isoline` 切换。
+等值线按有限值掩码重建，避免跨越缺测区域。
 """
 from __future__ import annotations
 
@@ -39,8 +37,8 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
     复制图像）随本类补齐（UI 收敛轮能力补齐）。
     """
 
-    def __init__(self, parent=None, *, empty_title: str = '\u6682\u65e0\u6df1\u5ea6\u5207\u7247',
-                 empty_hint: str = '\u8bf7\u6c42\u6df1\u5ea6\u9884\u89c8\u6216\u52fe\u9009\u6d4b\u7ebf\u540e\uff0c\u6b64\u5904\u663e\u793a\u5207\u7247\u573a\u4e0e\u822a\u8ff9',
+    def __init__(self, parent=None, *, empty_title: str = '暂无切片',
+                 empty_hint: str = '勾选测线并生成切片后显示数据',
                  stop_axis_at_tick: bool = True) -> None:
         super().__init__(parent)
         self._stop_axis_at_tick = bool(stop_axis_at_tick)
@@ -54,7 +52,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
         self._plot_item.setAspectLocked(True)
         self._image = pg.ImageItem(axisOrder='row-major')
         self._plot_item.addItem(self._image)
-        # 色标：viridis 默认保持（SPEC 深度切片色表），ColorBarItem 提供
+        # 色标：viridis 默认保持，ColorBarItem 提供
         # level 范围读出（值域刻度随 set_grid 同步）
         self._cmap = pg.colormap.get('viridis')
         self._colorbar = pg.ColorBarItem(label='场值', interactive=False)
@@ -204,7 +202,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
         self._isocurve.update()
 
     def set_isoline(self, value: float) -> None:
-        """切换等值线 level（切片深度，单位 = 场值单位，即米）。
+        """切换等值线 level（单位与场值一致）。
 
         走 :meth:`_rebuild_isoline` 而不是 ``IsocurveItem.setData``：level 是
         唯一变量，矩阵没变，重算路径即可（``setData`` 还会顺手把矩阵换掉）。
@@ -294,7 +292,7 @@ class DepthSliceView(GraphicsViewBase, pg.PlotWidget):
         """网格/轨迹变化后重设视野：有网格按网格（并集轨迹点），
         否则按已有轨迹数据 fit；两者都没有才 no-op。
 
-        无网格阶段（未请求深度预览时）也要能自适应，否则视图永远停在
+        无网格阶段（尚未生成切片时）也要能自适应，否则视图永远停在
         初始 0~1 视野，轨迹点挤在角落看不见。
 
         性能：视野范围取自**缓存的 numpy 数组**，不走

@@ -37,6 +37,44 @@ def test_tiled_reads_keep_all_values_and_cache_survives_array_views():
     assert not path.exists()
 
 
+def test_wide_line_fills_read_budget_and_releases_tiles():
+    import weakref
+
+    # Four full 8 MiB tiles at 128 rows would previously need 32 reads.
+    # Use fewer rows and a scaled byte budget in this test.
+    shape = (8, 65537)
+    data = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    calls, tiles = [], []
+    read = reader_for(data, calls)
+
+    def reader(**window):
+        assert not tiles or tiles[-1]() is None
+        block, rows, columns = read(**window)
+        tiles.append(weakref.ref(block))
+        return block, rows, columns
+
+    budget = 8 * 16384 * 4
+    matrix, rows, columns = read_full_resolution_window(shape, reader, max_block_bytes=budget)
+    assert not matrix.flags.writeable
+    np.testing.assert_array_equal(matrix, data)
+    np.testing.assert_array_equal(rows, np.arange(shape[0]))
+    np.testing.assert_array_equal(columns, np.arange(shape[1]))
+    assert len(calls) == 5
+    assert all(w['max_samples'] * w['max_traces'] * 4 <= budget for w in calls)
+
+
+def test_cancel_during_last_tile_discards_snapshot(tmp_path, monkeypatch):
+    import core.full_resolution_preview as module
+
+    monkeypatch.setattr(module.tempfile, 'tempdir', str(tmp_path))
+    data = np.zeros((3, 5), dtype='float32')
+    calls = []
+    with pytest.raises(RuntimeError, match='取消'):
+        read_full_resolution_window(data.shape, reader_for(data, calls),
+                                    cancel_requested=lambda: bool(calls))
+    assert len(calls) == 1 and not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize('cancelled', [False, True])
 def test_failed_or_cancelled_read_removes_temporary_cache(tmp_path, monkeypatch, cancelled):
     import core.full_resolution_preview as module

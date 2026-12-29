@@ -1,16 +1,8 @@
 # -*- coding: utf-8 -*-
 """空间页「附属件按视图显隐 + 三维卡折叠」回归测试。
 
-背景（2026-10-06，1600×950 实测量化）：
-    空间页左栏 320×902 的垂直构成里，「三维显示」卡 260px = **28.8%**，而它
-    的 6 个控件在 ``_connect_internal`` 里全部只连 ``self._3d_view``
-    （set_vertical_exaggeration / set_track_drape / set_imagery_enabled /
-    地形来源 / 导入 DEM / 清除 DEM）——切到平面地图、高程剖面、深度切片时
-    一行都不生效，却仍然占着位置。同理，中栏底部的深度切片控制行只操作
-    ``_depth_view`` 的等值线，在平面地图下拖动屏幕不会有任何变化。
-
-本测试钉住三个契约：
-    ① 深度切片行仅在「深度切片」段可见，其余三段隐藏；
+本测试钉住四个契约：
+    ① C 扫切片行仅在「C 扫切片」段可见，其余三段隐藏；
     ② 三维显示卡默认收起，切到三维视图时自动展开，切走**不**自动收起
        （手动展开查看是主动行为，替他收掉会打断正在做的调参）；
     ③ 折叠不丢控件状态（DoubleSpinBox 的值 / SwitchButton 的开关态）——
@@ -26,7 +18,7 @@ pytest.importorskip('PyQt6')
 _SEG_MAP = 'planMap'
 _SEG_PROFILE = 'elevationProfile'
 _SEG_3D = 'trajectory3d'
-_SEG_DEPTH = 'depthSlice'
+_SEG_CSCAN = 'cscanSlice'
 
 
 @pytest.fixture
@@ -53,32 +45,32 @@ def settle(qapp, wait_s: float = 0.35) -> None:
         qapp.processEvents()
 
 
-class TestDepthRowVisibility:
-    def test_hidden_on_non_depth_segments(self, spatial, qapp):
-        """非深度切片段 → 深度行隐藏。"""
+class TestCScanRowVisibility:
+    def test_hidden_on_non_cscan_segments(self, spatial, qapp):
+        """其他视图 → C 扫行隐藏。"""
         for key in (_SEG_MAP, _SEG_PROFILE, _SEG_3D):
             spatial._switch_view(key)
             settle(qapp, 0.15)
-            assert not spatial._depth_row_widget.isVisible(), (
-                f'{key} 段不应显示深度切片控制行')
+            assert not spatial._cscan_row_widget.isVisible(), (
+                f'{key} 段不应显示 C 扫切片控制行')
 
-    def test_visible_on_depth_segment(self, spatial, qapp):
-        """深度切片段 → 深度行可见。"""
-        spatial._switch_view(_SEG_DEPTH)
+    def test_visible_on_cscan_segment(self, spatial, qapp):
+        """C 扫切片段 → C 扫行可见。"""
+        spatial._switch_view(_SEG_CSCAN)
         settle(qapp, 0.15)
-        assert spatial._depth_row_widget.isVisible()
+        assert spatial._cscan_row_widget.isVisible()
 
     def test_initial_state_hidden(self, spatial):
         """初始态（默认平面地图段）就不占那一行。"""
-        assert not spatial._depth_row_widget.isVisible()
+        assert not spatial._cscan_row_widget.isVisible()
 
     def test_toggle_is_idempotent(self, spatial, qapp):
         """重复切到同一段不改变显隐（``setVisible`` 幂等）。"""
-        spatial._switch_view(_SEG_DEPTH)
+        spatial._switch_view(_SEG_CSCAN)
         settle(qapp, 0.15)
-        spatial._switch_view(_SEG_DEPTH)
+        spatial._switch_view(_SEG_CSCAN)
         settle(qapp, 0.15)
-        assert spatial._depth_row_widget.isVisible()
+        assert spatial._cscan_row_widget.isVisible()
 
 
 class TestView3dCardCollapse:

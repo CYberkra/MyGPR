@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from core.gpr_axis_metadata import artifact_axis_metadata
 from core.gpr_data_model import GPRDataSet, time_to_depth_axis
 from core.field_project_models import validate_line_id
 from core.hybrid_transaction_journal import HybridArtifactTransactionJournal
@@ -110,16 +111,15 @@ class LegacyProjectStorageBackend(ProjectStorageBackend):
             params_path = processed_root / f"{safe_line}_params.json"
         manifest = _load_json(manifest_path) if manifest_path.exists() else {}
         params = _load_json(params_path) if params_path.exists() else {}
-        input_dataset = (
-            params.get("input_dataset")
-            if isinstance(params.get("input_dataset"), dict) else {}
-        )
+        input_dataset = params.get("input_dataset") or manifest.get("input_dataset")
+        if not isinstance(input_dataset, dict):
+            input_dataset = {}
         # legacy 回退路径同样不得整文件读入内存；float32 npy 以 memmap
         # 透传给 GPRDataSet.from_matrix（copy=False 不会物化）。
         matrix = np.load(data_path, mmap_mode="r", allow_pickle=False)
         # P1-1：优先用持久化的输出 header 重建物理轴（time_cut/set_zero_time 改变时窗/零点）
         output_header = (
-            manifest.get("output_header")
+            manifest["output_header"]
             if isinstance(manifest.get("output_header"), dict) else {}
         )
         out_time_window = _coerce_float(
@@ -129,21 +129,22 @@ class LegacyProjectStorageBackend(ProjectStorageBackend):
         if out_time_window is not None and out_time_window >= 0:
             time_window = out_time_window
         else:
-            time_window = _coerce_float(
-                input_dataset.get("time_window_ns")
-                or manifest.get("time_window_ns") or 250.0
-            ) or 250.0
+            saved_window = _coerce_float(input_dataset.get("time_window_ns", manifest.get("time_window_ns")))
+            time_window = saved_window if saved_window is not None else 250.0
         sample_count = int(matrix.shape[0])
         _validate_elevation_axis(output_header, sample_count)
         time_axis = None
         if output_header and sample_count > 0:
             time_axis = np.linspace(out_offset, out_offset + time_window, sample_count, dtype=np.float32,
                                     endpoint=bool(output_header.get("time_axis_endpoint", True)))
+        axes_meta = artifact_axis_metadata(output_header, input_dataset)
+        if "distance_axis_m" in output_header:
+            axes_meta.setdefault("distance_axis_status", "known")
         metadata = {
             **manifest,
             "artifact_id": artifact_id,
             "input_dataset": input_dataset,
-            **{key: output_header[key] for key in ("time_axis_endpoint", "time_step_s", "distance_axis_status", "time_cut_offset_ns", "source_trace_offset", "is_depth", "is_elevation", "depth_max_m", "depth_step_m", "time_axis_status", "elevation_axis_m", "marker_maps", "marker_source_id", "marker_mapping_kind") if key in output_header},
+            **axes_meta,
         }
         dataset = GPRDataSet.from_matrix(
             line_id=safe_line,
@@ -171,7 +172,7 @@ class LegacyProjectStorageBackend(ProjectStorageBackend):
             dataset.depth_axis_m = saved_depth
         if saved_distance is not None:
             dataset.distance_axis_m = saved_distance
-        if output_header.get("time_axis_status") == "unknown":
+        if axes_meta.get("time_axis_status") == "unknown":
             dataset.time_axis_ns = np.zeros(dataset.sample_count, dtype=np.float32)
         return dataset
 

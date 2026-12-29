@@ -105,6 +105,10 @@ def main() -> int:
     if importlib.util.find_spec('mygpr.infrastructure.updates') is not None:
         from mygpr.infrastructure.updates.process_mutex import hold_installer_mutex
         hold_installer_mutex()
+        if importlib.util.find_spec('mygpr.infrastructure.updates.delivery') is not None:
+            from mygpr.infrastructure.updates.process_mutex import check_pending_update
+            if not check_pending_update(Path(sys.executable).parent):
+                return 1
     # Tests may isolate their settings without changing HOME/USERPROFILE or user data.
     settings_file = os.environ.get("MYGPR_SETTINGS_FILE")
     if settings_file:

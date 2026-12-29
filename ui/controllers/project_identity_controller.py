@@ -46,7 +46,6 @@ class ProjectIdentityController(QObject):
         if operation == "relocate_project":
             pc._project_context_generation += 1
             pc._preview_generation += 1
-            pc._depth_preview_generation += 1
             pc.invalidate_artifact_previews()
         request = dict(
             operation=operation,

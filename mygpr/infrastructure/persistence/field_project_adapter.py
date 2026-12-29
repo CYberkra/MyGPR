@@ -17,7 +17,7 @@ from core.field_project_models import FieldLineRecord, validate_line_id
 from core.field_project_operations import update_project_metadata, delete_project_line, batch_import_line_data
 from core.field_project_source_ops import check_project_source_files, relink_project_line_source, export_project_source_manifest_csv
 from core.field_project_store import FieldProjectStore
-from core.gpr_data_model import GPRDataSet, apply_time_window_override, read_legacy_csv_flight_height, time_to_depth_axis
+from core.gpr_data_model import GPRDataSet, apply_time_window_override, read_legacy_csv_flight_height
 from core.quality_trace_locations import locate_trace_issues
 from dataclasses import replace
 from functools import lru_cache
@@ -510,11 +510,8 @@ class LegacyFieldProjectSession(
             time_window_ns=time_window_ns,
             dielectric_constant=dielectric_constant,
             format_name=str(metadata.get("format_name") or "backend-api"),
-            metadata={**dict(metadata), 'marker_source_version': uuid.uuid4().hex},
+            metadata={"time_axis_endpoint": False, **dict(metadata), "marker_source_version": uuid.uuid4().hex},
         )
-        if not bool(metadata.get("time_axis_endpoint", False)):
-            dataset.time_axis_ns = np.linspace(0, time_window_ns, matrix.shape[0], endpoint=False, dtype=np.float32)
-            dataset.depth_axis_m = time_to_depth_axis(dataset.time_axis_ns, dielectric_constant)
         with self._lock, project_mutation(
             self._store, 'save-line-dataset', files=(self._store.gpr_dataset_path(safe),),
             trees=(self._store.root / 'raw' / safe,),
@@ -522,6 +519,8 @@ class LegacyFieldProjectSession(
             try:
                 record = self._store.get_line(safe)
                 record.name = str(name or safe)
+                record.distance_override = ""
+                record.time_window_override_ns = 0.0
             except KeyError:
                 record = FieldLineRecord(line_id=safe, name=str(name or safe))
             self._store.upsert_line(record)

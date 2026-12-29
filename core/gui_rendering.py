@@ -11,8 +11,9 @@ tests, CLI tools and worker threads.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+import weakref
 
 import numpy as np
 
@@ -32,6 +33,27 @@ DEFAULT_COLORMAP = "seismic"
 
 _MAX_PREVIEW_SAMPLES = 900
 _MAX_PREVIEW_TRACES = 1800
+
+
+@dataclass(frozen=True)
+class _PreviewLevels:
+    """Worker result tied to the exact read-only pixels, without owning their mmap."""
+
+    source: weakref.ReferenceType
+    percentiles: tuple[float, float]
+    levels: tuple[float, float]
+
+    def lookup(self, pixels: np.ndarray, low: float, high: float) -> tuple[float, float] | None:
+        source = self.source()
+        if source is None or self.percentiles != (low, high):
+            return None
+        # ImageItem and viewport slicing can both produce new ndarray views.
+        # A replaced bundle, crop, or transformed image must compute its own levels.
+        if (not source.flags.writeable and not pixels.flags.writeable
+                and pixels.shape == source.shape and pixels.dtype == source.dtype
+                and pixels.strides == source.strides and pixels.ctypes.data == source.ctypes.data):
+            return self.levels
+        return None
 
 
 @dataclass(frozen=True)
@@ -59,6 +81,7 @@ class PreviewBundle:
     trace_qc_local_mask: np.ndarray | None = None
     marker_view: Any = None  # immutable project marker context, with per-result projection
     acquisition_markers: tuple[dict, ...] = ()  # original file-local 1-based rows; raw preview only
+    level_cache: _PreviewLevels | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         matrix = np.asarray(self.matrix, dtype=np.float32)
@@ -159,11 +182,16 @@ def downsample_matrix(
 
 
 def _finite_values(matrix: np.ndarray) -> np.ndarray:
-    array = np.asarray(matrix, dtype=np.float64)
+    """Return private scratch space for in-place percentile selection."""
+    array = np.asarray(matrix)
+    if array.dtype != np.float32:
+        array = np.asarray(array, dtype=np.float64)
     finite = np.isfinite(array)
-    if not finite.any():
-        return np.empty(0, dtype=np.float64)
-    return array[finite]
+    if finite.all():
+        del finite
+        return np.array(array, dtype=np.float64, order="C", copy=True).reshape(-1)
+    # Boolean indexing already makes a copy. Convert only the selected values.
+    return array[finite].astype(np.float64, copy=False)
 
 
 def compute_levels(
@@ -183,10 +211,9 @@ def compute_levels(
     high = float(np.clip(float(p_high), 0.0, 100.0))
     if low >= high:
         low, high = 0.0, 100.0
-    vmin = float(np.percentile(values, low))
-    vmax = float(np.percentile(values, high))
+    vmin, vmax = map(float, np.percentile(values, [low, high], overwrite_input=True))
     if not (np.isfinite(vmin) and np.isfinite(vmax)) or vmin >= vmax:
-        scale = float(np.max(np.abs(values)))
+        scale = max(abs(float(values.min())), abs(float(values.max())))
         if not np.isfinite(scale) or scale <= 0.0:
             scale = 1.0
         return -scale, scale
@@ -361,11 +388,11 @@ def bundle_from_dataset(dataset: Any, **kw: Any) -> PreviewBundle:
         elevation = _dataset_elevation(dataset, trace_count)
     else:
         elevation = align_trace_vector(elevation, trace_count)
-    vmin, vmax = compute_levels(
-        preview,
-        p_low=float(kw.pop("p_low", 2.0)),
-        p_high=float(kw.pop("p_high", 98.0)),
-    )
+    low, high = float(kw.pop("p_low", 2.0)), float(kw.pop("p_high", 98.0))
+    vmin, vmax = compute_levels(preview, p_low=low, p_high=high)
+    level_cache = None
+    if not preview.flags.writeable:
+        level_cache = _PreviewLevels(weakref.ref(preview), (low, high), (vmin, vmax))
     if kw:
         unexpected = ", ".join(sorted(kw))
         raise TypeError(f"unexpected keyword arguments: {unexpected}")
@@ -373,6 +400,7 @@ def bundle_from_dataset(dataset: Any, **kw: Any) -> PreviewBundle:
         matrix=preview,
         vmin=vmin,
         vmax=vmax,
+        level_cache=level_cache,
         sample_count=sample_count,
         trace_count=trace_count,
         title=title,

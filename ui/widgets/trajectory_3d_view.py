@@ -44,8 +44,9 @@ from ui.desktop_backend_facade import tile_cache_dir
 from ui.widgets.context_menus import add_action, bind_menu_keys, make_menu, show_menu
 from ui.widgets.empty_state import EmptyStateOverlay
 from ui.widgets.local_dem import dem_covers_bbox
-from ui.widgets.map_tiles import (TILE_SOURCE_MAX_ZOOM, WORLD_SIZE_M,
-                                  extract_epsg, lonlat_to_tile, tile_url,
+from ui.widgets.relative_scan_layers import RelativeScanLayers
+from ui.widgets.trajectory_display_data import display_track_arrays, lonlat_xyz_to_mercator
+from ui.widgets.map_tiles import (TILE_SOURCE_MAX_ZOOM, lonlat_to_tile, tile_url,
                                   unique_tmp_path, wgs84_to_gcj02,
                                   zoom_for_resolution)
 from ui.textured_surface import add_image_atlas, create_surface, release_surface_texture
@@ -83,33 +84,6 @@ _LOGGER = logging.getLogger(__name__)
 _TERRAIN_CACHE_ROOT = tile_cache_dir()
 _USER_AGENT = 'MyGPR/1.0 (https://mygpr.local; terrain client)'
 _TERRAIN_GRID = 96               # 地形网格每边最大采样数
-
-
-def _lonlat_xyz_to_mercator(xyz: np.ndarray) -> np.ndarray:
-    """经纬度（度）xyz → Web Mercator（米）xyz，z 原样保留。"""
-    out = np.array(xyz, dtype=float, copy=True)
-    radius = WORLD_SIZE_M / (2.0 * np.pi)
-    out[:, 0] = radius * np.radians(out[:, 0])
-    lat = np.radians(np.clip(out[:, 1], -85.0, 85.0))
-    out[:, 1] = radius * np.log(np.tan(np.pi / 4.0 + lat / 2.0))
-    return out
-
-
-def _point_ground_z(p) -> float:
-    """单点地表高程估算：优先 metadata 的 ground_elevation_m，
-    否则 轨迹海拔 − 离地高度（flight_height_m）；缺数据返回 NaN。"""
-    ge = getattr(p, 'ground_elevation_m', None)
-    if ge is not None and np.isfinite(ge):
-        return float(ge)
-    z = getattr(p, 'elevation_m', None)
-    fh = getattr(p, 'flight_height_m', None)
-    if z is None or fh is None:
-        return float('nan')
-    z = float(z)
-    fh = float(fh)
-    if not (np.isfinite(z) and np.isfinite(fh)):
-        return float('nan')
-    return z - fh
 
 
 _TERRAIN_CMAP = None
@@ -368,6 +342,15 @@ class Trajectory3DView(QWidget):
         self._gl_view = None           # 惰性创建：首次需要 3D 内容时才建（见 _ensure_gl_view）
         self._grid = None
         self._line_items: list = []
+        self.scan_layers = RelativeScanLayers(None)
+        self._scan_epsg = None
+        self._scan_frame_ok = False
+        self._scan_notice = QLabel(self)
+        self._scan_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self._scan_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._scan_notice.setWordWrap(True)
+        self._scan_notice.hide()
+        layout.addWidget(self._scan_notice)
         self._terrain_item = None
         self._fallback_label = None
         self._terrain_pool = None
@@ -435,6 +418,7 @@ class Trajectory3DView(QWidget):
 
         layout = self.layout()
         self._gl_view = gl.GLViewWidget(self)
+        self.scan_layers.view = self._gl_view
         options = {**GLOptions['translucent'], GL_DEPTH_TEST: False}
         self._grid = gl.GLGridItem(glOptions=options)
         self._grid.setDepthValue(-1)
@@ -460,6 +444,7 @@ class Trajectory3DView(QWidget):
         if self._terrain_shutdown:
             return
         self._terrain_shutdown = True
+        self.clear_scan_layers()
         self._terrain_cancel.set()
         signals = getattr(self, '_terrain_signals', None)
         pool = getattr(self, '_terrain_pool', None)
@@ -493,6 +478,7 @@ class Trajectory3DView(QWidget):
         坐标系可识别时后台构建真实地形，完成后自动替换平面网格。
         首次调用触发 GLViewWidget 的惰性创建。
         """
+        self.clear_scan_layers()
         if not self._ensure_gl_view():
             return
         for item in self._line_items:
@@ -502,38 +488,12 @@ class Trajectory3DView(QWidget):
         self._terrain_generation += 1   # 立即使上一批地形任务失效
         colors = dict(colors or {})
 
-        arrays = []
-        epsg = None
-        lonlat_like = True
-        for track in tracks or []:
-            points = list(getattr(track, 'points', ()) or ())
-            if not points:
-                continue
-            xyz = np.asarray([[float(getattr(p, 'x', 0.0)),
-                               float(getattr(p, 'y', 0.0)),
-                               float(getattr(p, 'elevation_m', 0.0))]
-                              for p in points], dtype=float)
-            gxyz = np.asarray([[float(getattr(p, 'x', 0.0)),
-                                float(getattr(p, 'y', 0.0)),
-                                _point_ground_z(p)]
-                               for p in points], dtype=float)
-            finite = np.isfinite(xyz).all(axis=1)
-            if np.count_nonzero(finite) < 1:
-                continue
-            arrays.append((str(getattr(track, 'line_id', '') or ''),
-                           xyz[finite], gxyz[finite]))
-            if np.nanmax(np.abs(xyz[:, :2])) >= 1000.0:
-                lonlat_like = False
-            if epsg is None:
-                epsg = extract_epsg(getattr(track, 'coordinate_system', ''))
+        arrays, epsg, self._scan_frame_ok = display_track_arrays(tracks)
         if not arrays:
             # 无有效测线 → 回到空态（并清掉可能残留的 GL 内容）
             self._clear_tracks_content()
             return
 
-        # 坐标系启发：无 EPSG 且数值像经纬度 → 按 EPSG:4326
-        if epsg is None and lonlat_like:
-            epsg = 4326
         # 地形包围盒用原始源坐标计算（必须在 4326→Mercator 显示转换之前，
         # 否则会把 Mercator 米当经纬度再转一遍，地形整个失效）
         terrain_bbox = None
@@ -545,11 +505,14 @@ class Trajectory3DView(QWidget):
                             float(raw_xyz[:, 1].min() - pad_y),
                             float(raw_xyz[:, 0].max() + pad_x),
                             float(raw_xyz[:, 1].max() + pad_y))
+        # The C-scan grid is in source coordinates. Never overlay degrees on
+        # the viewer's transformed XY coordinates, or infer a missing CRS.
+        self._scan_epsg = epsg if self._scan_frame_ok else None
         if epsg == 4326:
             # 经纬度（度）→ Web Mercator（米）。否则 xy 跨度仅 ~0.01°，
             # 在高程（百米级）/网格尺度下测线塌缩成一根竖线（营山数据实测）
-            arrays = [(lid, _lonlat_xyz_to_mercator(xyz),
-                       _lonlat_xyz_to_mercator(gxyz))
+            arrays = [(lid, lonlat_xyz_to_mercator(xyz),
+                       lonlat_xyz_to_mercator(gxyz))
                       for lid, xyz, gxyz in arrays]
 
         # 全体点减均值 → 局部原点，z 同样归一化避免相机被大高程数值拉远
@@ -576,6 +539,45 @@ class Trajectory3DView(QWidget):
         # 坐标系可识别 → 后台构建真实地形
         self._terrain_src = (epsg, terrain_bbox) if terrain_bbox is not None else None
         self._start_terrain_build()
+
+    def clear_scan_layers(self):
+        self.scan_layers.clear()
+        self._scan_notice.hide()
+
+    def scan_notice(self, status):
+        message = '相对层位示意 · 纵向不代表深度或高程'
+        self._scan_notice.setText(f'{message} · {status}' if status else message)
+        self._scan_notice.show()
+
+    def scan_ready(self):
+        if self._terrain_shutdown or self._gl_view is None or not self._track_data:
+            self.clear_scan_layers()
+            self.scan_notice('暂无可用三维轨迹')
+            return False
+        if not self._scan_frame_ok:
+            self.clear_scan_layers()
+            self.scan_notice('轨迹不完整或坐标系不一致')
+            return False
+        return True
+
+    @property
+    def scan_grid_compatible(self):
+        from ui.widgets.proj_safe import is_metric_grid
+
+        return self._scan_epsg is not None and is_metric_grid(self._scan_epsg)
+
+    @property
+    def _scan_height(self):
+        # A display-only ratio, independent of DEM, elevation and exaggeration.
+        return self._extent * 0.55
+
+    def show_scan_fences(self, matrices, fractions, shared, alpha):
+        self.scan_layers.show_fences(self._track_data, matrices, fractions, self._origin,
+                                      self._scan_height, shared, alpha)
+
+    def show_scan_slice(self, payload, level, levels, lut):
+        self.scan_layers.show_slice(payload, self._origin, self._scan_height,
+                                    level, levels, lut)
 
     def _clear_tracks_content(self) -> None:
         """清空场景中的测线/地形并回到空态（无有效测线时调用）。"""
@@ -692,7 +694,11 @@ class Trajectory3DView(QWidget):
         path, _selected = file_dialogs.getSaveFileName(
             self, '导出三维视图截图', f'view3d_{stamp}.png', 'PNG 图片 (*.png)')
         if path:
-            self._gl_view.grabFramebuffer().save(path, 'PNG')
+            # Keep the schematic warning in any exported overlay image.
+            if self._scan_notice.isVisible():
+                self.grab().save(path, 'PNG')
+            else:
+                self._gl_view.grabFramebuffer().save(path, 'PNG')
 
     def _toggle_terrain(self, checked: bool) -> None:
         if self._terrain_item is not None:

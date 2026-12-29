@@ -4,12 +4,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
+import os
 
 from PyQt6.QtCore import QObject, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication
 
 from ui.controllers.update_controller import UpdateController
+from ui.update_delta import DeltaCheck
 from ui.desktop_backend_facade import windows_update_client, windows_update_configuration
 from ui.pages.settings_page import _read_version
 
@@ -41,8 +43,12 @@ class UpdateBinding(QObject):
         self._timer.timeout.connect(self.automatic_check)
         QApplication.instance().aboutToQuit.connect(self.controller.stop)
         window.destroyed.connect(self.controller.stop)
+        self._delta = DeltaCheck(self, self._root / 'MyGPRUpdate.exe')
         self.configure()
-        self._timer.start(3000)
+        if self._active_channel and os.environ.pop('MYGPR_FULL_UPDATE', '') == '1':
+            QTimer.singleShot(3000, lambda: not self._delta.busy and self.controller.check())
+        else:
+            self._timer.start(3000)
 
     def configure(self):
         if self._active_channel is not None:
@@ -101,7 +107,12 @@ class UpdateBinding(QObject):
             self.panel.check_button.setEnabled(False)
 
     def check(self):
-        if not self._channel_pending and self.controller.check():
+        if self._channel_pending or self._delta.busy or self.controller.busy:
+            return
+        if self._active_channel and self._delta.helper.is_file():
+            self._delta.start()
+            self._record_check()
+        elif self.controller.check():
             self._record_check()
 
     def _record_check(self):
@@ -109,7 +120,7 @@ class UpdateBinding(QObject):
         self.window.settings.save()
 
     def automatic_check(self):
-        if self._channel_pending or not self.window.settings.get('update_automatic', True):
+        if self._delta.busy or self._channel_pending or not self.window.settings.get('update_automatic', True):
             return
         last = self.window.settings.get('update_last_check', '')
         try:

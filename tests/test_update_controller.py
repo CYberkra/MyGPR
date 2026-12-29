@@ -312,3 +312,61 @@ def test_unavailable_preferences_cannot_erase_failure_reason(unavailable_binding
     binding.set_status('')
     assert window.panel.status.text() == reason
     assert window.settings.values == before
+
+
+@pytest.mark.parametrize('outcome', ['unavailable', 'invalid', 'full', 'later', 'blocked', 'ready'])
+def test_manual_delta_from_settings_button(qapp, monkeypatch, tmp_path, outcome):
+    import hashlib
+
+    class Window(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.settings = Settings(update_channel='stable')
+            self.panel = UpdatePanel(self)
+
+        def _page(self, name):
+            return SimpleNamespace(update_panel=self.panel)
+
+    directory = tmp_path / '_internal'
+    directory.mkdir()
+    (directory / 'MyGPRUpdate.exe').touch()
+    (tmp_path / 'MyGPR-Repair.exe').write_bytes(b'runner')
+    monkeypatch.setattr('ui.update_binding.sys', SimpleNamespace(platform='win32', frozen=True, _MEIPASS=str(directory)))
+    config = SimpleNamespace(public_key='pub', preview_feed='', feed=lambda _: 'https://example.com/appcast.xml')
+    client = Client()
+    monkeypatch.setattr('ui.update_binding.windows_update_configuration', lambda path: config)
+    monkeypatch.setattr('ui.update_binding.windows_update_client', lambda path: client)
+    window = Window()
+    binding = UpdateBinding(window)
+    binding._timer.stop()
+    check = binding._delta
+    calls, launched = [], []
+
+    def run(action, value):
+        calls.append((action, value))
+        output = b'2.0.0 123 999 token' if action == 'probe' else hashlib.sha256(b'runner').hexdigest().encode()
+        check.process = SimpleNamespace(readAllStandardOutput=lambda: output, deleteLater=lambda: None)
+
+    monkeypatch.setattr(check, '_run', run)
+    monkeypatch.setattr(check, '_choice', lambda *args: outcome if outcome in ('full', 'later') else 'install')
+    monkeypatch.setattr(binding, 'prepare_close', lambda: (outcome != 'blocked', '有活动任务'))
+    monkeypatch.setattr('ui.update_delta.subprocess', SimpleNamespace(
+        CREATE_NO_WINDOW=0, Popen=lambda argv, **kw: launched.append(argv)))
+    window.panel.check_button.click()
+    binding.automatic_check()
+    assert calls == [('probe', 'stable')] and not hasattr(client, 'silent')
+    check._done(check.process, 'probe', int(outcome == 'unavailable'))
+    if outcome in ('invalid', 'blocked', 'ready'):
+        assert calls[-1] == ('download', 'token')
+        check._done(check.process, 'download', int(outcome == 'invalid'))
+    if outcome in ('full', 'unavailable', 'invalid'):
+        assert client.silent is False and not launched
+    elif outcome == 'ready':
+        assert launched == [[str(tmp_path / 'MyGPR-Repair.exe'), 'apply', 'token']]
+    else:
+        assert not hasattr(client, 'silent') and not launched
+        if outcome == 'blocked':
+            assert window.panel.status.text() == '有活动任务'
+    assert not check.busy
+    binding.controller.stop()
+    window.deleteLater()

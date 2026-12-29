@@ -11,8 +11,25 @@ faulting module proj_9-*.dll），Python 层加锁也无法避免（锁内照样
 from __future__ import annotations
 
 import threading
+from functools import lru_cache
 
 _LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=32)
+def is_metric_grid(epsg: int) -> bool:
+    """GUI-thread metadata check before drawing an existing metre grid."""
+    from pyproj import CRS
+    from pyproj.exceptions import CRSError
+
+    try:
+        with _LOCK:
+            crs = CRS.from_epsg(epsg)
+            axes = crs.axis_info[:2]
+            return crs.is_projected and len(axes) == 2 and all(
+                axis.unit_conversion_factor == 1.0 for axis in axes)
+    except CRSError:
+        return False
 
 
 class LockedTransformer:

@@ -13,6 +13,7 @@ from typing import Any, Callable
 import h5py
 import numpy as np
 
+from core.gpr_axis_metadata import artifact_axis_metadata
 from core.gpr_data_model import GPRDataSet, time_to_depth_axis
 from core.hdf5_array_proxy import HDF5ArrayProxy
 from core.processing_axes import artifact_axes
@@ -640,7 +641,7 @@ def load_processing_dataset(path: str | Path, *, artifact_id: str, raw_dataset: 
     artifact_file, dataset_path = locate_processing_artifact(source, artifact_id)
     manifest = read_processing_manifest(source, artifact_id)
     proxy = HDF5ArrayProxy(artifact_file, dataset_path)
-    input_meta = manifest.get("input_dataset") if isinstance(manifest.get("input_dataset"), dict) else {}
+    input_meta = manifest["input_dataset"] if isinstance(manifest.get("input_dataset"), dict) else {}
     if raw_dataset is not None:
         distance = raw_dataset.distance_axis_m
         time_axis = raw_dataset.time_axis_ns
@@ -680,7 +681,7 @@ def load_processing_dataset(path: str | Path, *, artifact_id: str, raw_dataset: 
         time_window = saved_window
     # P1-1：优先用 manifest 持久化的输出 header 重建物理轴（形状变更方法如
     # time_cut/set_zero_time 会改变时间窗与零点，否则二次处理/成像按原始时窗算错）。
-    output_header = manifest.get("output_header") if isinstance(manifest.get("output_header"), dict) else {}
+    output_header = manifest["output_header"] if isinstance(manifest.get("output_header"), dict) else {}
     input_time_window = time_window
     out_time_window = _coerce_float(output_header.get("total_time_ns", output_header.get("time_window_ns")))
     out_offset = _coerce_float(output_header.get("time_cut_offset_ns")) or 0.0
@@ -691,7 +692,8 @@ def load_processing_dataset(path: str | Path, *, artifact_id: str, raw_dataset: 
     distance, time_axis, depth = _apply_output_axes(
         output_header, sample_count, int(proxy.shape[1]), time_window,
         input_time_window, out_offset, dielectric, distance, time_axis, depth)
-    if output_header.get("time_axis_status") == "unknown":
+    axes_meta = artifact_axis_metadata(output_header, input_meta)
+    if axes_meta.get("time_axis_status") == "unknown":
         time_axis = np.zeros(sample_count, dtype=np.float32)
     # Shape-changing processing nodes may define explicit axes in future.  Until
     # then GPRDataSet rebuilds a mismatched axis rather than returning invalid lengths.
@@ -705,8 +707,7 @@ def load_processing_dataset(path: str | Path, *, artifact_id: str, raw_dataset: 
         time_window_ns=time_window,
         dielectric_constant=dielectric,
         format_name=f"processed-hdf5:{manifest.get('method_id') or artifact_id}",
-        metadata={"processing_manifest": manifest,
-                  **{key: output_header[key] for key in ("time_axis_endpoint", "time_step_s", "distance_axis_status", "time_cut_offset_ns", "source_trace_offset", "is_depth", "is_elevation", "depth_max_m", "depth_step_m", "time_axis_status", "elevation_axis_m", "marker_maps", "marker_source_id", "marker_mapping_kind") if key in output_header}},
+        metadata={"processing_manifest": manifest, **axes_meta},
     )
 
 

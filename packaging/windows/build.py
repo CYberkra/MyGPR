@@ -152,6 +152,15 @@ def main():
          '--distpath', output / 'dist', '--workpath', output / 'build', RECIPE / 'MyGPR.spec'],
         cwd=source, env=environment)
     dist = output / 'dist/MyGPR'
+    worker = RECIPE / 'update_worker.py'
+    if update_bundle and (source / 'mygpr/infrastructure/updates/delivery.py').is_file():
+        # Independent interpreter, verifier and trust root survive an interrupted onedir swap.
+        run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--name', 'MyGPRUpdate',
+             '--paths', source, '--specpath', output, '--workpath', output / 'worker-build',
+             '--distpath', dist / '_internal', '--icon', icon,
+             '--add-data', f'{update_config};.',
+             '--add-data', str(update_bundle / 'bin/winsparkle-tool.exe') + ';.', worker],
+            cwd=source, env=environment)
     if update_bundle:
         for license_name in ('COPYING', 'COPYING.expat'):
             target = notices / 'WinSparkle' / license_name
@@ -192,6 +201,7 @@ def main():
                 digest = hashlib.file_digest(stream, 'sha256').hexdigest()
             managed.append(f'{digest}|{path.relative_to(dist).as_posix()}')
     (dist / 'mygpr-managed-files.txt').write_text('\n'.join(managed) + '\n', encoding='utf-8')
+    provenance['inventory_sha256'] = hashlib.sha256((dist / 'mygpr-managed-files.txt').read_bytes()).hexdigest()
     run([args.inno.resolve(), f'/DAppVersion={version}', f'/DAppFileVersion={".".join(map(str, version_tuple))}',
          f'/DDistDir={dist}', f'/DOutputDir={output / "assets"}', f'/DIconPath={icon}',
          *signing, RECIPE / 'MyGPR.iss'])

@@ -116,7 +116,6 @@ def test_cscan_browser_uses_single_source_read_and_stops_with_view(qapp, monkeyp
         assert page._view_stack.currentWidget() is workspace
         assert workspace._reference_panel.isVisible()
         assert page._cscan_view.getPlotItem().getAxis('left').style['stopAxisAtTick'] == (False, False)
-        assert page._depth_view.getPlotItem().getAxis('left').style['stopAxisAtTick'] == (True, True)
         assert a.selector.currentData() == 'A' and b.selector.currentData() == 'B'
         assert a._active_row == pytest.approx(1.6)
         assert b._active_row == pytest.approx(3.2)
@@ -185,25 +184,33 @@ def test_cscan_reference_controls_keep_second_view_empty_for_one_source(qapp):
 
 @pytest.mark.ui
 @pytest.mark.gui
-def test_cscan_and_existing_depth_grid_are_distinct_views(qapp):
+def test_spatial_navigation_keeps_four_views(qapp):
     pytest.importorskip('qfluentwidgets')
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
     from ui.pages.spatial_page import SpatialPage
 
     page = SpatialPage()
-    page.set_auto_prefetch_enabled(False)
     try:
+        page.resize(1600, 950)
         page.show()
-        page._switch_view('depthSlice')
         qapp.processEvents()
-        assert page._view_stack.currentWidget() is page._depth_view
-        assert page._depth_row_widget.isVisible()
-        assert not page._cscan_row_widget.isVisible()
-        page._switch_view('cscanSlice')
-        qapp.processEvents()
-        assert page._view_stack.currentWidget() is page._cscan_workspace
-        assert page._cscan_row_widget.isVisible()
-        assert not page._depth_row_widget.isVisible()
-        assert page._cscan_view is not page._depth_view
+        routes = {
+            'planMap': page._map_view,
+            'elevationProfile': page._profile_view,
+            'trajectory3d': page._3d_view,
+            'cscanSlice': page._cscan_workspace,
+        }
+        assert list(page._view_segment.items) == list(routes)
+        assert page._view_stack.count() == len(routes)
+        assert page._views() == routes
+        for key, view in routes.items():
+            QTest.mouseClick(page._view_segment.widget(key), Qt.MouseButton.LeftButton)
+            qapp.processEvents()
+            assert page._view_stack.currentWidget() is view
+            assert page._cscan_row_widget.isVisible() == (key == 'cscanSlice')
+        assert page._cscan_refresh_btn.isEnabled()
     finally:
+        page.shutdown()
         page.close()
         page.deleteLater()
