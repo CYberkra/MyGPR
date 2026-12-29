@@ -1,19 +1,24 @@
 """Display-only fixtures for the opt-in 3D overlays. No terrain downloads."""
 from pathlib import Path
+from runpy import run_path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from ui.widgets.relative_scan_layers import _FENCE_BUDGET, _fences, _slice
+# The ui.widgets package eagerly exports PyQt widgets. Exercise its standalone
+# NumPy and CRS helpers in backend-only CI too, without importing that package.
+_WIDGETS = Path(__file__).resolve().parents[1] / 'ui' / 'widgets'
 
 
 def test_preview_is_bounded_detached_and_does_not_fill_holes():
+    layers = run_path(str(_WIDGETS / 'relative_scan_layers.py'))
+    _fences, _slice = layers['_fences'], layers['_slice']
     source = np.arange(1024 * 2048, dtype=np.float32).reshape(1024, 2048)
     source.flags.writeable = False
     xy = np.array([[0., 0.], [2., 1.]])
     mesh = _fences({'a': xy}, {'a': source}, {'a': .5}, True, .88)
-    assert len(mesh.vertices) <= _FENCE_BUDGET
+    assert len(mesh.vertices) <= layers['_FENCE_BUDGET']
     np.testing.assert_allclose(mesh.vertices[[0, -1]], [[0, 0, 0], [2, 1, -.5]])
     assert not np.shares_memory(source, mesh.colors)
     grid = np.arange(12.).reshape(3, 4)
@@ -186,7 +191,7 @@ def test_public_gui_sample_is_relative_and_axis_mismatch_clears(spatial):
 
 
 def test_only_known_projected_metre_grids_are_eligible():
-    from ui.widgets.proj_safe import is_metric_grid
+    is_metric_grid = run_path(str(_WIDGETS / 'proj_safe.py'))['is_metric_grid']
 
     assert is_metric_grid(3857)
     assert not is_metric_grid(4326)
