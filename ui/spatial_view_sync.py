@@ -24,6 +24,8 @@ from __future__ import annotations
 import logging
 import time
 
+from ui.spatial_task_guard import isolated_task
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,14 +42,29 @@ class ViewSyncMixin:
             return
         self._closed = True
         self._dem_load_generation += 1
+        dem_token = getattr(self, '_dem_cancel_token', None)
+        if dem_token is not None:
+            dem_token.set()
+            self._dem_cancel_token = None
         try:
             self._dem_load_signals.finished.disconnect(self._on_dem_loaded)
         except (RuntimeError, TypeError):
             pass
-        self._map_view.shutdown()
-        self._3d_view.shutdown()
-        self._dem_pool.clear()
-        self._dem_pool.waitForDone()
+        # Phase 1: 非阻塞广播取消
+        if hasattr(self, '_cancel_cscan_async'):
+            with isolated_task(lambda _exc: logger.debug(
+                    'cancel cscan async failed', exc_info=True)):
+                self._cancel_cscan_async()
+        # Phase 2: 异常隔离下依次安全排空各线程池，确保析构前无残留活跃 Python QRunnable
+        for action in (
+            lambda: self._map_view.shutdown(),
+            lambda: self._3d_view.shutdown(),
+            lambda: self._shutdown_cscan_async() if hasattr(self, '_shutdown_cscan_async') else None,
+            lambda: (self._dem_pool.clear(), self._dem_pool.waitForDone()),
+        ):
+            with isolated_task(lambda _exc: logger.debug(
+                    'spatial shutdown step failed', exc_info=True)):
+                action()
 
     @staticmethod
     def _tracks_fingerprint(tracks, colors) -> tuple:
@@ -114,9 +131,8 @@ class ViewSyncMixin:
         """把轨迹数据灌给单个视图（唯一实际重绘入口）。成功返回 True。"""
         if view is None:
             return False
-        try:
+        with isolated_task(lambda exc: logger.debug(
+                'set_tracks 失败（%s）: %s', type(view).__name__, exc)):
             view.set_tracks(tracks, colors)
-        except Exception as exc:  # noqa: BLE001 — 单个视图失败不拖垮整页
-            logger.debug('set_tracks 失败（%s）: %s', type(view).__name__, exc)
-            return False
-        return True
+            return True
+        return False

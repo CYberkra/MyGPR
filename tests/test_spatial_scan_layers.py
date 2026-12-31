@@ -231,3 +231,54 @@ def test_drag_updates_once_and_cannot_seek_a_replacement_source(spatial, qapp, m
     qapp.processEvents()
     assert page._cscan_pending_key is None
     assert len(changes) == 1
+
+@pytest.mark.ui
+@pytest.mark.gui
+def test_async_slice_does_not_display_previous_mesh(spatial, qapp, monkeypatch):
+    import time
+    from threading import Event
+    from ui.pages import spatial_cscan
+
+    page = spatial
+    scene = page._3d_view
+    started, release = Event(), Event()
+    data = {"a": np.ones((512, 12), dtype=np.float32),
+            "b": np.ones((512, 12), dtype=np.float32)}
+    meta = {key: {"axis_kind": "time", "time_window_ns": 100} for key in data}
+
+    def display(_tracks, _matrices, **options):
+        frac = options["slice_frac"]
+        if frac > 0.6:
+            started.set()
+            release.wait(5)
+        return {"matrix": np.arange(4).reshape(2, 2) + frac,
+                "x_origin_m": 5000., "y_origin_m": 4000., "cell_size_m": 1.,
+                "position_label": str(frac), "attribute": "UI fixture",
+                "slice_frac": frac}
+
+    def wait_for(pred, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if pred():
+                return True
+            time.sleep(.01)
+        return False
+
+    monkeypatch.setattr(spatial_cscan, "build_cscan_grid", display)
+    try:
+        page.set_tracks([_track("a", 0), _track("b", 2)])
+        page._3d_slice_switch.setChecked(True)
+        page._cscan_slider.setValue(20)
+        page.set_cscan_matrices(data, meta)
+        assert wait_for(lambda: scene.scan_layers.slice_item is not None)
+        assert page._cscan_last_payload["slice_frac"] == 0.2
+        page._cscan_slider.setValue(80)
+        assert wait_for(started.is_set)
+        assert scene.scan_layers.slice_item is None
+        assert "80%" in scene._scan_notice.text()
+        release.set()
+        assert wait_for(lambda: scene.scan_layers.slice_item is not None)
+        assert page._cscan_last_payload["slice_frac"] == 0.8
+    finally:
+        release.set()

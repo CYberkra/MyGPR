@@ -57,6 +57,9 @@ def test_replay_failure_preserves_full_session(workbench, monkeypatch, edit):
     template_id = service.save_template(service._session(session_id).project_id, name="test", session_id=session_id).template_id
     if edit == "redo":
         service.undo(session_id)
+    # This fixture injects an executor failure; force an actual replay.
+    # Cache-hit behavior and cache rollback are tested independently below.
+    service._session(session_id).prefix_cache.clear()
     before = capture(service, session_id)
     original = service._processing.execute_method
 
@@ -181,3 +184,66 @@ def test_draft_failure_preserves_full_session(workbench, monkeypatch, edit):
     with pytest.raises(OSError, match="injected draft failure"):
         edits[edit]()
     assert_unchanged(service, session_id, before)
+
+
+def test_prefix_cache_is_atomic_on_draft_failure(workbench, monkeypatch):
+    service, session_id = workbench
+    before = capture(service, session_id)
+    cache = service._session(session_id).prefix_cache
+    keys = tuple(cache)
+    assert keys
+
+    def fail(*_args, **_kwargs):
+        raise OSError("injected replace failure")
+
+    monkeypatch.setattr("core.storage_primitives.os.replace", fail)
+    with pytest.raises(OSError, match="injected replace failure"):
+        service.update_step(session_id, 0, params={"window": 15})
+    assert_unchanged(service, session_id, before)
+    assert tuple(service._session(session_id).prefix_cache) == keys
+    assert all(service._session(session_id).prefix_cache[k] is cache[k] for k in keys)
+
+
+def test_complete_cached_undo_redo_preserves_snapshot(workbench, monkeypatch):
+    service, session_id = workbench
+    before = capture(service, session_id)
+    original = service._processing.execute_method
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("complete cache hit should not execute")
+
+    monkeypatch.setattr(service._processing, "execute_method", fail)
+    service.undo(session_id)
+    service.redo(session_id)
+    after = capture(service, session_id)
+    np.testing.assert_array_equal(after["matrix"], before["matrix"])
+    np.testing.assert_equal(after["header"], before["header"])
+    np.testing.assert_equal(after["traces"], before["traces"])
+    assert after["snapshot"].steps == before["snapshot"].steps
+    monkeypatch.setattr(service._processing, "execute_method", original)
+
+
+def test_missing_prefix_metadata_forces_safe_replay(workbench, monkeypatch):
+    service, session_id = workbench
+    service.undo(session_id)
+    state = service._session(session_id)
+    shortest = min(state.prefix_cache, key=len)
+    state.prefix_cache.pop(shortest)
+    assert state.prefix_cache
+    calls = []
+    original = service._processing.execute_method
+
+    def record(request, context):
+        calls.append(request.method_id)
+        return original(request, context)
+
+    monkeypatch.setattr(service._processing, "execute_method", record)
+    service.redo(session_id)
+    assert len(calls) == len(service.get_session(session_id).steps)
+
+def test_prefix_cache_skips_entries_larger_than_budget(workbench, monkeypatch):
+    service, session_id = workbench
+    service._session(session_id).prefix_cache.clear()
+    monkeypatch.setattr("mygpr.application.processing.workbench_service._PREFIX_CACHE_MAX_BYTES", 1)
+    service.update_step(session_id, 0, params={"window": 15})
+    assert not service._session(session_id).prefix_cache

@@ -50,6 +50,7 @@ from ui.widgets.map_tiles import (TILE_SOURCE_MAX_ZOOM, lonlat_to_tile, tile_url
                                   unique_tmp_path, wgs84_to_gcj02,
                                   zoom_for_resolution)
 from ui.textured_surface import add_image_atlas, create_surface, release_surface_texture
+from ui.widgets.terrain_shader import _TERRAIN_SHADER, _register_terrain_shader
 from ui.widgets.terrain_tiles import (decode_terrarium, interpolate_scatter,
                                       mosaic_from_tiles,
                                       sample_bilinear, sample_imagery_pixels,
@@ -85,60 +86,17 @@ _TERRAIN_CACHE_ROOT = tile_cache_dir()
 _USER_AGENT = 'MyGPR/1.0 (https://mygpr.local; terrain client)'
 _TERRAIN_GRID = 96               # 地形网格每边最大采样数
 
-
 _TERRAIN_CMAP = None
 
-
 def _terrain_cmap():
-    """gist_earth 地形色表（绿谷→棕山→白雪顶），惰性构建。"""
+    """gist_earth 地形色表（绿谷→棕山→白雪顶），预采样 LUT 零 matplotlib import。"""
     global _TERRAIN_CMAP
     if _TERRAIN_CMAP is None:
         import pyqtgraph as pg
-        _TERRAIN_CMAP = pg.colormap.getFromMatplotlib('gist_earth')
+        from ui.widgets._colormap_data import COLORMAP_DATA
+        pos, colors = COLORMAP_DATA['gist_earth']
+        _TERRAIN_CMAP = pg.colormap.ColorMap(pos=pos, color=colors, name='gist_earth')
     return _TERRAIN_CMAP
-
-
-_TERRAIN_SHADER = 'mygprTerrain'
-
-
-def _register_terrain_shader() -> None:
-    """注册自定义地形着色器（幂等）。
-
-    pyqtgraph 内置 'shaded' 的光照方向为 (1,-1,-1)，朝上的地表
-    dot(normal, light) 恒为负 → 只剩 0.2 环境光，地形渲成近全黑。
-    这里改为顶光 (0.35,-0.35,0.87) + abs() 双面受光 + 0.45 环境光。
-    """
-    from pyqtgraph.opengl import shaders
-    if _TERRAIN_SHADER in shaders.ShaderProgram.names:
-        return
-    shaders.ShaderProgram(_TERRAIN_SHADER, [
-        shaders.VertexShader("""
-            uniform mat4 u_mvp;
-            uniform mat3 u_normal;
-            attribute vec4 a_position;
-            attribute vec3 a_normal;
-            attribute vec4 a_color;
-            varying vec4 v_color;
-            varying vec3 v_normal;
-            void main() {
-                v_normal = normalize(u_normal * a_normal);
-                v_color = a_color;
-                gl_Position = u_mvp * a_position;
-            }
-        """),
-        shaders.FragmentShader("""
-            #ifdef GL_ES
-            precision mediump float;
-            #endif
-            varying vec4 v_color;
-            varying vec3 v_normal;
-            void main() {
-                vec3 n = normalize(v_normal);
-                float p = abs(dot(n, normalize(vec3(0.35, -0.35, 0.87))));
-                vec3 rgb = v_color.rgb * (0.55 + 0.45 * p);
-                gl_FragColor = vec4(rgb, v_color.a);
-            }
-        """)])
 
 
 class _TerrainSignals(QObject):
@@ -159,34 +117,53 @@ class _TerrainWorker(QRunnable):
 
     def __init__(self, generation: int, prep: dict,
                  cache_root: str, signals: _TerrainSignals,
-                 cancel_requested: Event | None = None) -> None:
+                 cancel_requested: Event | None = None,
+                 is_stale=None) -> None:
         super().__init__()
         self._generation = int(generation)
         self._prep = prep            # _prepare_terrain 的预计算结果
         self._cache_root = cache_root
         self._signals = signals
         self._cancel_requested = cancel_requested if cancel_requested is not None else Event()
+        self._is_stale = is_stale
+
+    def _aborted(self) -> bool:
+        return self._cancel_requested.is_set() or bool(
+            self._is_stale is not None and self._is_stale()
+        )
 
     def _fetch_tiles(self, zoom, bounds, fetch):
         x0, x1, y0, y1 = bounds
         tiles = {}
         for tx in range(x0, x1 + 1):
             for ty in range(y0, y1 + 1):
-                if self._cancel_requested.is_set():
+                if self._aborted():
                     return None
                 block = fetch(zoom, tx, ty)
-                if self._cancel_requested.is_set():
+                if self._aborted():
                     return None
                 if block is not None:
                     tiles[(tx, ty)] = block
         return tiles
 
     def _notice(self, message: str) -> None:
-        if not self._cancel_requested.is_set():
+        if self._aborted():
+            return
+        try:
             self._signals.notice.emit(message)
+        except RuntimeError:
+            pass
+
+    def _safe_finish(self, payload) -> None:
+        if self._aborted():
+            return
+        try:
+            self._signals.finished.emit(self._generation, payload)
+        except RuntimeError:
+            pass
 
     def _fetch_tile(self, z: int, x: int, y: int) -> np.ndarray | None:
-        if self._cancel_requested.is_set():
+        if self._aborted():
             return None
         path = terrarium_cache_path(self._cache_root, z, x, y)
         try:
@@ -197,7 +174,7 @@ class _TerrainWorker(QRunnable):
                     if getattr(response, 'status', 200) != 200:
                         raise OSError(f'HTTP {response.status}')
                     data = response.read()
-                if self._cancel_requested.is_set():
+                if self._aborted():
                     return None
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 tmp_path = unique_tmp_path(path)
@@ -206,14 +183,14 @@ class _TerrainWorker(QRunnable):
                 os.replace(tmp_path, path)
             with open(path, 'rb') as fh:
                 data = fh.read()
-            return None if self._cancel_requested.is_set() else decode_terrarium(data)
+            return None if self._aborted() else decode_terrarium(data)
         except Exception as exc:  # noqa: BLE001 - 离线/超时静默
             _LOGGER.debug('高程瓦片获取失败 %s/%s/%s: %s', z, x, y, exc)
             return None
 
     def _fetch_imagery_tile(self, z: int, x: int, y: int) -> np.ndarray | None:
         """高德影像瓦片 → (256,256,3) uint8（与 2D 地图共用磁盘缓存目录）。"""
-        if self._cancel_requested.is_set():
+        if self._aborted():
             return None
         path = os.path.join(self._cache_root, 'gaode_img',
                             str(z), str(x), f'{y}.png')
@@ -226,7 +203,7 @@ class _TerrainWorker(QRunnable):
                     if getattr(response, 'status', 200) != 200:
                         raise OSError(f'HTTP {response.status}')
                     data = response.read()
-                if self._cancel_requested.is_set():
+                if self._aborted():
                     return None
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 tmp_path = unique_tmp_path(path)
@@ -235,7 +212,7 @@ class _TerrainWorker(QRunnable):
                 os.replace(tmp_path, path)
             with open(path, 'rb') as fh:
                 data = fh.read()
-            if self._cancel_requested.is_set():
+            if self._aborted():
                 return None
             image = Image.open(io.BytesIO(data)).convert('RGB')
             if image.size != (256, 256):
@@ -246,7 +223,7 @@ class _TerrainWorker(QRunnable):
             return None
 
     def run(self) -> None:
-        if self._cancel_requested.is_set():
+        if self._aborted():
             return
         payload = None
         try:
@@ -257,6 +234,8 @@ class _TerrainWorker(QRunnable):
                 # 本地 DEM：免下载，直接在 Mercator 轴上双线性采样
                 z = sample_bilinear(local['elev'], local['mx'], local['my'],
                                     prep['mx'], prep['my'])
+                if self._aborted():
+                    return
                 z = z.reshape(prep['shape'])
                 if np.isfinite(z).any():
                     mean = float(np.nanmean(z))
@@ -269,6 +248,8 @@ class _TerrainWorker(QRunnable):
                 z = interpolate_scatter(estimate['px'], estimate['py'],
                                         estimate['pz'],
                                         estimate['qx'], estimate['qy'])
+                if self._aborted():
+                    return
                 payload = {'gx': prep['gx'], 'gy': prep['gy'],
                            'z': z.reshape(prep['shape']).astype(np.float32),
                            # 估算地形与测线同源（z − 离地高度），无基准差，
@@ -279,7 +260,7 @@ class _TerrainWorker(QRunnable):
                 x0, x1, y0, y1 = prep['tile_range']
                 requested = (x1 - x0 + 1) * (y1 - y0 + 1)
                 tiles = self._fetch_tiles(zoom, (x0, x1, y0, y1), self._fetch_tile)
-                if tiles is None:
+                if tiles is None or self._aborted():
                     return
                 if not tiles:
                     self._notice(
@@ -293,22 +274,30 @@ class _TerrainWorker(QRunnable):
                     self._notice('')
                 if tiles:
                     elev, xs_m, ys_m = mosaic_from_tiles(tiles, zoom, x0, x1, y0, y1)
+                    if self._aborted():
+                        return
                     # 预计算的 Mercator 采样点 → 双线性采样 → 源坐标系规则网格
                     z = sample_bilinear(elev, xs_m, ys_m, prep['mx'], prep['my'])
+                    if self._aborted():
+                        return
                     z = z.reshape(prep['shape'])
                     if np.isfinite(z).any():
                         mean = float(np.nanmean(z))
                         z = np.where(np.isfinite(z), z, np.float32(mean))
                         payload = {'gx': prep['gx'], 'gy': prep['gy'],
                                    'z': z.astype(np.float32)}
-            if payload is not None:
-                # 影像贴图：按 GCJ-02 全局像素坐标逐顶点采样高德影像
+            if payload is not None and not self._aborted():
+                # 影像贴图：纯数学 GCJ-02/像素规划移入工作线程，避免 GUI 线程循环阻塞
                 img_plan = prep.get('imagery')
-                if img_plan:
+                if img_plan is None and prep.get('imagery_inputs') is not None:
+                    inp = prep['imagery_inputs']
+                    img_plan = Trajectory3DView._plan_imagery(
+                        inp['lon'], inp['lat'], inp['mx'], inp['steps_x'])
+                if img_plan and not self._aborted():
                     izoom = img_plan['zoom']
                     ix0, ix1, iy0, iy1 = img_plan['tile_range']
                     itiles = self._fetch_tiles(izoom, (ix0, ix1, iy0, iy1), self._fetch_imagery_tile)
-                    if itiles is None:
+                    if itiles is None or self._aborted():
                         return
                     rgb = sample_imagery_pixels(
                         itiles, ix0, iy0, ix1, iy1,
@@ -321,12 +310,11 @@ class _TerrainWorker(QRunnable):
         except Exception as exc:  # noqa: BLE001 - 降级平面网格并提示
             _LOGGER.debug('地形构建失败: %s', exc)
             payload = None
-            if (not self._cancel_requested.is_set() and self._prep.get('local_dem') is None
+            if (not self._aborted() and self._prep.get('local_dem') is None
                     and self._prep.get('estimate') is None):
                 self._notice(
                     f'在线地形构建失败（{exc}），已回退为平面网格')
-        if not self._cancel_requested.is_set():
-            self._signals.finished.emit(self._generation, payload)
+        self._safe_finish(payload)
 
 
 class Trajectory3DView(QWidget):
@@ -446,6 +434,10 @@ class Trajectory3DView(QWidget):
         self._terrain_shutdown = True
         self.clear_scan_layers()
         self._terrain_cancel.set()
+        task_cancel = getattr(self, '_terrain_task_cancel', None)
+        if task_cancel is not None:
+            task_cancel.set()
+            self._terrain_task_cancel = None
         signals = getattr(self, '_terrain_signals', None)
         pool = getattr(self, '_terrain_pool', None)
         if signals is not None:
@@ -625,14 +617,22 @@ class Trajectory3DView(QWidget):
         """按当前地形源（本地 DEM / 在线瓦片）启动一次后台地形构建。"""
         if self._terrain_shutdown or self._terrain_src is None or self._terrain_pool is None:
             return
+        old_cancel = getattr(self, '_terrain_task_cancel', None)
+        if old_cancel is not None:
+            old_cancel.set()
         epsg, terrain_bbox = self._terrain_src
         # pyproj 坐标换算在 GUI 线程预计算（工作线程碰 PROJ 会段错误），
-        # worker 只拿预计算结果做下载与采样
+        # worker 拿预计算结果在后台做影像坐标规划、下载与采样
         prep = self._prepare_terrain(epsg, terrain_bbox)
         if prep is not None:
+            gen = self._terrain_generation
+            task_cancel = Event()
+            self._terrain_task_cancel = task_cancel
+            self._terrain_pool.clear()
             self._terrain_pool.start(_TerrainWorker(
-                self._terrain_generation, prep,
-                _TERRAIN_CACHE_ROOT, self._terrain_signals, self._terrain_cancel))
+                gen, prep,
+                _TERRAIN_CACHE_ROOT, self._terrain_signals, self._terrain_cancel,
+                is_stale=task_cancel.is_set))
 
     # ------------------------------------------------------------ 视角 / 右键菜单
     def _reset_camera(self) -> None:
@@ -742,15 +742,18 @@ class Trajectory3DView(QWidget):
                 my2 = np.asarray(my, dtype=float).reshape(mesh_x.shape)
                 gx_out = mx2[0, :]
                 gy_out = my2[:, 0]
-            imagery = self._plan_imagery(
-                np.asarray(lon), np.asarray(lat),
-                np.asarray(mx, dtype=float), steps_x)
             prep = {'zoom': zoom, 'tile_range': (x0, x1, y0, y1),
                     'gx': gx_out, 'gy': gy_out,
                     'mx': np.asarray(mx, dtype=float),
                     'my': np.asarray(my, dtype=float),
                     'shape': mesh_x.shape,
-                    'imagery': imagery}
+                    'imagery': None,
+                    'imagery_inputs': {
+                        'lon': np.asarray(lon, dtype=float),
+                        'lat': np.asarray(lat, dtype=float),
+                        'mx': np.asarray(mx, dtype=float),
+                        'steps_x': steps_x,
+                    }}
             if self._terrain_source == 'estimated':
                 # 测线数据估算：地面散点（显示坐标系）IDW 插值到显示网格，
                 # 免高程瓦片下载；散点不足回退在线下载并提示
@@ -797,7 +800,8 @@ class Trajectory3DView(QWidget):
             _LOGGER.debug('地形预计算失败: %s', exc)
             return None
 
-    def _plan_imagery(self, lon, lat, mx, steps_x: int) -> dict | None:
+    @staticmethod
+    def _plan_imagery(lon, lat, mx, steps_x: int) -> dict | None:
         """影像贴图预计算（GUI 线程）：GCJ-02 全局像素坐标 + 瓦片范围。
 
         高德影像是 GCJ-02：按 G = wgs84_to_gcj02(L) 采样顶点 L 处的像素，

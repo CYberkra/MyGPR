@@ -3,6 +3,7 @@
 """Interactive processing-session use cases for the Studio workbench."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import copy
 import json
 import logging
@@ -92,6 +93,32 @@ def _clone_steps(steps: Sequence[WorkbenchStep]) -> list[WorkbenchStep]:
     ]
 
 
+_PREFIX_CACHE_MAX_ENTRIES = 24
+_PREFIX_CACHE_MAX_BYTES = 64 * 1024 * 1024  # per session; avoid large retained matrices
+
+
+def _step_signature(step: WorkbenchStep) -> tuple[str, str]:
+    return (
+        str(step.method_id),
+        json.dumps(_json_safe(dict(step.params)), sort_keys=True, separators=(",", ":")),
+    )
+
+
+def _enabled_prefix_key(steps: Sequence[WorkbenchStep]) -> tuple[tuple[str, str], ...]:
+    return tuple(_step_signature(item) for item in steps if item.enabled)
+
+
+@dataclass(slots=True)
+class _CachedPrefixState:
+    data: np.ndarray
+    header: dict[str, Any]
+    trace_metadata: dict[str, np.ndarray]
+    step_output_shape: tuple[int, ...]
+    step_output_dtype: str
+    step_metadata: dict[str, Any]
+    step_params: dict[str, Any]
+
+
 @dataclass(slots=True)
 class _Session:
     session_id: str
@@ -110,6 +137,96 @@ class _Session:
     undo_stack: list[list[WorkbenchStep]] = field(default_factory=list)
     redo_stack: list[list[WorkbenchStep]] = field(default_factory=list)
     revision: int = 0
+    prefix_cache: OrderedDict[tuple[tuple[str, str], ...], _CachedPrefixState] = field(default_factory=OrderedDict)
+
+
+def _entry_nbytes(entry: _CachedPrefixState) -> int:
+    return int(entry.data.nbytes) + sum(int(v.nbytes) for v in entry.trace_metadata.values())
+
+def _store_prefix_cache(
+    session: _Session,
+    prefix_key: tuple[tuple[str, str], ...],
+    step: WorkbenchStep,
+) -> None:
+    if not prefix_key:
+        return
+    estimated_bytes = int(session.current_data.nbytes) + sum(
+        int(v.nbytes) for v in session.current_trace_metadata.values()
+    )
+    if estimated_bytes > _PREFIX_CACHE_MAX_BYTES:
+        return
+    entry = _CachedPrefixState(
+        data=np.array(session.current_data, dtype=np.float32, copy=True),
+        header=copy.deepcopy(session.current_header),
+        trace_metadata={k: np.array(v, copy=True) for k, v in session.current_trace_metadata.items()},
+        step_output_shape=tuple(step.output_shape),
+        step_output_dtype=str(step.output_dtype),
+        step_metadata=copy.deepcopy(dict(step.metadata)),
+        step_params=copy.deepcopy(dict(step.params)),
+    )
+    entry_bytes = _entry_nbytes(entry)
+    if entry_bytes > _PREFIX_CACHE_MAX_BYTES:
+        return
+    cache = session.prefix_cache
+    cache[prefix_key] = entry
+    cache.move_to_end(prefix_key)
+    total_bytes = sum(_entry_nbytes(item) for item in cache.values())
+    while len(cache) > _PREFIX_CACHE_MAX_ENTRIES or total_bytes > _PREFIX_CACHE_MAX_BYTES:
+        _, evicted = cache.popitem(last=False)
+        total_bytes -= _entry_nbytes(evicted)
+
+
+def _restore_cached_prefix(
+    session: _Session, specs: Sequence[WorkbenchStep],
+) -> tuple[list[WorkbenchStep], int] | None:
+    """Restore only a complete cached prefix and its step provenance."""
+    cache = session.prefix_cache
+    prefix_keys: list[tuple[tuple[str, str], ...] | None] = []
+    running_sig: list[tuple[str, str]] = []
+    best_hit_index = -1
+    best_hit_key: tuple[tuple[str, str], ...] | None = None
+    complete_prefix = True
+    for idx, spec in enumerate(specs):
+        if not spec.enabled:
+            prefix_keys.append(None)
+            continue
+        running_sig.append(_step_signature(spec))
+        key = tuple(running_sig)
+        prefix_keys.append(key)
+        # A later matrix alone cannot prove the intermediate step metadata.
+        # After a missing entry, replay from the last complete prefix.
+        if complete_prefix and key in cache:
+            best_hit_index = idx
+            best_hit_key = key
+        else:
+            complete_prefix = False
+
+    rebuilt: list[WorkbenchStep] = []
+    start_index = 0
+    if best_hit_index >= 0 and best_hit_key is not None:
+        cached = cache[best_hit_key]
+        cache.move_to_end(best_hit_key)
+        session.current_data = np.array(cached.data, dtype=np.float32, copy=True)
+        session.current_header = copy.deepcopy(cached.header)
+        session.current_trace_metadata = {k: np.array(v, copy=True) for k, v in cached.trace_metadata.items()}
+        for idx in range(best_hit_index + 1):
+            spec = specs[idx]
+            if not spec.enabled:
+                rebuilt.append(spec)
+                continue
+            key_i = prefix_keys[idx]
+            entry_i = cache.get(key_i) if key_i is not None else None
+            if entry_i is not None:
+                rebuilt.append(WorkbenchStep(
+                    spec.step_id, spec.method_id, spec.label, copy.deepcopy(entry_i.step_params), True,
+                    entry_i.step_output_shape, entry_i.step_output_dtype, copy.deepcopy(entry_i.step_metadata),
+                ))
+            else:
+                rebuilt.append(spec)
+        start_index = best_hit_index + 1
+    else:
+        return None
+    return rebuilt, start_index
 
 
 class ProcessingWorkbenchService:
@@ -212,6 +329,7 @@ class ProcessingWorkbenchService:
             )
             session.steps.append(step)
             self._accept_result(session, result)
+            _store_prefix_cache(session, _enabled_prefix_key(session.steps), step)
             return self._touch(session)
 
     def update_step(
@@ -461,18 +579,31 @@ class ProcessingWorkbenchService:
 
     def _replay(self, session: _Session) -> None:
         specs = _clone_steps(session.steps)
-        self._restore_original(session)
-        rebuilt: list[WorkbenchStep] = []
-        for spec in specs:
+        prefix = _restore_cached_prefix(session, specs)
+        if prefix is None:
+            self._restore_original(session)
+            rebuilt: list[WorkbenchStep] = []
+            start_index = 0
+        else:
+            rebuilt, start_index = prefix
+
+        rebuilt_sig: list[tuple[str, str]] = [
+            _step_signature(item) for item in rebuilt if item.enabled
+        ]
+        for idx in range(start_index, len(specs)):
+            spec = specs[idx]
             if not spec.enabled:
                 rebuilt.append(spec)
                 continue
             result = self._execute(session, spec.method_id, dict(spec.params))
-            rebuilt.append(WorkbenchStep(
+            step_out = WorkbenchStep(
                 spec.step_id, spec.method_id, spec.label, dict(result.params), True,
                 tuple(int(value) for value in result.data.shape), str(result.data.dtype), _json_safe(result.metadata),
-            ))
+            )
+            rebuilt.append(step_out)
             self._accept_result(session, result)
+            rebuilt_sig.append(_step_signature(step_out))
+            _store_prefix_cache(session, tuple(rebuilt_sig), step_out)
         session.steps = rebuilt
 
     @staticmethod
@@ -534,6 +665,9 @@ class ProcessingWorkbenchService:
                 steps=_clone_steps(source.steps),
                 undo_stack=[_clone_steps(steps) for steps in source.undo_stack],
                 redo_stack=[_clone_steps(steps) for steps in source.redo_stack],
+                # Cached entries are copied when read and never mutated in place.
+                # Keep LRU mutations private until the edit and durable write succeed.
+                prefix_cache=OrderedDict(source.prefix_cache),
             )
             yield candidate
             if candidate.revision != source.revision:
