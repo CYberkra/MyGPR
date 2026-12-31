@@ -24,6 +24,7 @@ class _SourceCommand:
 
     def execute(self):
         result = None
+        message = '无法完成源码同步，请重试'
         try:
             result = sync_source_release(self.release, self.directory, self.stop.is_set, self.progress.emit)
             message = '已取消源码同步'
@@ -31,15 +32,16 @@ class _SourceCommand:
             message = f'源码同步失败：{error}'
         except (OSError, http.client.HTTPException, zipfile.BadZipFile):
             message = '源码同步失败，请检查网络、磁盘空间和目录权限后重试'
-        except Exception:
-            message = '无法完成源码同步，请重试'
-        if self.stop.is_set() and result is None:
-            message = '已取消源码同步'
-        try:
-            self.finished.emit(result, message)
-        except RuntimeError:
-            # Parent window already destroyed during application shutdown.
-            self.stop.set()
+        except (RuntimeError, OverflowError, EOFError, zipfile.LargeZipFile):
+            message = '无法读取源码包，请重试'
+        finally:
+            if self.stop.is_set() and result is None:
+                message = '已取消源码同步'
+            try:
+                self.finished.emit(result, message)
+            except RuntimeError:
+                # Parent window already destroyed during application shutdown.
+                self.stop.set()
 
 
 class SourceBinding(QObject):

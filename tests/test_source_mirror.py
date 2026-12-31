@@ -376,7 +376,7 @@ def test_settings_page_off_manual_cancel_retry_auto_and_version_change(qapp, tmp
         requests.append(url)
         assert hold.wait(4)
         if fail:
-            raise TimeoutError('offline')
+            raise fail
         return io.BytesIO(payload)
 
     def configured_sync(*args, **kwargs):
@@ -432,10 +432,10 @@ def test_settings_page_off_manual_cancel_retry_auto_and_version_change(qapp, tmp
         hold.set()
         wait_until(lambda: binding.source.stop is None)
         assert '取消' in panel.source_status.text() and not list(root.iterdir())
-        fail = True
-        panel.source_now.click()
-        wait_until(lambda: binding.source.stop is None)
-        assert '重试' in panel.source_status.text() and panel.source_now.isEnabled()
+        for fail in (TimeoutError('offline'), EOFError('incomplete archive')):
+            panel.source_now.click()
+            wait_until(lambda: binding.source.stop is None)
+            assert '重试' in panel.source_status.text() and panel.source_now.isEnabled()
         fail = False
         panel.source_now.click()
         wait_until(lambda: binding.source.stop is None)
@@ -443,7 +443,7 @@ def test_settings_page_off_manual_cancel_retry_auto_and_version_change(qapp, tmp
         assert not panel.source_auto.isChecked() and not native_checks
         panel.source_auto.click()
         wait_until(lambda: binding.source.stop is None)
-        assert '无需下载' in panel.source_status.text() and len(requests) == 3
+        assert '无需下载' in panel.source_status.text() and len(requests) == 4
         assert window.settings.get('source_sync_enabled')
     finally:
         hold.set()
@@ -461,7 +461,7 @@ def test_settings_page_off_manual_cancel_retry_auto_and_version_change(qapp, tmp
     try:
         assert binding.source.timer.isActive()
         binding.source.timer.start(1)
-        wait_until(lambda: len(requests) == 4 and binding.source.stop is None)
+        wait_until(lambda: len(requests) == 5 and binding.source.stop is None)
         assert requests[-1] == current.url
         assert (root / mirror.CURRENT).read_text().strip() == current.folder
         assert not native_checks
@@ -480,7 +480,7 @@ def test_settings_page_off_manual_cancel_retry_auto_and_version_change(qapp, tmp
     window, binding, panel = open_settings()
     try:
         assert not binding.source.timer.isActive() and not panel.source_now.isEnabled()
-        assert '没有可验证' in panel.source_status.text() and len(requests) == 4
+        assert '没有可验证' in panel.source_status.text() and len(requests) == 5
         panel.check_button.click()
         assert native_checks == [dict(silent=False)] * 2
     finally:
