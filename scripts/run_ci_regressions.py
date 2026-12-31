@@ -13,6 +13,7 @@ SUITES = {
     "updates": (
         "tests/test_windows_updates.py",
         "tests/test_windows_delta.py",
+        "tests/test_source_mirror.py",
         "tests/test_update_controller.py",
         "tests/test_windows_update_native.py",
         "tests/test_windows_installer_upgrade.py",

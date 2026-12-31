@@ -1,5 +1,5 @@
 """Compact version and update preferences, using the existing themed controls."""
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import CheckBox, ComboBox, CaptionLabel, PushButton
 
@@ -37,6 +37,28 @@ class UpdatePanel(QWidget):
         self.status.setWordWrap(True)
         self.status.hide()
         layout.addWidget(self.status)
+
+        self.source_box = QWidget(self)
+        source = QVBoxLayout(self.source_box)
+        source.setContentsMargins(0, 8, 0, 0)
+        self.source_auto = CheckBox('安装更新后同步正式源码', self.source_box)
+        source.addWidget(self.source_auto)
+        buttons = QHBoxLayout()
+        self.source_choose = PushButton('选择源码目录…', self.source_box)
+        self.source_now = PushButton('仅同步源码', self.source_box)
+        buttons.addWidget(self.source_choose)
+        buttons.addWidget(self.source_now)
+        buttons.addStretch(1)
+        source.addLayout(buttons)
+        self.source_path = CaptionLabel('', self.source_box)
+        self.source_status = CaptionLabel('', self.source_box)
+        for label in (self.source_path, self.source_status):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            source.addWidget(label)
+        layout.addWidget(self.source_box)
+        self.source_box.hide()
 
     def set_status(self, text):
         self.status.setText(text)
