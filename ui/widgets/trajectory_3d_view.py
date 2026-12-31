@@ -50,6 +50,7 @@ from ui.widgets.map_tiles import (TILE_SOURCE_MAX_ZOOM, lonlat_to_tile, tile_url
                                   unique_tmp_path, wgs84_to_gcj02,
                                   zoom_for_resolution)
 from ui.textured_surface import add_image_atlas, create_surface, release_surface_texture
+from ui.widgets.terrain_shader import _TERRAIN_SHADER, _register_terrain_shader
 from ui.widgets.terrain_tiles import (decode_terrarium, interpolate_scatter,
                                       mosaic_from_tiles,
                                       sample_bilinear, sample_imagery_pixels,
@@ -85,7 +86,6 @@ _TERRAIN_CACHE_ROOT = tile_cache_dir()
 _USER_AGENT = 'MyGPR/1.0 (https://mygpr.local; terrain client)'
 _TERRAIN_GRID = 96               # 地形网格每边最大采样数
 
-
 _TERRAIN_CMAP = None
 
 def _terrain_cmap():
@@ -97,49 +97,6 @@ def _terrain_cmap():
         pos, colors = COLORMAP_DATA['gist_earth']
         _TERRAIN_CMAP = pg.colormap.ColorMap(pos=pos, color=colors, name='gist_earth')
     return _TERRAIN_CMAP
-
-
-_TERRAIN_SHADER = 'mygprTerrain'
-
-
-def _register_terrain_shader() -> None:
-    """注册自定义地形着色器（幂等）。
-
-    pyqtgraph 内置 'shaded' 的光照方向为 (1,-1,-1)，朝上的地表
-    dot(normal, light) 恒为负 → 只剩 0.2 环境光，地形渲成近全黑。
-    这里改为顶光 (0.35,-0.35,0.87) + abs() 双面受光 + 0.45 环境光。
-    """
-    from pyqtgraph.opengl import shaders
-    if _TERRAIN_SHADER in shaders.ShaderProgram.names:
-        return
-    shaders.ShaderProgram(_TERRAIN_SHADER, [
-        shaders.VertexShader("""
-            uniform mat4 u_mvp;
-            uniform mat3 u_normal;
-            attribute vec4 a_position;
-            attribute vec3 a_normal;
-            attribute vec4 a_color;
-            varying vec4 v_color;
-            varying vec3 v_normal;
-            void main() {
-                v_normal = normalize(u_normal * a_normal);
-                v_color = a_color;
-                gl_Position = u_mvp * a_position;
-            }
-        """),
-        shaders.FragmentShader("""
-            #ifdef GL_ES
-            precision mediump float;
-            #endif
-            varying vec4 v_color;
-            varying vec3 v_normal;
-            void main() {
-                vec3 n = normalize(v_normal);
-                float p = abs(dot(n, normalize(vec3(0.35, -0.35, 0.87))));
-                vec3 rgb = v_color.rgb * (0.55 + 0.45 * p);
-                gl_FragColor = vec4(rgb, v_color.a);
-            }
-        """)])
 
 
 class _TerrainSignals(QObject):

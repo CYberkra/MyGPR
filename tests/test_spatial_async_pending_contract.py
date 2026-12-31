@@ -62,3 +62,42 @@ def test_async_pending_clears_previous_grid_and_keeps_current_label(qapp, monkey
         page.close()
         page.deleteLater()
         qapp.processEvents()
+
+
+def test_isolated_spatial_task_reports_error_and_continues():
+    from ui.spatial_task_guard import isolated_task
+
+    reported = []
+    error = RuntimeError("fixture error")
+    with isolated_task(reported.append):
+        raise error
+    completed = []
+    with isolated_task(reported.append):
+        completed.append(True)
+    assert reported == [error]
+    assert completed == [True]
+
+
+def test_spatial_shutdown_failure_does_not_skip_other_components():
+    from unittest.mock import Mock
+    from ui.spatial_view_sync import ViewSyncMixin
+
+    page = ViewSyncMixin()
+    page._closed = False
+    page._dem_load_generation = 0
+    page._dem_load_signals = Mock()
+    page._on_dem_loaded = Mock()
+    page._cancel_cscan_async = Mock(side_effect=RuntimeError("fixture cancel"))
+    page._map_view = Mock()
+    page._map_view.shutdown.side_effect = RuntimeError("fixture map")
+    page._3d_view = Mock()
+    page._shutdown_cscan_async = Mock()
+    page._dem_pool = Mock()
+
+    page.shutdown()
+    assert page._closed
+    page._3d_view.shutdown.assert_called_once()
+    page._shutdown_cscan_async.assert_called_once()
+    page._dem_pool.waitForDone.assert_called_once()
+    page.shutdown()
+    page._dem_pool.waitForDone.assert_called_once()

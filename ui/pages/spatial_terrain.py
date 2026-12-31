@@ -5,6 +5,7 @@ from threading import Event
 from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 
 from ui import file_dialogs
+from ui.spatial_task_guard import isolated_task
 from ui.widgets.local_dem import load_xyz_grid
 
 
@@ -43,11 +44,8 @@ class _DemLoadWorker(QRunnable):
     def run(self) -> None:
         if self._stale():
             return
-        try:
+        with isolated_task(lambda exc: self._safe_emit(None, str(exc))):
             dem = load_xyz_grid(self._path)
-        except Exception as exc:  # noqa: BLE001 - 任何解析异常均回主线程安全降级
-            self._safe_emit(None, str(exc))
-        else:
             self._safe_emit(dem, '')
 
 

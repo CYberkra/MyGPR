@@ -24,6 +24,8 @@ from __future__ import annotations
 import logging
 import time
 
+from ui.spatial_task_guard import isolated_task
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,10 +52,9 @@ class ViewSyncMixin:
             pass
         # Phase 1: 非阻塞广播取消
         if hasattr(self, '_cancel_cscan_async'):
-            try:
+            with isolated_task(lambda _exc: logger.debug(
+                    'cancel cscan async failed', exc_info=True)):
                 self._cancel_cscan_async()
-            except Exception:  # noqa: BLE001 - 关闭阶段异常隔离
-                logger.debug('cancel cscan async failed', exc_info=True)
         # Phase 2: 异常隔离下依次安全排空各线程池，确保析构前无残留活跃 Python QRunnable
         for action in (
             lambda: self._map_view.shutdown(),
@@ -61,10 +62,9 @@ class ViewSyncMixin:
             lambda: self._shutdown_cscan_async() if hasattr(self, '_shutdown_cscan_async') else None,
             lambda: (self._dem_pool.clear(), self._dem_pool.waitForDone()),
         ):
-            try:
+            with isolated_task(lambda _exc: logger.debug(
+                    'spatial shutdown step failed', exc_info=True)):
                 action()
-            except Exception:  # noqa: BLE001 - 单组件失败不得跳过其余池清理
-                logger.debug('spatial shutdown step failed', exc_info=True)
 
     @staticmethod
     def _tracks_fingerprint(tracks, colors) -> tuple:
@@ -131,9 +131,8 @@ class ViewSyncMixin:
         """把轨迹数据灌给单个视图（唯一实际重绘入口）。成功返回 True。"""
         if view is None:
             return False
-        try:
+        with isolated_task(lambda exc: logger.debug(
+                'set_tracks 失败（%s）: %s', type(view).__name__, exc)):
             view.set_tracks(tracks, colors)
-        except Exception as exc:  # noqa: BLE001 — 单个视图失败不拖垮整页
-            logger.debug('set_tracks 失败（%s）: %s', type(view).__name__, exc)
-            return False
-        return True
+            return True
+        return False

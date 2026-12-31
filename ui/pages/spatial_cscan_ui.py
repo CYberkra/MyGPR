@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel, CheckBox, ComboBox, CompactDoubleSpinBox, PushButton, Slider
 
 from ui import constants
+from ui.spatial_task_guard import isolated_task
 from ui.widgets.cscan_browser import CScanBrowseControls
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,11 @@ class _CScanComputeWorker(QRunnable):
         if self._stale():
             return
         new_envelopes: dict = {}
-        try:
+        def on_error(exc: Exception) -> None:
+            logger.exception('C-Scan background compute failed')
+            self._safe_emit(None, {}, str(exc) or type(exc).__name__)
+
+        with isolated_task(on_error):
             from ui.pages.spatial_cscan import build_cscan_grid, compute_envelope
 
             if self._use_envelope:
@@ -114,11 +119,7 @@ class _CScanComputeWorker(QRunnable):
                 normalize_lines=self._normalize_lines,
                 smooth=self._smooth,
             )
-        except Exception as exc:  # noqa: BLE001 - 任何后台异常均安全回传主线程降级
-            logger.exception('C-Scan background compute failed')
-            self._safe_emit(None, {}, str(exc) or type(exc).__name__)
-            return
-        self._safe_emit(payload, new_envelopes, '')
+            self._safe_emit(payload, new_envelopes, '')
 
 
 class SpatialCScanMixin:
