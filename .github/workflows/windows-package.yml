@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/windows-package.yml'
       - 'packaging/windows/build.py'
+      - 'scripts/archive_windows_build.py'
       - 'packaging/windows/MyGPR.spec'
       - 'packaging/windows/MyGPR.iss'
       - 'packaging/windows/launcher.py'
@@ -104,3 +105,22 @@ jobs:
             output/windows-${{ matrix.variant }}/frozen-build-check.json
           if-no-files-found: error
           retention-days: 7
+      - name: Create verified stable frozen archive
+        if: matrix.variant == 'release'
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $archive = "output/windows-release/archive/MyGPR-v$version-frozen.zip"
+          python -m scripts.archive_windows_build create --build-root output/windows-release --archive $archive --version $version --commit $env:MYGPR_PACKAGE_SOURCE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          "$hash  MyGPR-v$version-frozen.zip" | Set-Content -Encoding ASCII "$archive.sha256"
+      - name: Upload verified stable frozen archive separately
+        if: matrix.variant == 'release' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-frozen-release
+          path: output/windows-release/archive/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

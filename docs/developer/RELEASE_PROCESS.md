@@ -35,3 +35,10 @@ Build from an immutable source ref via `git archive` in an isolated environment.
 The publisher uses the repository-pinned public key to sign and verify the installer payload with Ed25519. The GitHub **update_installation** regression verifies the complete legacy installer upgrade and the signed HTTPS update through a real Windows installer, with evidence of normal GUI exit and relaunch. Store the application commit, recipe hashes, verification reports, and checksums with the installer. Record Windows Authenticode status separately in the build manifest.
 
 For a commercial/industrial release, complete the required Windows, CUDA and hardware evidence in `config/industrial_acceptance_matrix.json` before claiming acceptance. Daily source gates and local smoke do not replace that matrix; see [Testing strategy](TESTING_STRATEGY.md).
+
+## 冻结构建与增量发布默认要求
+
+- 正式 Windows 手动构建必须上传经清单校验的冻结归档（独立 windows-frozen-release artifact）；发布者下载到持久制品库，并核对版本、合并 commit、SHA-256 与逐文件清单。至少保留最近三个正式版本。正式安装包与签名仍按既定流程生成；归档不是用户下载包。
+- 每次尝试最近两个稳定正式版本的增量候选。缺少原始归档、ABI、签名或安装结构不相容时记录原因并使用完整包。增量超过完整包 60% 或未通过真实冻结程序升级与恢复验收的，不加入 appcast。
+- 正式发布前一律完成全新安装及旧版完整升级测试；具备增量候选时另做增量升级、失败回退与数据保留测试。仅发布实际通过对应验收的更新路径。
+- 详见 [应用内更新默认规则](../releases/application-updates.md#正式发布默认规则)。
