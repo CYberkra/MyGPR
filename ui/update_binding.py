@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication
 
 from ui.controllers.update_controller import UpdateController
 from ui.update_delta import DeltaCheck
+from ui.source_binding import SourceBinding
 from ui.desktop_backend_facade import windows_update_client, windows_update_configuration
 from ui.pages.settings_page import _read_version
 
@@ -45,6 +46,8 @@ class UpdateBinding(QObject):
         window.destroyed.connect(self.controller.stop)
         self._delta = DeltaCheck(self, self._root / 'MyGPRUpdate.exe')
         self.configure()
+        internal = self._root if sys.platform == 'win32' and getattr(sys, 'frozen', False) else None
+        self.source = SourceBinding(self, internal, _read_version())
         if self._active_channel and os.environ.pop('MYGPR_FULL_UPDATE', '') == '1':
             QTimer.singleShot(3000, lambda: not self._delta.busy and self.controller.check())
         else:

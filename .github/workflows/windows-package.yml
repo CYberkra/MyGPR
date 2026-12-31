@@ -23,6 +23,8 @@ on:
       - 'ui/resources/mygpr_logo.png'
       - '.gitignore'
       - 'ui/update_binding.py'
+      - 'ui/source_binding.py'
+      - 'ui/widgets/update_panel.py'
       - 'ui/controllers/update_controller.py'
 
 permissions:

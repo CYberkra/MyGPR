@@ -98,6 +98,21 @@ def windows_update_client(path):
     return update_client(path)
 
 
+def installed_source_release(internal, version):
+    from mygpr.interfaces.updates import installed_source_release as installed
+    return installed(internal, version)
+
+
+def validate_source_directory(directory):
+    from mygpr.interfaces.updates import validate_source_directory as validate
+    validate(directory)
+
+
+def sync_source_release(release, directory, cancelled, progress):
+    from mygpr.interfaces.updates import sync_source_release as sync
+    return sync(release, directory, cancelled, progress)
+
+
 def kimi_code_subscription_status():
     """Return non-secret state from MyGPR's isolated subscription profile."""
     from mygpr.interfaces.agents import kimi_code_subscription_status as inspect

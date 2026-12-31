@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import runpy
 import shutil
 import struct
@@ -29,6 +30,28 @@ def create_app_icon(source: Path, destination: Path) -> None:
     with Image.open(source / 'ui/resources/mygpr_logo.png') as image:
         image.convert('RGBA').save(destination, format='ICO',
                                    sizes=[(size, size) for size in (16, 24, 32, 48, 64, 128, 256)])
+
+
+def export_release_source(source: Path, output: Path, version: str, commit: str) -> dict:
+    """Bind the exact release asset to the authenticated installer, before configuration overrides."""
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+        return {}
+    if not (source / 'mygpr/infrastructure/updates/source_mirror.py').is_file():
+        return {}  # Historical builds predate opt-in source mirrors.
+    from mygpr.infrastructure.updates.source_mirror import SourceRelease, tree_digest
+
+    assets = output / 'assets'
+    assets.mkdir(exist_ok=True)
+    archive = assets / f'MyGPR_V{version}_source.zip'
+    run(['git', 'archive', '--format=zip', f'--prefix=MyGPR-{version}/', '-o', archive, commit], cwd=ROOT)
+    with zipfile.ZipFile(archive) as z:
+        if (z.comment != commit.encode('ascii') or z.testzip() is not None
+                or z.read(f'MyGPR-{version}/VERSION').decode('utf-8-sig').strip() != version):
+            raise ValueError('Source package does not match the immutable build')
+    with archive.open('rb') as stream:
+        checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+    release = SourceRelease(version, commit, checksum, archive.stat().st_size, tree_digest(source))
+    return {'source_sha256': release.sha256, 'source_size': release.size, 'source_tree_sha256': release.tree}
 
 
 def main():
@@ -80,6 +103,7 @@ def main():
     )
     icon = output / 'MyGPR.ico'
     create_app_icon(source, icon)
+    source_identity = export_release_source(source, output, version, commit)
     update_public_key = ''
     update_bundle = None
     update_module = source / 'mygpr/infrastructure/updates/configuration.py'
@@ -172,7 +196,7 @@ def main():
         shutil.copy2(output / name, dist / '_internal' / name)
     recipe_hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                      for path in sorted(RECIPE.iterdir()) if path.is_file()}
-    provenance = {'version': version, 'application_commit': commit, 'application_ref': args.source_ref,
+    provenance = {**source_identity, 'version': version, 'application_commit': commit, 'application_ref': args.source_ref,
                   'python': sys.version, 'platform': platform.platform(), 'architecture': platform.machine(),
                   'build_environment': 'build-environment.json', 'recipe_sha256': recipe_hashes,
                   'pyinstaller': metadata.version('PyInstaller'),
@@ -185,7 +209,6 @@ def main():
         cwd=output, env=check_environment, timeout=120)
     signing = []
     if args.certificate_thumbprint:
-        import re
         if not re.fullmatch(r'[0-9A-Fa-f]{40}', args.certificate_thumbprint):
             raise ValueError('Certificate thumbprint must be 40 hexadecimal characters')
         command = ['signtool.exe', 'sign', '/sha1', args.certificate_thumbprint,

@@ -30,6 +30,9 @@ DEFAULT_SETTINGS = {
     'update_automatic': True,
     'update_channel': 'stable',
     'update_last_check': '',
+    'source_sync_enabled': False,
+    'source_mirror_directory': '',
+    'source_sync_last_commit': '',
     'processing_left_collapsed': False,                  # 处理页左栏折叠状态
     'processing_right_collapsed': False,                 # 处理页右栏折叠状态
     'output_panel_open': False,                          # 底部输出面板默认收起（用者自开）

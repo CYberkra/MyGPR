@@ -16,10 +16,13 @@ GitHub Actions builds and verifies the source package, wheel, and Windows instal
    add a versioned note under `docs/releases/`.
 2. Submit the version change on a `codex/` branch, review it, and merge its PR after all five CI jobs pass.
    Verify the merged main commit's CI before publishing.
-3. Export the exact merged commit with `git archive` and download the wheel built from that commit by GitHub Actions.
+3. Download the source ZIP and wheel from the Windows release build of the exact merged commit.
 4. Verify the exported version and the wheel's METADATA; install the wheel in an isolated environment
    and check GUI/report version lookup and package entry points outside the source checkout.
-5. Create `MyGPR_V<version>_source.zip`, the wheel, `SHA256SUMS.txt` and `release-manifest.json`.
+5. Keep the exact `assets/MyGPR_V<version>_source.zip` from that build. Its SHA-256 and byte length
+   must match `source_sha256` and `source_size` in `build-provenance.json`. Verify the ZIP comment
+   equals `application_commit` and the tag commit. Repacking invalidates the digest inside the installer.
+   Include this ZIP and the wheel in `SHA256SUMS.txt` and `release-manifest.json`.
    Record the exact source commit, dependency versions and successful CI URL. Verify hashes and ZIP integrity.
 6. Prepare a GitHub Release draft targeting that merged commit. Attach the reviewed notes, source archive, wheel, verified installer, manifests, checksums, and `appcast.xml`. Publish after review, then verify the tag target, downloaded hashes, and stable feed URL.
 
