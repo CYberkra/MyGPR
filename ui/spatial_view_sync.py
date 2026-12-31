@@ -40,14 +40,31 @@ class ViewSyncMixin:
             return
         self._closed = True
         self._dem_load_generation += 1
+        dem_token = getattr(self, '_dem_cancel_token', None)
+        if dem_token is not None:
+            dem_token.set()
+            self._dem_cancel_token = None
         try:
             self._dem_load_signals.finished.disconnect(self._on_dem_loaded)
         except (RuntimeError, TypeError):
             pass
-        self._map_view.shutdown()
-        self._3d_view.shutdown()
-        self._dem_pool.clear()
-        self._dem_pool.waitForDone()
+        # Phase 1: 非阻塞广播取消
+        if hasattr(self, '_cancel_cscan_async'):
+            try:
+                self._cancel_cscan_async()
+            except Exception:  # noqa: BLE001 - 关闭阶段异常隔离
+                logger.debug('cancel cscan async failed', exc_info=True)
+        # Phase 2: 异常隔离下依次安全排空各线程池，确保析构前无残留活跃 Python QRunnable
+        for action in (
+            lambda: self._map_view.shutdown(),
+            lambda: self._3d_view.shutdown(),
+            lambda: self._shutdown_cscan_async() if hasattr(self, '_shutdown_cscan_async') else None,
+            lambda: (self._dem_pool.clear(), self._dem_pool.waitForDone()),
+        ):
+            try:
+                action()
+            except Exception:  # noqa: BLE001 - 单组件失败不得跳过其余池清理
+                logger.debug('spatial shutdown step failed', exc_info=True)
 
     @staticmethod
     def _tracks_fingerprint(tracks, colors) -> tuple:

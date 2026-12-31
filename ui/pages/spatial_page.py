@@ -699,6 +699,10 @@ class SpatialPage(SpatialCScanMixin, SpatialScanLayersMixin, SpatialMarkersMixin
         self._cscan_browse_controls.stop()
         super().hideEvent(event)
 
+    def closeEvent(self, event) -> None:
+        self.shutdown()
+        super().closeEvent(event)
+
     def shutdown(self) -> None:
         self._cscan_browse_controls.stop()
         self.clear_cscan_grid()
