@@ -136,8 +136,16 @@ class SpatialScanLayersMixin:
         payload = self._cscan_last_payload
         if horizontal and not update_slice and layers.slice_item is not None:
             return
-        if horizontal and scene.scan_grid_compatible and payload is not None:
-            level = self._cscan_slider.value() / 100.0
+        pending_slice = getattr(self, '_cscan_pending_slice_frac', None)
+        level = self._cscan_slider.value() / 100.0
+        payload_matches_level = (
+            payload is not None
+            and (
+                'slice_frac' not in payload
+                or abs(float(payload['slice_frac']) - level) <= 1e-6
+            )
+        )
+        if horizontal and scene.scan_grid_compatible and payload_matches_level:
             scene.show_scan_slice(payload, level, self._cscan_view._image.getLevels(),
                                   self._cscan_view._cmap.getLookupTable())
         else:
@@ -145,6 +153,8 @@ class SpatialScanLayersMixin:
         if horizontal:
             if not scene.scan_grid_compatible:
                 notices.append('切片与轨迹坐标不兼容')
+            elif pending_slice is not None and not payload_matches_level:
+                notices.append(f'正在计算层位 {self._cscan_slider.value()}%…')
             elif layers.slice_item is None:
                 notices.append('当前层位无有效切片')
             else:

@@ -54,16 +54,12 @@ class ViewSyncMixin:
                 self._cancel_cscan_async()
             except Exception:  # noqa: BLE001 - 关闭阶段异常隔离
                 logger.debug('cancel cscan async failed', exc_info=True)
-        # Phase 2: 共享 2000 ms 总预算等待与释放
-        deadline = time.monotonic() + 2.0
+        # Phase 2: 异常隔离下依次安全排空各线程池，确保析构前无残留活跃 Python QRunnable
         for action in (
             lambda: self._map_view.shutdown(),
             lambda: self._3d_view.shutdown(),
-            lambda: self._shutdown_cscan_async(
-                timeout_ms=max(0, int((deadline - time.monotonic()) * 1000))
-            ) if hasattr(self, '_shutdown_cscan_async') else None,
-            lambda: (self._dem_pool.clear(),
-                     self._dem_pool.waitForDone(max(0, int((deadline - time.monotonic()) * 1000)))),
+            lambda: self._shutdown_cscan_async() if hasattr(self, '_shutdown_cscan_async') else None,
+            lambda: (self._dem_pool.clear(), self._dem_pool.waitForDone()),
         ):
             try:
                 action()

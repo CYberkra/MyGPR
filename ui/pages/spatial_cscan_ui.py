@@ -15,6 +15,10 @@ from ui.widgets.cscan_browser import CScanBrowseControls
 
 logger = logging.getLogger(__name__)
 
+# 低于此像素规模且无需新算包络的小样本直接同步完成（<0.5 ms），
+# 既保持真实大数据全异步流畅，又兼容轻量契约测试与即时联动。
+_CSCAN_ASYNC_ELEMENT_THRESHOLD = 4096
+
 
 class _CScanComputeSignals(QObject):
     """QRunnable 无法自带信号，用独立 QObject 把 C 扫计算结果回传主线程。"""
@@ -231,17 +235,34 @@ class SpatialCScanMixin:
             except (RuntimeError, TypeError):
                 pass
 
-    def _shutdown_cscan_async(self, timeout_ms: int = 2000) -> None:
-        """页面关闭前停止 C 扫后台线程池并断开回包信号（幂等）。"""
+    def _shutdown_cscan_async(self) -> None:
+        """页面关闭前停止 C 扫后台线程池、断开信号并排空在途任务（幂等）。"""
         self._cancel_cscan_async()
         pool = getattr(self, '_cscan_pool', None)
         if pool is not None:
             pool.clear()
-            pool.waitForDone(max(0, int(timeout_ms)))
+            pool.waitForDone()
+
+    def _should_compute_cscan_async(self) -> bool:
+        """决定本次切片计算走后台线程还是同步快路径。"""
+        if not isinstance(self, QObject):
+            return False
+        if getattr(self, '_cscan_force_async', False):
+            return True
+        if self._cscan_env_chk.isChecked():
+            for lid in self._cscan_matrices:
+                if lid not in self._cscan_env_cache:
+                    return True
+        total_elems = 0
+        for mat in self._cscan_matrices.values():
+            total_elems += int(getattr(mat, 'size', 0))
+            if total_elems > _CSCAN_ASYNC_ELEMENT_THRESHOLD:
+                return True
+        return False
 
     def set_cscan_matrices(self, matrices_by_line: dict,
                            meta_by_line: dict | None = None) -> None:
-        """缓存当前勾选测线的 2D 矩阵与物理轴元数据，并异步重算 C 扫切片。"""
+        """缓存当前勾选测线的 2D 矩阵与物理轴元数据，并重算 C 扫切片。"""
         self._cscan_pending_key = None
         self._cscan_refresh_btn.setEnabled(True)
         if not matrices_by_line:
@@ -250,6 +271,7 @@ class SpatialCScanMixin:
         self._ensure_cscan_async()
         self._cscan_source_generation += 1
         self._invalidate_cscan_compute()
+        self._cscan_pending_slice_frac = None
         self._cscan_last_payload = None
         self._3d_view.clear_scan_layers()
         self._cscan_matrices = dict(matrices_by_line)
@@ -294,12 +316,14 @@ class SpatialCScanMixin:
             self._cscan_view._colorbar.setLevels(self._cscan_locked_levels)
         if getattr(self, '_cscan_browse_lock_pending', False):
             self._lock_cscan_browse_levels()
+        self._cscan_pending_slice_frac = None
         self._cscan_last_payload = dict(payload)
         self._sync_scan_layers()
 
     def _clear_cscan_display(self, message: str) -> None:
         # Empty/invalid slice is not a change of source; keep matrices and
         # settings so the user can immediately adjust its position.
+        self._cscan_pending_slice_frac = None
         self._cscan_last_payload = None
         self._cscan_value_label.setText(message)
         self._cscan_value_label.setToolTip('')
@@ -311,6 +335,7 @@ class SpatialCScanMixin:
         """清空 C 扫视图（测线勾选变化或无数据时）。"""
         self._cscan_source_generation = getattr(self, '_cscan_source_generation', 0) + 1
         self._invalidate_cscan_compute()
+        self._cscan_pending_slice_frac = None
         self._cscan_pending_key = None
         self._cscan_browse_lock_pending = False
         self._cscan_browse_controls.set_available(False)
@@ -432,11 +457,15 @@ class SpatialCScanMixin:
                 self._invalidate_cscan_compute()
             self._clear_cscan_display('\u6d4b\u7ebf\u8f74\u7c7b\u578b\u4e0d\u4e00\u81f4\uff0c\u8bf7\u5206\u5f00\u9009\u62e9')
             return
-        if not isinstance(self, QObject):
+        if not SpatialCScanMixin._should_compute_cscan_async(self):
+            if isinstance(self, QObject):
+                self._invalidate_cscan_compute()
+                self._cscan_pending_slice_frac = None
             SpatialCScanMixin._recompute_cscan_slice_sync(self, slice_frac)
             return
         self._ensure_cscan_async()
         self._invalidate_cscan_compute()
+        self._cscan_pending_slice_frac = slice_frac
         gen = self._cscan_compute_generation
         src_gen = self._cscan_source_generation
         token = Event()

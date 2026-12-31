@@ -88,34 +88,39 @@ _TERRAIN_GRID = 96               # 地形网格每边最大采样数
 
 _TERRAIN_CMAP = None
 
-# 离线 gist_earth 16 节点查表（避免首次三维地形渲染触发 matplotlib 导入 ~2s 阻塞）
-_GIST_EARTH_POS = np.linspace(0.0, 1.0, 16)
-_GIST_EARTH_RGBA = np.array([
-    [0, 0, 0, 255],
-    [7, 36, 121, 255],
-    [21, 79, 130, 255],
-    [36, 114, 139, 255],
-    [46, 137, 123, 255],
-    [58, 151, 91, 255],
-    [82, 162, 74, 255],
-    [122, 172, 75, 255],
-    [164, 179, 82, 255],
-    [192, 178, 92, 255],
-    [195, 163, 102, 255],
-    [186, 145, 114, 255],
-    [188, 142, 133, 255],
-    [206, 162, 162, 255],
-    [229, 200, 204, 255],
-    [253, 250, 250, 255],
-], dtype=np.ubyte)
+# 预采样 gist_earth 关键色标节点（Dot 已验证原色表数据，16 点分段线性，零 matplotlib import）
+_GIST_EARTH_POS = (
+    0.0, 0.0667, 0.1333, 0.2, 0.2667, 0.3333, 0.4, 0.4667,
+    0.5333, 0.6, 0.6667, 0.7333, 0.8, 0.8667, 0.9333, 1.0,
+)
+_GIST_EARTH_RGBA = (
+    (0, 0, 0, 255),
+    (5, 29, 98, 255),
+    (16, 61, 121, 255),
+    (29, 92, 124, 255),
+    (43, 118, 123, 255),
+    (56, 134, 108, 255),
+    (77, 149, 89, 255),
+    (112, 161, 80, 255),
+    (150, 171, 84, 255),
+    (179, 172, 95, 255),
+    (189, 161, 108, 255),
+    (194, 152, 127, 255),
+    (205, 161, 159, 255),
+    (221, 184, 196, 255),
+    (238, 217, 229, 255),
+    (253, 250, 250, 255),
+)
 
 
 def _terrain_cmap():
-    """gist_earth 地形色表（绿谷→棕山→白雪顶），离线 LUT 零 matplotlib 依赖。"""
+    """gist_earth 地形色表（绿谷→棕山→白雪顶），预采样 LUT 零 matplotlib import。"""
     global _TERRAIN_CMAP
     if _TERRAIN_CMAP is None:
         import pyqtgraph as pg
-        _TERRAIN_CMAP = pg.ColorMap(_GIST_EARTH_POS, _GIST_EARTH_RGBA)
+        _TERRAIN_CMAP = pg.colormap.ColorMap(
+            pos=_GIST_EARTH_POS, color=_GIST_EARTH_RGBA, name='gist_earth',
+        )
     return _TERRAIN_CMAP
 
 
@@ -512,8 +517,9 @@ class Trajectory3DView(QWidget):
         self._terrain_generation += 1   # 立即使在途地形任务失效
         if pool is not None:
             pool.clear()
-            # 有界等待：防止慢网络 urlopen 阻塞关闭流程，且 worker 侧已做 RuntimeError 守卫。
-            pool.waitForDone(2000)
+            # Drain through the Qt binding while it releases the GIL. Leaving
+            # Python QRunnables active for C++ parent destruction can deadlock.
+            pool.waitForDone()
         self._clear_terrain()
 
     def __del__(self) -> None:

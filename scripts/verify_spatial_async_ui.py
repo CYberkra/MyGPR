@@ -141,13 +141,15 @@ def main() -> int:
     )
     assert ok, 'Slider drag async C-scan did not settle'
 
-    # Offline terrain colormap (zero matplotlib import)
+    # Offline terrain colormap (Dot-verified gist_earth LUT, zero matplotlib import)
     mpl_before = 'matplotlib' in sys.modules
     t0 = time.perf_counter()
     cmap = _terrain_cmap()
     terrain_cmap_ms = (time.perf_counter() - t0) * 1000.0
     mpl_after = 'matplotlib' in sys.modules
     assert cmap is not None and not mpl_after, f'Unexpected matplotlib import: {mpl_before} -> {mpl_after}'
+    assert getattr(cmap, 'name', '') == 'gist_earth'
+    assert tuple(int(c) for c in cmap.getColors(mode='byte')[1]) == (5, 29, 98, 255)
 
     # _prepare_terrain GUI-thread latency (imagery planning moved to worker)
     v3d = page._3d_view
@@ -367,11 +369,16 @@ def main() -> int:
     page.set_cscan_matrices(matrices_b, meta_b)
     assert _pump_until(lambda: page._cscan_last_payload is not None, timeout_s=10.0)
 
-    # 4d. Immediate slider label sync while async is running
-    page._cscan_slider.setValue(67)
-    assert '67%' in page._cscan_value_label.text(), \
-        f'Expected immediate slider label update, got {page._cscan_value_label.text()!r}'
-    assert _pump_until(lambda: page._cscan_pool.activeThreadCount() == 0, timeout_s=10.0)
+    # 4d. Immediate slider label & pending-vs-displayed slice correspondence while async is running
+    with patch.object(sc_mod, 'build_cscan_grid', side_effect=_slow_build):
+        page._cscan_slider.setValue(67)
+        assert '67%' in page._cscan_value_label.text(), \
+            f'Expected immediate slider label update, got {page._cscan_value_label.text()!r}'
+        assert abs(page._cscan_pending_slice_frac - 0.67) <= 1e-6, \
+            f'Expected pending slice 0.67, got {page._cscan_pending_slice_frac!r}'
+        assert _pump_until(lambda: page._cscan_pool.activeThreadCount() == 0, timeout_s=10.0)
+    assert page._cscan_pending_slice_frac is None
+    assert page._cscan_last_payload is not None and abs(page._cscan_last_payload['slice_frac'] - 0.67) <= 1e-6
 
     print('[PASS 4] Audit Edge Cases: SimpleNamespace stub, A->B switch isolation, clear->set, main-thread affinity, label sync')
 
