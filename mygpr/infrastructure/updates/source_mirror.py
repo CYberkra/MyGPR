@@ -137,10 +137,26 @@ class _ReleaseRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _ReleaseProxy(urllib.request.ProxyHandler):
+    def __init__(self):
+        # Resolve each HTTPS hop separately. Never retain proxy URLs on the handler.
+        super().__init__({})
+
+    def https_open(self, req):
+        proxy = urllib.request.getproxies().get('https')
+        if not proxy or urllib.request.proxy_bypass(req.host):
+            return
+        # urllib tunnels HTTPS through HTTP CONNECT. Its default proxy_open can
+        # add Basic credentials and does not implement TLS to the proxy itself.
+        match = re.fullmatch(r'(?:http://)?((?:[\w.-]+|\[[a-f0-9:.]+\])(?::[0-9]{1,5})?)/?', proxy, re.I)
+        if not match:
+            raise ValueError('仅支持无需凭证的 HTTP 代理，请检查代理配置后重试')
+        req.set_proxy(match[1], 'http')
+
+
 def _open(url):
     _check_url(url)
-    # Do not consult Git, credential helpers, browser cookies or proxy credentials.
-    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), _ReleaseRedirect())
+    client = urllib.request.build_opener(_ReleaseProxy(), _ReleaseRedirect())
     return client.open(url, timeout=15)
 
 

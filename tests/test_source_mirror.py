@@ -186,6 +186,87 @@ def test_no_redirect_to_other_origins_or_credentials(url):
         mirror._check_url(url)
 
 
+@pytest.fixture
+def proxy_network(monkeypatch):
+    """Run real urllib routing, CONNECT setup and redirects without any socket I/O."""
+    import http.client
+    from email.message import Message
+    import socket
+    import ssl
+    from urllib.response import addinfourl
+
+    proxies, bypass, routes, replies = {}, set(), [], []
+    monkeypatch.setattr(mirror.urllib.request, 'getproxies', lambda: proxies)
+    monkeypatch.setattr(mirror.urllib.request, 'proxy_bypass', bypass.__contains__)
+    monkeypatch.setattr(socket, 'create_connection', lambda *a, **kw: pytest.fail('unexpected network'))
+
+    def request(conn, method, path, data, headers, **kwargs):
+        assert conn._context.check_hostname and conn._context.verify_mode == ssl.CERT_REQUIRED
+        assert conn.timeout == 15 and method == 'GET'
+        for sent in (headers, conn._tunnel_headers):
+            assert not {'authorization', 'proxy-authorization', 'cookie'} & {k.lower() for k in sent}
+        routes.append((conn.host, conn.port, conn._tunnel_host))
+        if isinstance(replies[0], Exception):
+            raise replies.pop(0)
+
+    def response(conn):
+        body = replies.pop(0)
+        headers = Message()
+        if isinstance(body, str):
+            headers['Location'] = body
+            body = b''
+        result = addinfourl(io.BytesIO(body), headers, '', 302 if headers else 200)
+        result.reason = 'simulated'
+        return result
+
+    monkeypatch.setattr(http.client.HTTPSConnection, 'request', request)
+    monkeypatch.setattr(http.client.HTTPSConnection, 'getresponse', response)
+    return proxies, bypass, routes, replies
+
+
+def test_proxy_direct_tunnel_redirect_and_bypass(tmp_path, root, proxy_network):
+    proxies, bypass, routes, replies = proxy_network
+    release, payload = package(tmp_path)
+    replies.extend([b'direct', 'https://release-assets.githubusercontent.com/example', payload])
+    with mirror._open(release.url) as response:
+        assert response.read() == b'direct'
+    proxies['https'] = 'http://proxy.invalid:8123'
+    bypass.add('release-assets.githubusercontent.com')
+    assert mirror.synchronize(release, root).downloaded
+    assert routes == [('github.com', 443, None), ('proxy.invalid', 8123, 'github.com'),
+                      ('release-assets.githubusercontent.com', 443, None)]
+
+
+@pytest.mark.parametrize('address', [
+    pytest.param('http://example:fake@proxy.invalid:8080', id='userinfo'),
+    pytest.param('socks5://proxy.invalid:1234', id='socks'),
+    pytest.param('https://proxy.invalid:8443', id='tls-to-proxy'),
+])
+def test_proxy_refuses_credentials_or_unsupported_scheme_before_connect(proxy_network, address):
+    proxies, _, routes, _ = proxy_network
+    proxies['https'] = address
+    with pytest.raises(ValueError, match='代理') as error:
+        mirror._open('https://github.com/example')
+    assert 'fake' not in str(error.value) and not routes
+
+
+def test_proxy_failure_cancel_bad_redirect_and_retry(tmp_path, root, proxy_network):
+    proxies, _, routes, replies = proxy_network
+    release, payload = package(tmp_path)
+    proxies['https'] = 'proxy.invalid:3128'
+    replies.extend([TimeoutError(), payload, 'https://example.invalid/zip', payload])
+    with pytest.raises(OSError):
+        mirror.synchronize(release, root)
+    with pytest.raises(mirror.Cancelled):
+        mirror.synchronize(release, root, cancelled=lambda: len(routes) == 2)
+    with pytest.raises(ValueError, match='重定向'):
+        mirror.synchronize(release, root)
+    assert not list(root.iterdir()) and routes == [('proxy.invalid', 3128, 'github.com')] * 3
+    proxies['https'] = 'http://retry.invalid:8123'
+    assert mirror.synchronize(release, root).downloaded
+    assert routes[-1] == ('retry.invalid', 8123, 'github.com')
+
+
 def test_cancel_before_publication_and_interrupted_switch(tmp_path, root, monkeypatch):
     first, data = package(tmp_path)
     install(first, root, data)
