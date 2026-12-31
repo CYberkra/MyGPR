@@ -100,7 +100,7 @@ def _fmt_rows(color: np.ndarray) -> list[str]:
 def main() -> int:
     data_blocks = []
     print(f'{"name":<10} max_diff/255')
-    for name in constants.COLORMAPS:
+    for name in dict.fromkeys((*constants.COLORMAPS, 'gist_earth')):
         pos, color = sample(name)
         diff = verify(name, pos, color)
         print(f'{name:<10} {diff}')

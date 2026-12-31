@@ -90,11 +90,13 @@ _TERRAIN_CMAP = None
 
 
 def _terrain_cmap():
-    """gist_earth 地形色表（绿谷→棕山→白雪顶），惰性构建。"""
+    """gist_earth 地形色表（绿谷→棕山→白雪顶），预采样 LUT 零 matplotlib import。"""
     global _TERRAIN_CMAP
     if _TERRAIN_CMAP is None:
         import pyqtgraph as pg
-        _TERRAIN_CMAP = pg.colormap.getFromMatplotlib('gist_earth')
+        from ui.widgets._colormap_data import COLORMAP_DATA
+        pos, colors = COLORMAP_DATA['gist_earth']
+        _TERRAIN_CMAP = pg.colormap.ColorMap(pos=pos, color=colors, name='gist_earth')
     return _TERRAIN_CMAP
 
 
