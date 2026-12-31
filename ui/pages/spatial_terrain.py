@@ -18,21 +18,36 @@ class DemLoadSignals(QObject):
 
 
 class _DemLoadWorker(QRunnable):
-    """后台线程解析 XYZ 格网；解析失败带回错误文本由主线程决定提示。"""
+    """后台线程解析 XYZ 格网；支持代次取消与关闭期安全回包。"""
 
-    def __init__(self, generation: int, path: str, signals: DemLoadSignals) -> None:
+    def __init__(self, generation: int, path: str, signals: DemLoadSignals,
+                 is_stale=None) -> None:
         super().__init__()
         self._generation = int(generation)
         self._path = path
         self._signals = signals
+        self._is_stale = is_stale
+
+    def _stale(self) -> bool:
+        return bool(self._is_stale is not None and self._is_stale())
+
+    def _safe_emit(self, dem, error: str) -> None:
+        if self._stale():
+            return
+        try:
+            self._signals.finished.emit(self._generation, dem, self._path, error)
+        except RuntimeError:
+            pass
 
     def run(self) -> None:
+        if self._stale():
+            return
         try:
             dem = load_xyz_grid(self._path)
-        except (OSError, ValueError) as exc:
-            self._signals.finished.emit(self._generation, None, self._path, str(exc))
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            self._safe_emit(None, str(exc))
         else:
-            self._signals.finished.emit(self._generation, dem, self._path, '')
+            self._safe_emit(dem, '')
 
 
 class SpatialTerrain:
@@ -70,14 +85,17 @@ class SpatialTerrain:
     def _start_dem_load(self, path: str, *, auto: bool) -> None:
         """把 XYZ 格网解析交给工作线程；auto=启动自动加载（失败静默清记录）。
 
-        代次守卫：快速连续导入/自动加载时，旧任务的回包直接丢弃。
+        代次守卫：快速连续导入/自动加载时，旧任务出队并丢弃回包。
         """
         if self._closed:
             return
         self._dem_load_generation += 1
+        gen = self._dem_load_generation
         self._pending_dem_auto = auto
+        self._dem_pool.clear()
         self._dem_pool.start(_DemLoadWorker(
-            self._dem_load_generation, path, self._dem_load_signals))
+            gen, path, self._dem_load_signals,
+            is_stale=lambda g=gen: self._closed or g != self._dem_load_generation))
 
     def _on_dem_loaded(self, generation: int, dem, path: str, error: str) -> None:
         """DEM 解析回包（GUI 线程）：应用格网或按来源处理失败。"""

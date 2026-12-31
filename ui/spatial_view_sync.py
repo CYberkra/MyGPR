@@ -44,10 +44,12 @@ class ViewSyncMixin:
             self._dem_load_signals.finished.disconnect(self._on_dem_loaded)
         except (RuntimeError, TypeError):
             pass
+        if hasattr(self, '_shutdown_cscan_async'):
+            self._shutdown_cscan_async()
         self._map_view.shutdown()
         self._3d_view.shutdown()
         self._dem_pool.clear()
-        self._dem_pool.waitForDone()
+        self._dem_pool.waitForDone(2000)
 
     @staticmethod
     def _tracks_fingerprint(tracks, colors) -> tuple:
