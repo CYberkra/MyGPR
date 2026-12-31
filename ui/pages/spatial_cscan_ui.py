@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+from threading import Event
 
 import numpy as np
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
@@ -41,7 +42,7 @@ class _CScanComputeWorker(QRunnable):
         normalize_lines: bool,
         smooth: bool,
         signals: _CScanComputeSignals,
-        is_stale=None,
+        cancel_token: Event | None = None,
     ) -> None:
         super().__init__()
         self._generation = int(generation)
@@ -58,10 +59,10 @@ class _CScanComputeWorker(QRunnable):
         self._normalize_lines = bool(normalize_lines)
         self._smooth = bool(smooth)
         self._signals = signals
-        self._is_stale = is_stale
+        self._cancel_token = cancel_token if cancel_token is not None else Event()
 
     def _stale(self) -> bool:
-        return bool(self._is_stale is not None and self._is_stale())
+        return self._cancel_token.is_set()
 
     def _safe_emit(self, payload, new_envelopes: dict, error: str) -> None:
         if self._stale():
@@ -109,7 +110,7 @@ class _CScanComputeWorker(QRunnable):
                 normalize_lines=self._normalize_lines,
                 smooth=self._smooth,
             )
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
+        except Exception as exc:  # noqa: BLE001 - 任何后台异常均安全回传主线程降级
             logger.exception('C-Scan background compute failed')
             self._safe_emit(None, {}, str(exc) or type(exc).__name__)
             return
@@ -199,6 +200,7 @@ class SpatialCScanMixin:
         self._cscan_async_shutdown = False
         self._cscan_compute_generation = 0
         self._cscan_source_generation = 0
+        self._cscan_cancel_token: Event | None = None
         self._cscan_pool = QThreadPool(self)
         self._cscan_pool.setMaxThreadCount(1)
         self._cscan_signals = _CScanComputeSignals(self)
@@ -207,27 +209,35 @@ class SpatialCScanMixin:
     def _invalidate_cscan_compute(self) -> None:
         """作废所有在途和排队的 C 扫切片后台任务。"""
         self._cscan_compute_generation = getattr(self, '_cscan_compute_generation', 0) + 1
+        token = getattr(self, '_cscan_cancel_token', None)
+        if token is not None:
+            token.set()
+            self._cscan_cancel_token = None
         pool = getattr(self, '_cscan_pool', None)
         if pool is not None:
             pool.clear()
 
-    def _shutdown_cscan_async(self) -> None:
-        """页面关闭前停止 C 扫后台线程池并断开回包信号。"""
+    def _cancel_cscan_async(self) -> None:
+        """第一阶段非阻塞取消：置位标志、触发取消令牌、断开信号并清空待执行队列。"""
         if getattr(self, '_cscan_async_shutdown', False):
             return
         self._cscan_async_shutdown = True
-        self._cscan_compute_generation = getattr(self, '_cscan_compute_generation', 0) + 1
         self._cscan_source_generation = getattr(self, '_cscan_source_generation', 0) + 1
+        self._invalidate_cscan_compute()
         signals = getattr(self, '_cscan_signals', None)
         if signals is not None:
             try:
                 signals.finished.disconnect(self._on_cscan_computed)
             except (RuntimeError, TypeError):
                 pass
+
+    def _shutdown_cscan_async(self, timeout_ms: int = 2000) -> None:
+        """页面关闭前停止 C 扫后台线程池并断开回包信号（幂等）。"""
+        self._cancel_cscan_async()
         pool = getattr(self, '_cscan_pool', None)
         if pool is not None:
             pool.clear()
-            pool.waitForDone(2000)
+            pool.waitForDone(max(0, int(timeout_ms)))
 
     def set_cscan_matrices(self, matrices_by_line: dict,
                            meta_by_line: dict | None = None) -> None:
@@ -240,6 +250,7 @@ class SpatialCScanMixin:
         self._ensure_cscan_async()
         self._cscan_source_generation += 1
         self._invalidate_cscan_compute()
+        self._cscan_last_payload = None
         self._3d_view.clear_scan_layers()
         self._cscan_matrices = dict(matrices_by_line)
         self._cscan_meta = dict(meta_by_line or {})
@@ -347,7 +358,7 @@ class SpatialCScanMixin:
 
     def _on_cscan_slider_changed(self, value: int) -> None:
         val = int(value)
-        if not self._cscan_matrices and self._cscan_pending_key is None:
+        if self._cscan_pending_key is None:
             self._cscan_value_label.setText(f'层位: {val}%')
         self._recompute_cscan_slice()
 
@@ -372,6 +383,37 @@ class SpatialCScanMixin:
         self.cscan_preview_requested.emit(
             checked, slice_frac, window_frac, cell, mode, source_mode)
 
+    def _recompute_cscan_slice_sync(self, slice_frac: float) -> None:
+        """同步计算路径（仅用于非 QObject 状态桩或无 Qt 线程池环境）。"""
+        from ui.pages.spatial_cscan import build_cscan_grid, compute_envelope
+        try:
+            if self._cscan_env_chk.isChecked():
+                source_mats = {}
+                for lid, mat in self._cscan_matrices.items():
+                    if lid not in self._cscan_env_cache:
+                        self._cscan_env_cache[lid] = compute_envelope(mat)
+                    source_mats[lid] = self._cscan_env_cache[lid]
+            else:
+                source_mats = self._cscan_matrices
+            payload = build_cscan_grid(
+                self._checked_tracks(),
+                source_mats,
+                slice_frac=slice_frac,
+                window_frac=float(self._cscan_window_spin.value()) / 100.0,
+                cell_size_m=float(self._cscan_cell_spin.value()),
+                mode=str(self._cscan_mode_combo.currentData() or 'rms'),
+                meta_by_line=self._cscan_meta,
+                normalize_lines=bool(self._cscan_norm_chk.isChecked()),
+                smooth=bool(self._cscan_smooth_chk.isChecked()),
+            )
+            if payload is not None:
+                self.set_cscan_grid(payload)
+            else:
+                self._clear_cscan_display('\u5f53\u524d\u5207\u7247\u65e0\u6709\u6548\u6570\u636e')
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+            logger.exception('C-Scan view refresh failed')
+            self._clear_cscan_display('\u5207\u7247\u5931\u8d25\uff0c\u53ef\u8c03\u6574\u53c2\u6570\u91cd\u8bd5')
+
     def _recompute_cscan_slice(self) -> None:
         if getattr(self, '_closed', False) or getattr(self, '_cscan_async_shutdown', False):
             return
@@ -386,20 +428,25 @@ class SpatialCScanMixin:
         if workspace is not None:
             workspace.set_position(slice_frac, _common_time_window_ns(self._cscan_meta), compatible)
         if not compatible:
-            self._invalidate_cscan_compute()
+            if isinstance(self, QObject):
+                self._invalidate_cscan_compute()
             self._clear_cscan_display('\u6d4b\u7ebf\u8f74\u7c7b\u578b\u4e0d\u4e00\u81f4\uff0c\u8bf7\u5206\u5f00\u9009\u62e9')
             return
+        if not isinstance(self, QObject):
+            SpatialCScanMixin._recompute_cscan_slice_sync(self, slice_frac)
+            return
         self._ensure_cscan_async()
-        self._cscan_compute_generation += 1
+        self._invalidate_cscan_compute()
         gen = self._cscan_compute_generation
         src_gen = self._cscan_source_generation
-        self._cscan_pool.clear()
+        token = Event()
+        self._cscan_cancel_token = token
         worker = _CScanComputeWorker(
             generation=gen,
             source_generation=src_gen,
             tracks=list(self._checked_tracks()),
             matrices=dict(self._cscan_matrices),
-            meta=dict(self._cscan_meta),
+            meta={k: dict(v) if isinstance(v, dict) else v for k, v in self._cscan_meta.items()},
             env_cache=dict(self._cscan_env_cache),
             use_envelope=bool(self._cscan_env_chk.isChecked()),
             slice_frac=slice_frac,
@@ -409,12 +456,7 @@ class SpatialCScanMixin:
             normalize_lines=bool(self._cscan_norm_chk.isChecked()),
             smooth=bool(self._cscan_smooth_chk.isChecked()),
             signals=self._cscan_signals,
-            is_stale=lambda g=gen, sg=src_gen: (
-                getattr(self, '_closed', False)
-                or getattr(self, '_cscan_async_shutdown', False)
-                or g != self._cscan_compute_generation
-                or sg != self._cscan_source_generation
-            ),
+            cancel_token=token,
         )
         self._cscan_pool.start(worker)
 
@@ -426,7 +468,9 @@ class SpatialCScanMixin:
                 or source_generation != self._cscan_source_generation):
             return
         if isinstance(new_envelopes, dict) and new_envelopes:
-            self._cscan_env_cache.update(new_envelopes)
+            for lid, env in new_envelopes.items():
+                if lid in self._cscan_matrices and lid not in self._cscan_env_cache:
+                    self._cscan_env_cache[lid] = env
         if generation != self._cscan_compute_generation:
             return
         if error:

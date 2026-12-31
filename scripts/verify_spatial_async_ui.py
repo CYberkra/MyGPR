@@ -302,13 +302,90 @@ def main() -> int:
     print('[PASS 3] Error Recovery: C-scan, DEM, and 3D terrain all recovered cleanly after injected errors')
 
     # =========================================================================
-    # 4. Shutdown & Resource Cleanup Under In-Flight Load
+    # 4. Audit Edge Cases (Line-Set Switch, Clear->Set, SimpleNamespace, Main Thread, Label Sync)
+    # =========================================================================
+    from types import SimpleNamespace
+    from PyQt6.QtCore import QThread
+
+    # 4a. Non-QObject SimpleNamespace contract (mirrors tests/test_ui_cscan_state_contracts.py)
+    stub_source = {'line': np.zeros((2, 3))}
+    stub_history = []
+    stub_slider = SimpleNamespace(value=lambda: 50)
+    stub_switch = SimpleNamespace(isChecked=lambda: False)
+    stub_state = SimpleNamespace(
+        _cscan_matrices=stub_source, _cscan_meta={'line': {'axis_kind': 'index'}}, _cscan_env_cache={},
+        _cscan_env_chk=stub_switch, _cscan_norm_chk=stub_switch, _cscan_smooth_chk=stub_switch,
+        _cscan_slider=stub_slider, _cscan_window_spin=stub_slider, _cscan_cell_spin=stub_slider,
+        _cscan_mode_combo=SimpleNamespace(currentData=lambda: 'rms'),
+        _checked_tracks=lambda: [], _clear_cscan_display=lambda msg: stub_history.append(('empty', msg)),
+        set_cscan_grid=lambda payload: stub_history.append(('render', payload)),
+    )
+    stub_payloads = iter([None, {'fixture': 'valid'}])
+    with patch.object(sc_mod, 'build_cscan_grid', side_effect=lambda *a, **kw: next(stub_payloads)):
+        SpatialPage._recompute_cscan_slice(stub_state)
+        assert stub_history[0][0] == 'empty' and stub_state._cscan_matrices is stub_source
+        stub_slider.value = lambda: 10
+        SpatialPage._recompute_cscan_slice(stub_state)
+        assert stub_history[1] == ('render', {'fixture': 'valid'})
+
+    # 4b. Rapid switch between two different line sets (A slow -> B fast) + immediate payload clear + main-thread affinity
+    tracks_b, matrices_b, meta_b = _make_dataset(seed=99, n_lines=3, n_traces=120, n_samples=256)
+    matrices_b = {f'B_{k}': v for k, v in matrices_b.items()}
+    meta_b = {f'B_{k}': v for k, v in meta_b.items()}
+    for t in tracks_b:
+        t.line_id = f'B_{t.line_id}'
+
+    callback_threads: list = []
+    orig_set_grid2 = page.set_cscan_grid
+
+    def _thread_spy_set_grid(payload):
+        callback_threads.append(QThread.currentThread())
+        return orig_set_grid2(payload)
+
+    page.set_cscan_grid = _thread_spy_set_grid
+    page.set_tracks(tracks + tracks_b)
+    with patch.object(sc_mod, 'build_cscan_grid', side_effect=_slow_build):
+        page.set_cscan_matrices(matrices, meta)
+        assert page._cscan_last_payload is None, 'set_cscan_matrices did not clear stale payload immediately!'
+        time.sleep(0.02)
+    # Immediately switch to line set B (fast)
+    page.set_cscan_matrices(matrices_b, meta_b)
+    assert page._cscan_last_payload is None
+    ok = _pump_until(
+        lambda: page._cscan_pool.activeThreadCount() == 0 and page._cscan_last_payload is not None,
+        timeout_s=10.0,
+    )
+    assert ok, 'Line set B did not finish'
+    assert set(page._cscan_env_cache.keys()).issubset(set(matrices_b.keys())), \
+        f'Stale line set A envelopes polluted B cache: {set(page._cscan_env_cache.keys())}'
+    assert callback_threads and all(t == app.thread() for t in callback_threads), \
+        'set_cscan_grid was not executed on GUI main thread!'
+    page.set_cscan_grid = orig_set_grid2
+
+    # 4c. clear_cscan_grid() -> immediate set_cscan_matrices() reverse alternation
+    page.clear_cscan_grid()
+    page.set_cscan_matrices(matrices_b, meta_b)
+    assert _pump_until(lambda: page._cscan_last_payload is not None, timeout_s=10.0)
+
+    # 4d. Immediate slider label sync while async is running
+    page._cscan_slider.setValue(67)
+    assert '67%' in page._cscan_value_label.text(), \
+        f'Expected immediate slider label update, got {page._cscan_value_label.text()!r}'
+    assert _pump_until(lambda: page._cscan_pool.activeThreadCount() == 0, timeout_s=10.0)
+
+    print('[PASS 4] Audit Edge Cases: SimpleNamespace stub, A->B switch isolation, clear->set, main-thread affinity, label sync')
+
+    # =========================================================================
+    # 5. Shutdown, Repeated Idempotency & closeEvent Cleanup Under In-Flight Load
     # =========================================================================
     with patch.object(sc_mod, 'build_cscan_grid', side_effect=_slow_build):
         page._cscan_slider.setValue(60)
         t_shut = time.perf_counter()
         page.shutdown()
         shutdown_ms = (time.perf_counter() - t_shut) * 1000.0
+    # Repeated shutdown must be strictly idempotent
+    page.shutdown()
+    page.shutdown()
     page.close()
     page.deleteLater()
     for _ in range(30):
@@ -320,9 +397,20 @@ def main() -> int:
     assert page._3d_view._terrain_shutdown is True
     assert page._cscan_pool.activeThreadCount() == 0
     assert page._dem_pool.activeThreadCount() == 0
+
+    # Verify closeEvent triggers shutdown automatically without explicit page.shutdown()
+    page2 = SpatialPage()
+    page2.set_tracks(tracks_b)
+    page2.set_cscan_matrices(matrices_b, meta_b)
+    page2.close()
+    QCoreApplication.processEvents()
+    assert page2._closed is True and page2._cscan_async_shutdown is True
+    page2.deleteLater()
+    QCoreApplication.processEvents()
+
     assert not unhandled_errors, f'Unhandled thread errors during shutdown: {unhandled_errors}'
 
-    print(f'[PASS 4] Shutdown & Cleanup: completed in {shutdown_ms:.2f} ms, activeThreads=0, errors=0')
+    print(f'[PASS 5] Shutdown & Cleanup: completed in {shutdown_ms:.2f} ms, idempotent x3, closeEvent auto-shutdown, activeThreads=0, errors=0')
     print('ALL_SPATIAL_ASYNC_TESTS_PASSED')
     return 0
 

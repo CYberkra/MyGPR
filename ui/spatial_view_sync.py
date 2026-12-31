@@ -40,16 +40,35 @@ class ViewSyncMixin:
             return
         self._closed = True
         self._dem_load_generation += 1
+        dem_token = getattr(self, '_dem_cancel_token', None)
+        if dem_token is not None:
+            dem_token.set()
+            self._dem_cancel_token = None
         try:
             self._dem_load_signals.finished.disconnect(self._on_dem_loaded)
         except (RuntimeError, TypeError):
             pass
-        if hasattr(self, '_shutdown_cscan_async'):
-            self._shutdown_cscan_async()
-        self._map_view.shutdown()
-        self._3d_view.shutdown()
-        self._dem_pool.clear()
-        self._dem_pool.waitForDone(2000)
+        # Phase 1: 非阻塞广播取消
+        if hasattr(self, '_cancel_cscan_async'):
+            try:
+                self._cancel_cscan_async()
+            except Exception:  # noqa: BLE001 - 关闭阶段异常隔离
+                logger.debug('cancel cscan async failed', exc_info=True)
+        # Phase 2: 共享 2000 ms 总预算等待与释放
+        deadline = time.monotonic() + 2.0
+        for action in (
+            lambda: self._map_view.shutdown(),
+            lambda: self._3d_view.shutdown(),
+            lambda: self._shutdown_cscan_async(
+                timeout_ms=max(0, int((deadline - time.monotonic()) * 1000))
+            ) if hasattr(self, '_shutdown_cscan_async') else None,
+            lambda: (self._dem_pool.clear(),
+                     self._dem_pool.waitForDone(max(0, int((deadline - time.monotonic()) * 1000)))),
+        ):
+            try:
+                action()
+            except Exception:  # noqa: BLE001 - 单组件失败不得跳过其余池清理
+                logger.debug('spatial shutdown step failed', exc_info=True)
 
     @staticmethod
     def _tracks_fingerprint(tracks, colors) -> tuple:

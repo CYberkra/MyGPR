@@ -497,6 +497,10 @@ class Trajectory3DView(QWidget):
         self._terrain_shutdown = True
         self.clear_scan_layers()
         self._terrain_cancel.set()
+        task_cancel = getattr(self, '_terrain_task_cancel', None)
+        if task_cancel is not None:
+            task_cancel.set()
+            self._terrain_task_cancel = None
         signals = getattr(self, '_terrain_signals', None)
         pool = getattr(self, '_terrain_pool', None)
         if signals is not None:
@@ -675,17 +679,22 @@ class Trajectory3DView(QWidget):
         """按当前地形源（本地 DEM / 在线瓦片）启动一次后台地形构建。"""
         if self._terrain_shutdown or self._terrain_src is None or self._terrain_pool is None:
             return
+        old_cancel = getattr(self, '_terrain_task_cancel', None)
+        if old_cancel is not None:
+            old_cancel.set()
         epsg, terrain_bbox = self._terrain_src
         # pyproj 坐标换算在 GUI 线程预计算（工作线程碰 PROJ 会段错误），
         # worker 拿预计算结果在后台做影像坐标规划、下载与采样
         prep = self._prepare_terrain(epsg, terrain_bbox)
         if prep is not None:
             gen = self._terrain_generation
+            task_cancel = Event()
+            self._terrain_task_cancel = task_cancel
             self._terrain_pool.clear()
             self._terrain_pool.start(_TerrainWorker(
                 gen, prep,
                 _TERRAIN_CACHE_ROOT, self._terrain_signals, self._terrain_cancel,
-                is_stale=lambda g=gen: self._terrain_shutdown or g != self._terrain_generation))
+                is_stale=task_cancel.is_set))
 
     # ------------------------------------------------------------ 视角 / 右键菜单
     def _reset_camera(self) -> None:
