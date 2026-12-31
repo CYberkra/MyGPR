@@ -50,3 +50,31 @@ def test_complete_signed_native_update_and_rejections(acceptance):
         os.environ['MYGPR_CI_INSTALLER_SIGNATURE'], ROOT / 'output/update-tls/server.pem',
         ROOT / 'output/update-tls/server.key',
         ROOT / 'output/update-tools/WinSparkle-0.9.4/bin/winsparkle-tool.exe')
+
+
+@pytest.mark.parametrize("baseline", [None, "0.16.1"], ids=["fresh", "previous-stable"])
+def test_release_specific_full_install(acceptance, baseline):
+    """Disposable runner only. Use the immutable merge build, never a rebuilt EXE."""
+    module, inputs = acceptance
+    tool = ROOT / 'output/update-tools/WinSparkle-0.9.4/bin/winsparkle-tool.exe'
+    release, target, _, _ = module.verified_inputs(inputs, os.environ['MYGPR_CI_INSTALLER_SIGNATURE'], tool)
+    assert release['version'] == '0.16.2'
+    assert release['application_commit'] == '0bf4cc55d47768fa0a640a0e3eafdd2a2f6e2307'
+    assert release['installer_sha256'] == '210dae23287240ce47e4f73525e3e5d30d71f3aafab4287a61d2367efbbd3e4b'
+    output = ROOT / 'output/ci-regressions' / ('full-previous' if baseline else 'full-fresh')
+    output.mkdir(parents=True)
+    sample = output / 'synthetic.h5'
+    module.synthetic_source(sample)
+    command = [sys.executable, str(ROOT / 'packaging/windows/verify_install.py'), str(target),
+               '--expected-version', release['version'], '--hdf5', str(sample), '--output', str(output / 'verified')]
+    if baseline:
+        import shutil
+        previous = inputs / 'MyGPR-0.16.1-Windows-x64-Setup.exe'
+        url = 'https://github.com/CYberkra/MyGPR/releases/download/v0.16.1/' + previous.name
+        with urllib.request.urlopen(url, timeout=120) as source, previous.open('xb') as dest:
+            shutil.copyfileobj(source, dest)
+        with previous.open('rb') as stream:
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        assert actual == '0a91e9b657dc8560229181f84cf56fa5fb159baacb51ae003bc88195725e8172'
+        command.extend(['--previous-installer', str(previous)])
+    subprocess.run(command, cwd=ROOT, check=True, timeout=600)
