@@ -105,3 +105,18 @@ ZIP 仅含旧清单、新清单和新增或变动文件。删除项从两个经�
 执行 `python -m pytest -s tests/test_windows_delta_frozen.py`。用例只为进程配置临时本机 TLS 信任，在独立副本中运行，
 通过真实按钮触发检查和后台进程，自动选择增量，拦截完整安装调用以免写注册表。验收包括损坏包回调、下载、验签、正常替换、主程序替换后中断、重复恢复、目标文件一致性和冻结版 `--package-check`。
 完整安装器的真实安装、注册表与 GUI 自动重启仍需前述一次性 Windows runner 验收。
+
+### 正式发布默认规则
+
+从 v0.16.1 开始，每次正式 Windows 构建额外保存经逐文件 SHA-256 核验的冻结归档。GitHub Actions 手动发布构建生成独立的 windows-frozen-release 附件（保存 30 天）；QA 种子不进入正式归档。发布者须在附件过期前下载并验证，再在仓库之外的持久化制品目录至少保留最近三个正式版本的只读归档、构建 SHA 与校验和。不要将冻结归档、QA 种子、用户数据或私钥混入公开发行资产。旧归档清理前须确认对应正式版本仍有完整安装程序及发布记录；不自动删除历史归档。
+
+每次正式发版均以最近两个已发布稳定版本作为候选基线（非按本机安装目录或任意旧版本推断）。先确认对应正式发布的 commit，再校验每份归档；不存在、版本或 ABI 不匹配时记录原因，不构造伪造基线。准备工具使用独立空目录，只展开验证通过的受管文件。
+
+示例（替换版本和 SHA 为实际已核验的正式发布记录）：
+
+    python -m scripts.archive_windows_build verify --archive <archive-dir>/MyGPR-v0.16.1-frozen.zip --version 0.16.1 --commit <exact-release-commit>
+    python -m scripts.archive_windows_build baselines --archive-dir <archive-dir> --target-manifest <target-build>/build-provenance.json --previous-release 0.16.1=<v0.16.1-release-commit> --previous-release 0.16.0=<v0.16.0-release-commit> --stage <new-empty-staging-directory>
+
+对输出状态为 ready 的每条 delta_from 路径，在正式签名命令中追加 --delta-from。目标归档在签名前必须校验并完整解包至同一构建根的 dist/MyGPR。仅当增量包不超过完整安装包的 60%、签名和适用性通过验证、实际冻结应用增量升级及失败回退验收完成，才将其纳入稳定 appcast；否则发布已验收完整包，记录未提供差量的具体原因。完整安装程序始终提供，不因差量不可用而阻止已通过完整验收的正式维护版。
+
+每次发布报告列出源/目标版本、提交、归档和包的 SHA-256、完整与增量大小、验收结果、跳过/回退原因。对已有更新功能的旧版本，不要求用户自行选择文件；应用按已验证的匹配条件提供增量或完整包，实际安装仍由用户确认。不得仅凭差量压缩结果或模拟夹具宣称正式差量更新通过。
