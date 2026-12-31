@@ -1,6 +1,6 @@
 {
   "schema": "mygpr.backend_source_manifest.v1",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "required_files": [
     "VERSION",
     "pyproject.toml",
