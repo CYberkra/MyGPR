@@ -497,7 +497,7 @@ class SpatialPage(SpatialCScanMixin, SpatialScanLayersMixin, SpatialMarkersMixin
             self._tracks_by_id[line_id] = track
             self._colors[line_id] = _TRACK_COLORS[index % len(_TRACK_COLORS)]
 
-        # 重建勾选列表（默认全选，保持已有勾选状态）
+        # 默认仅勾选有定位点的轨迹；用户已做过的选择保持优先。
         rebuild_check_list(
             self._line_list, self._tracks,
             key_fn=lambda track: str(getattr(track, 'line_id', '') or ''),
@@ -506,7 +506,8 @@ class SpatialPage(SpatialCScanMixin, SpatialScanLayersMixin, SpatialMarkersMixin
                 or str(getattr(track, 'line_id', '') or '')),
             default_checked=True,
             icon_fn=lambda track: _color_icon(
-                self._colors[str(getattr(track, 'line_id', '') or '')]))
+                self._colors[str(getattr(track, 'line_id', '') or '')]),
+            default_checked_fn=lambda track: bool(getattr(track, 'points', ()) or ()))
 
         self._update_track_empty_state()
 

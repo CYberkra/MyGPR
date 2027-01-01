@@ -326,13 +326,15 @@ def refill_combo(combo, items, text_fn, data_fn=None, *,
 
 
 def rebuild_check_list(widget, items, *, key_fn, text_fn,
-                       default_checked: bool = False, icon_fn=None) -> None:
+                       default_checked: bool = False, icon_fn=None,
+                       default_checked_fn=None) -> None:
     """重建勾选列表并保持已有勾选状态（spatial 测线列表 / delivery
     测线多选逐字同模式的收敛实现）。
 
     :param key_fn: item → UserRole 键；:param text_fn: item → 显示文本；
     :param default_checked: 新出现条目的默认勾选态；
-    :param icon_fn: item → QIcon 或 None（spatial 的颜色块图标）。
+    :param icon_fn: item → QIcon 或 None（spatial 的颜色块图标）；
+    :param default_checked_fn: 可选，按条目计算新出现条目的默认勾选态。
     """
     previous_checked = {}
     for row in range(widget.count()):
@@ -353,7 +355,11 @@ def rebuild_check_list(widget, items, *, key_fn, text_fn,
                 item = QListWidgetItem(icon, str(text_fn(entry)))
             item.setData(Qt.ItemDataRole.UserRole, key)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            checked = previous_checked.get(key, default_checked)
+            if key in previous_checked:
+                checked = previous_checked[key]
+            else:
+                checked = (default_checked_fn(entry) if default_checked_fn is not None
+                           else default_checked)
             item.setCheckState(
                 Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
             widget.addItem(item)

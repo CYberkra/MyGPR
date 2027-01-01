@@ -190,6 +190,66 @@ def test_public_gui_sample_is_relative_and_axis_mismatch_clears(spatial):
     assert scene.scan_layers.fence_item is None and not scene._track_data
 
 
+@pytest.mark.ui
+@pytest.mark.gui
+def test_empty_tracks_are_unchecked_ignored_and_nonblocking(spatial, qapp):
+    from PyQt6.QtCore import Qt
+
+    page = spatial
+    scene = page._3d_view
+    empty = _track('empty', 0, 'EPSG:4326')
+    empty.points = []
+    tracks = [_track('a', 0), empty, _track('b', 2)]
+    page.set_tracks(tracks)
+    qapp.processEvents()
+
+    checked = Qt.CheckState.Checked
+    assert [page._line_list.item(i).checkState() for i in range(3)] == [
+        checked, Qt.CheckState.Unchecked, checked]
+    assert [track.line_id for track in page._checked_tracks()] == ['a', 'b']
+
+    # Explicit user selection is preserved on refresh, but never blocks other tracks.
+    page._line_list.item(1).setCheckState(checked)
+    qapp.processEvents()
+    page.set_tracks([_track('a', 0), empty, _track('b', 2)])
+    qapp.processEvents()
+    assert page._line_list.item(1).checkState() == checked
+    assert not scene._scan_frame_error
+    assert [line_id for line_id, _, _ in scene._track_data] == ['a', 'b']
+
+    page._3d_fence_switch.setChecked(True)
+    raw = np.arange(120., dtype=float).reshape(10, 12) - 60
+    page.set_cscan_matrices({'a': raw, 'b': raw})
+    assert scene.scan_layers.fence_item is not None
+    notice = scene._scan_notice.text()
+    assert '忽略了 1 条无定位轨迹' in notice
+    assert '轨迹坐标系不一致' not in notice
+
+
+@pytest.mark.ui
+@pytest.mark.gui
+def test_overlay_rejection_reasons_are_distinct(spatial):
+    page = spatial
+    scene = page._3d_view
+    invalid = _track('invalid', 0)
+    invalid.points[0].x = np.nan
+    page.set_tracks([_track('a', 0), invalid])
+    page._3d_fence_switch.setChecked(True)
+    raw = np.arange(120., dtype=float).reshape(10, 12)
+    page.set_cscan_matrices({'a': raw, 'invalid': raw})
+    assert scene.scan_layers.fence_item is None
+    notice = scene._scan_notice.text()
+    assert '轨迹坐标包含无效值' in notice
+    assert '轨迹坐标系不一致' not in notice
+
+    page.set_tracks([_track('a', 0, 'EPSG:3857'), _track('b', 2, 'EPSG:4524')])
+    page.set_cscan_matrices({'a': raw, 'b': raw})
+    assert scene.scan_layers.fence_item is None
+    notice = scene._scan_notice.text()
+    assert '轨迹坐标系不一致' in notice
+    assert '轨迹坐标包含无效值' not in notice
+
+
 def test_only_known_projected_metre_grids_are_eligible():
     is_metric_grid = run_path(str(_WIDGETS / 'proj_safe.py'))['is_metric_grid']
 

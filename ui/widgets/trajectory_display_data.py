@@ -33,18 +33,17 @@ def _point_ground_z(p) -> float:
     return z - fh
 
 
-def display_track_arrays(tracks):
-    """Collect the view's existing track arrays, display CRS and overlay eligibility."""
+def _track_overlay_diagnostics(tracks):
+    """Return arrays, EPSG, overlay eligibility and a specific rejection reason."""
     arrays = []
     frames = set()
-    complete = True
+    invalid_coordinates = False
     epsg = None
     lonlat_like = True
     for track in tracks or []:
         points = list(getattr(track, 'points', ()) or ())
         if not points:
-            complete = False
-            continue
+            continue  # Empty tracks are ignored, never allowed to block other tracks.
         xyz = np.asarray([[float(getattr(p, 'x', 0.0)),
                            float(getattr(p, 'y', 0.0)),
                            float(getattr(p, 'elevation_m', 0.0))]
@@ -54,7 +53,7 @@ def display_track_arrays(tracks):
                             _point_ground_z(p)]
                            for p in points], dtype=float)
         finite = np.isfinite(xyz).all(axis=1)
-        complete = complete and bool(finite.all())
+        invalid_coordinates = invalid_coordinates or not bool(finite.all())
         crs = str(getattr(track, 'coordinate_system', '') or '')
         frames.add(extract_epsg(crs) or crs)
         if np.count_nonzero(finite) < 1:
@@ -68,4 +67,14 @@ def display_track_arrays(tracks):
     # 坐标系启发：无 EPSG 且数值像经纬度 → 按 EPSG:4326
     if epsg is None and lonlat_like:
         epsg = 4326
-    return arrays, epsg, complete and len(frames) == 1
+    mixed_frames = len(frames) != 1
+    ok = not invalid_coordinates and not mixed_frames
+    reason = ('轨迹坐标系不一致' if mixed_frames else
+              '轨迹坐标包含无效值' if invalid_coordinates else '')
+    return arrays, epsg, ok, reason
+
+
+def display_track_arrays(tracks):
+    """Collect display arrays, EPSG and a boolean overlay eligibility flag."""
+    arrays, epsg, ok, _reason = _track_overlay_diagnostics(tracks)
+    return arrays, epsg, ok
