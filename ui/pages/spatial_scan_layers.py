@@ -8,6 +8,10 @@ from qfluentwidgets import CaptionLabel, Slider, SwitchButton
 from ui import constants
 
 
+def _empty_track_count(tracks):
+    return sum(1 for track in tracks if not getattr(track, 'points', ()))
+
+
 class SpatialScanLayersMixin:
     def _build_scan_controls(self, card, layout):
         controls = QGridLayout()
@@ -90,6 +94,7 @@ class SpatialScanLayersMixin:
     def _sync_scan_layers(self, *, request=False, update_slice=True):
         """Only a user action or entering the view can start an asynchronous read."""
         scene = self._3d_view
+        scene._ignored_scan_tracks = _empty_track_count(self._tracks)
         layers = scene.scan_layers
         fence = self._3d_fence_switch.isChecked()
         horizontal = self._3d_slice_switch.isChecked()

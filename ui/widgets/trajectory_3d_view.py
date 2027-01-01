@@ -45,7 +45,7 @@ from ui.widgets.context_menus import add_action, bind_menu_keys, make_menu, show
 from ui.widgets.empty_state import EmptyStateOverlay
 from ui.widgets.local_dem import dem_covers_bbox
 from ui.widgets.relative_scan_layers import RelativeScanLayers
-from ui.widgets.trajectory_display_data import display_track_arrays, lonlat_xyz_to_mercator
+from ui.widgets.trajectory_display_data import _track_overlay_diagnostics, lonlat_xyz_to_mercator
 from ui.widgets.map_tiles import (TILE_SOURCE_MAX_ZOOM, lonlat_to_tile, tile_url,
                                   unique_tmp_path, wgs84_to_gcj02,
                                   zoom_for_resolution)
@@ -331,8 +331,7 @@ class Trajectory3DView(QWidget):
         self._grid = None
         self._line_items: list = []
         self.scan_layers = RelativeScanLayers(None)
-        self._scan_epsg = None
-        self._scan_frame_ok = False
+        self._scan_epsg, self._scan_frame_error = None, ''
         self._scan_notice = QLabel(self)
         self._scan_notice.setTextFormat(Qt.TextFormat.PlainText)
         self._scan_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -480,7 +479,7 @@ class Trajectory3DView(QWidget):
         self._terrain_generation += 1   # 立即使上一批地形任务失效
         colors = dict(colors or {})
 
-        arrays, epsg, self._scan_frame_ok = display_track_arrays(tracks)
+        arrays, epsg, _, self._scan_frame_error = _track_overlay_diagnostics(tracks)
         if not arrays:
             # 无有效测线 → 回到空态（并清掉可能残留的 GL 内容）
             self._clear_tracks_content()
@@ -499,7 +498,7 @@ class Trajectory3DView(QWidget):
                             float(raw_xyz[:, 1].max() + pad_y))
         # The C-scan grid is in source coordinates. Never overlay degrees on
         # the viewer's transformed XY coordinates, or infer a missing CRS.
-        self._scan_epsg = epsg if self._scan_frame_ok else None
+        self._scan_epsg = epsg if not self._scan_frame_error else None
         if epsg == 4326:
             # 经纬度（度）→ Web Mercator（米）。否则 xy 跨度仅 ~0.01°，
             # 在高程（百米级）/网格尺度下测线塌缩成一根竖线（营山数据实测）
@@ -537,8 +536,9 @@ class Trajectory3DView(QWidget):
         self._scan_notice.hide()
 
     def scan_notice(self, status):
-        message = '相对层位示意 · 纵向不代表深度或高程'
-        self._scan_notice.setText(f'{message} · {status}' if status else message)
+        ignored = getattr(self, '_ignored_scan_tracks', 0)
+        self._scan_notice.setText(' · '.join(part for part in (
+            '相对层位示意 · 纵向不代表深度或高程', status, f'忽略了 {ignored} 条无定位轨迹' if ignored else '') if part))
         self._scan_notice.show()
 
     def scan_ready(self):
@@ -546,9 +546,9 @@ class Trajectory3DView(QWidget):
             self.clear_scan_layers()
             self.scan_notice('暂无可用三维轨迹')
             return False
-        if not self._scan_frame_ok:
+        if self._scan_frame_error:
             self.clear_scan_layers()
-            self.scan_notice('轨迹不完整或坐标系不一致')
+            self.scan_notice(self._scan_frame_error)
             return False
         return True
 
