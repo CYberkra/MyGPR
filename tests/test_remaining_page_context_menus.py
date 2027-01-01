@@ -72,8 +72,10 @@ def test_spatial_line_menu_visibility_is_display_only_and_id_is_frozen(pages):
     from ui.pages.spatial_page import SpatialPage
     page = pages(SpatialPage)
     page.set_auto_prefetch_enabled(False)
-    page.set_tracks([SimpleNamespace(line_id='L1', name='One', points=()),
-                     SimpleNamespace(line_id='L2', name='Two', points=())])
+    # 非空轨迹默认勾选；本用例验证的是菜单切换显示，而非空轨迹默认值。
+    point = SimpleNamespace(x=0.0, y=0.0, elevation_m=0.0)
+    page.set_tracks([SimpleNamespace(line_id='L1', name='One', points=(point,)),
+                     SimpleNamespace(line_id='L2', name='Two', points=(point,))])
     listing = page._line_list
     listing.setCurrentRow(0)
     menu = page._line_menu(listing.visualItemRect(listing.item(1)).center())
